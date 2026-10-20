@@ -183,7 +183,7 @@ This includes a file with `"version": 1` written by a v2.0.0 release candidate. 
 for example by an edit ceremony; the validator client only picks the new file up once its settings are rendered again and it is restarted, see below.
 
 The first signed revision is created together with the cluster, by `charon dkg` and `charon create cluster`, and by the
-lock-changing `charon alpha edit` commands (add/remove/replace operators, add validators, recreate private keys), which carry the
+lock-changing `charon edit` commands (add/remove/replace operators, add validators, recreate private keys), which carry the
 current content over into a file signed for the new lock, written to `<output-dir>/vc-config/proposer-config.json`. It replaces the current
 `vc-config/proposer-config.json`: switch to the whole output directory, including its `vc-config/`, since charon refuses to start with a
 file signed for the previous lock.
