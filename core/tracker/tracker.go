@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 
@@ -80,6 +81,9 @@ type event struct {
 	step    step
 	pubkey  core.PubKey
 	stepErr error
+
+	// start and end are the times the step's call started and returned, zero for chain inclusion events.
+	start, end time.Time
 
 	// parSig is an optional field only set by validatorAPI, parSigDBInternal and parSigExReceive events.
 	parSig *core.ParSignedData
@@ -867,7 +871,7 @@ func newParticipationReporter(peers []p2p.Peer) func(context.Context, core.Duty,
 }
 
 // FetcherFetched implements core.Tracker interface.
-func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, stepErr error) {
+func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -877,13 +881,15 @@ func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, ste
 			step:    fetcher,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ConsensusProposed implements core.Tracker interface.
-func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, stepErr error) {
+func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, data := range set {
 		select {
 		case <-t.quit:
@@ -893,6 +899,8 @@ func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, st
 			step:      consensus,
 			pubkey:    pubkey,
 			stepErr:   stepErr,
+			start:     times.Start,
+			end:       times.End,
 			noPayload: noPayload(data),
 		}:
 		}
@@ -900,7 +908,7 @@ func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, st
 }
 
 // DutyDBStored implements core.Tracker interface.
-func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr error) {
+func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, data := range set {
 		select {
 		case <-t.quit:
@@ -910,6 +918,8 @@ func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr
 			step:      dutyDB,
 			pubkey:    pubkey,
 			stepErr:   stepErr,
+			start:     times.Start,
+			end:       times.End,
 			noPayload: noPayload(data),
 		}:
 		}
@@ -917,7 +927,7 @@ func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr
 }
 
 // ParSigDBStoredInternal implements core.Tracker interface.
-func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -928,13 +938,15 @@ func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataS
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ParSigExBroadcasted implements core.Tracker interface.
-func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -945,13 +957,15 @@ func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet,
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ParSigDBStoredExternal implements core.Tracker interface.
-func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -962,13 +976,15 @@ func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataS
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // SigAggAggregated implements core.Tracker interface.
-func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.ParSignedData, stepErr error) {
+func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.ParSignedData, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -978,13 +994,15 @@ func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.Pa
 			step:    sigAgg,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // AggSigDBStored implements core.Tracker interface.
-func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr error) {
+func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -994,13 +1012,15 @@ func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr
 			step:    aggSigDB,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // BroadcasterBroadcast implements core.Tracker interface.
-func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, stepErr error) {
+func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -1010,6 +1030,8 @@ func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, s
 			step:    bcast,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}

@@ -68,8 +68,8 @@ func TestTrackerFailedDuty(t *testing.T) {
 
 		go func() {
 			for _, td := range testData {
-				tr.FetcherFetched(td.duty, td.defSet, nil)
-				tr.ConsensusProposed(td.duty, td.unsignedDataSet, consensusErr)
+				tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+				tr.ConsensusProposed(td.duty, td.unsignedDataSet, consensusErr, core.StepTimes{})
 
 				// Explicitly mark the current duty as deadlined.
 				analyser.deadlineChan <- td.duty
@@ -109,15 +109,15 @@ func TestTrackerFailedDuty(t *testing.T) {
 
 		go func() {
 			for _, td := range testData {
-				tr.FetcherFetched(td.duty, td.defSet, nil)
-				tr.ConsensusProposed(td.duty, td.unsignedDataSet, nil)
-				tr.DutyDBStored(td.duty, td.unsignedDataSet, nil)
-				tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil)
-				tr.ParSigDBStoredExternal(td.duty, td.parSignedDataSet, nil)
+				tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+				tr.ConsensusProposed(td.duty, td.unsignedDataSet, nil, core.StepTimes{})
+				tr.DutyDBStored(td.duty, td.unsignedDataSet, nil, core.StepTimes{})
+				tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
+				tr.ParSigDBStoredExternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
 
 				for _, pubkey := range pubkeys {
-					tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pubkey: nil}, nil)
-					tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pubkey: nil}, nil)
+					tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pubkey: nil}, nil, core.StepTimes{})
+					tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pubkey: nil}, nil, core.StepTimes{})
 
 					if lastStep(td.duty.Type) == chainInclusion {
 						tr.InclusionChecked(td.duty, pubkey, nil, nil)
@@ -203,8 +203,8 @@ func TestTrackerNoPayloadEvents(t *testing.T) {
 		tr := &Tracker{input: make(chan event, 4), quit: make(chan struct{})}
 		set := core.UnsignedDataSet{testutil.RandomCorePubKey(t): test.data}
 
-		tr.ConsensusProposed(duty, set, nil)
-		tr.DutyDBStored(duty, set, nil)
+		tr.ConsensusProposed(duty, set, nil, core.StepTimes{})
+		tr.DutyDBStored(duty, set, nil, core.StepTimes{})
 
 		require.Len(t, tr.input, 2)
 
@@ -613,16 +613,16 @@ func TestTrackerParticipation(t *testing.T) {
 
 	go func() {
 		for _, td := range testData {
-			tr.FetcherFetched(td.duty, td.defSet, nil)
-			tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil)
+			tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+			tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
 
 			for _, data := range psigDataPerDutyPerPeer[td.duty] {
-				tr.ParSigDBStoredExternal(td.duty, data, nil)
+				tr.ParSigDBStoredExternal(td.duty, data, nil, core.StepTimes{})
 			}
 
 			for _, pk := range pubkeys {
-				tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pk: nil}, nil)
-				tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pk: nil}, nil)
+				tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pk: nil}, nil, core.StepTimes{})
+				tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pk: nil}, nil, core.StepTimes{})
 
 				if lastStep(td.duty.Type) == chainInclusion {
 					tr.InclusionChecked(td.duty, pk, nil, nil)
@@ -674,7 +674,7 @@ func TestUnexpectedParticipation(t *testing.T) {
 			}
 
 			go func(duty core.Duty) {
-				tr.ParSigDBStoredExternal(duty, core.ParSignedDataSet{pubkey: data}, nil)
+				tr.ParSigDBStoredExternal(duty, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 				analyser.deadlineChan <- duty
 
@@ -722,8 +722,8 @@ func TestDutyRandaoUnexpected(t *testing.T) {
 	}
 
 	go func() {
-		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"))
-		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil)
+		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"), core.StepTimes{})
+		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 		analyser.deadlineChan <- dutyProposer
 		// Trim Proposer events before Randao deadline
@@ -772,8 +772,8 @@ func TestDutyRandaoExpected(t *testing.T) {
 	}
 
 	go func() {
-		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"))
-		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil)
+		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"), core.StepTimes{})
+		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 		analyser.deadlineChan <- dutyProposer
 
@@ -883,9 +883,9 @@ func TestFromSlot(t *testing.T) {
 		errCh <- err
 	}()
 
-	tr.SigAggAggregated(core.NewAggregatorDuty(thisSlot), map[core.PubKey][]core.ParSignedData{"": nil}, nil)
-	tr.ParSigDBStoredInternal(core.NewProposerDuty(thisSlot), nil, nil)
-	tr.FetcherFetched(core.NewAggregatorDuty(thisSlot), nil, nil)
+	tr.SigAggAggregated(core.NewAggregatorDuty(thisSlot), map[core.PubKey][]core.ParSignedData{"": nil}, nil, core.StepTimes{})
+	tr.ParSigDBStoredInternal(core.NewProposerDuty(thisSlot), nil, nil, core.StepTimes{})
+	tr.FetcherFetched(core.NewAggregatorDuty(thisSlot), nil, nil, core.StepTimes{})
 
 	require.Empty(t, tr.events)
 	cancel()

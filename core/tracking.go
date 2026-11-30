@@ -4,9 +4,16 @@ package core
 
 import (
 	"context"
+	"time"
 
 	"github.com/obolnetwork/charon/app/log"
 )
+
+// StepTimes are the times a tracked component call started and returned.
+type StepTimes struct {
+	Start time.Time
+	End   time.Time
+}
 
 // WithTracking wraps component input functions to support tracking of core components.
 func WithTracking(tracker Tracker, inclusion InclusionChecker) WireOption {
@@ -14,51 +21,59 @@ func WithTracking(tracker Tracker, inclusion InclusionChecker) WireOption {
 		clone := *w
 
 		w.FetcherFetch = func(ctx context.Context, duty Duty, set DutyDefinitionSet) error {
+			start := time.Now()
 			err := clone.FetcherFetch(ctx, duty, set)
-			tracker.FetcherFetched(duty, set, err)
+			tracker.FetcherFetched(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		// TODO(corver): Should we track the new ConsensusParticipate function?
 		w.ConsensusPropose = func(ctx context.Context, duty Duty, set UnsignedDataSet) error {
+			start := time.Now()
 			err := clone.ConsensusPropose(ctx, duty, set)
-			tracker.ConsensusProposed(duty, set, err)
+			tracker.ConsensusProposed(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.DutyDBStore = func(ctx context.Context, duty Duty, set UnsignedDataSet) error {
+			start := time.Now()
 			err := clone.DutyDBStore(ctx, duty, set)
-			tracker.DutyDBStored(duty, set, err)
+			tracker.DutyDBStored(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.ParSigDBStoreInternal = func(ctx context.Context, duty Duty, set ParSignedDataSet) error {
+			start := time.Now()
 			err := clone.ParSigDBStoreInternal(ctx, duty, set)
-			tracker.ParSigDBStoredInternal(duty, set, err)
+			tracker.ParSigDBStoredInternal(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.ParSigExBroadcast = func(ctx context.Context, duty Duty, set ParSignedDataSet) error {
+			start := time.Now()
 			err := clone.ParSigExBroadcast(ctx, duty, set)
-			tracker.ParSigExBroadcasted(duty, set, err)
+			tracker.ParSigExBroadcasted(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.ParSigDBStoreExternal = func(ctx context.Context, duty Duty, set ParSignedDataSet) error {
+			start := time.Now()
 			err := clone.ParSigDBStoreExternal(ctx, duty, set)
-			tracker.ParSigDBStoredExternal(duty, set, err)
+			tracker.ParSigDBStoredExternal(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.SigAggAggregate = func(ctx context.Context, duty Duty, set map[PubKey][]ParSignedData) error {
+			start := time.Now()
 			err := clone.SigAggAggregate(ctx, duty, set)
-			tracker.SigAggAggregated(duty, set, err)
+			tracker.SigAggAggregated(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
 		w.AggSigDBStore = func(ctx context.Context, duty Duty, set SignedDataSet) error {
+			start := time.Now()
 			err := clone.AggSigDBStore(ctx, duty, set)
-			tracker.AggSigDBStored(duty, set, err)
+			tracker.AggSigDBStored(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			return err
 		}
@@ -68,8 +83,9 @@ func WithTracking(tracker Tracker, inclusion InclusionChecker) WireOption {
 				log.Error(ctx, "Internal error: Failed to submit duty to inclusion checker. This indicates a tracking bug that should be reported", err)
 			}
 
+			start := time.Now()
 			err := clone.BroadcasterBroadcast(ctx, duty, set)
-			tracker.BroadcasterBroadcast(duty, set, err)
+			tracker.BroadcasterBroadcast(duty, set, err, StepTimes{Start: start, End: time.Now()})
 
 			if err != nil {
 				return err
