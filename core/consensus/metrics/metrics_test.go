@@ -182,40 +182,6 @@ func TestConsensusMetrics_IncRoundTimeout(t *testing.T) {
 	verifyLabel(t, series[0].GetLabel(), "reached", "pre_prepare")
 }
 
-func TestConsensusMetrics_InitProposer(t *testing.T) {
-	cm := metrics.NewConsensusMetrics("test_init")
-
-	cm.InitProposer("linear", 4)
-
-	decided := seriesByProtocol(t, "core_consensus_decided_total", "test_init")
-	require.Len(t, decided, 4)
-
-	var leaders []string
-
-	for _, s := range decided {
-		require.Zero(t, s.GetCounter().GetValue())
-		verifyLabel(t, s.GetLabel(), "duty", "proposer")
-		verifyLabel(t, s.GetLabel(), "timer", "linear")
-		verifyLabel(t, s.GetLabel(), "round", "1")
-
-		for _, label := range s.GetLabel() {
-			if label.GetName() == "first_leader" {
-				leaders = append(leaders, label.GetValue())
-			}
-		}
-	}
-
-	require.ElementsMatch(t, []string{"0", "1", "2", "3"}, leaders)
-	require.Len(t, seriesByProtocol(t, "core_consensus_decided_delay_seconds", "test_init"), 4)
-
-	phases := seriesByProtocol(t, "core_consensus_phase_duration_seconds", "test_init")
-	require.Len(t, phases, 12)
-
-	for _, s := range phases {
-		verifyLabel(t, s.GetLabel(), "round", "1")
-	}
-}
-
 func TestRoundLabel(t *testing.T) {
 	require.Equal(t, "1", metrics.RoundLabel(1))
 	require.Equal(t, "3", metrics.RoundLabel(3))

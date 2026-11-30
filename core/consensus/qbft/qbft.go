@@ -747,10 +747,6 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	}
 
 	// Instrument and report the decision once the instance is done, not to delay it.
-	if duty.Type == core.DutyProposer {
-		c.metrics.InitProposer(timerType, nodes)
-	}
-
 	c.observeDecided(duty, timerType, decidedRound, instMetrics, decidedAt)
 
 	for _, sub := range c.decidedSubs {

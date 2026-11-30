@@ -102,9 +102,6 @@ const (
 	ReachedPrePrepare = "pre_prepare"
 	ReachedPrepare    = "prepare"
 
-	dutyProposer = "proposer"
-	firstRound   = "1"
-
 	// maxRoundLabel is the round from which rounds share a single label value.
 	maxRoundLabel = 4
 )
@@ -150,10 +147,6 @@ type ConsensusMetrics interface {
 
 	// IncRoundTimeout increments the timed out rounds counter.
 	IncRoundTimeout(duty, timer, timedOutRound, leader, reached string)
-
-	// InitProposer creates the round 1 series of the proposer duty for each round 1 leader,
-	// so that their first observations are not lost to rate calculations.
-	InitProposer(timer string, nodes int)
 }
 
 type consensusMetrics struct {
@@ -215,18 +208,4 @@ func (m *consensusMetrics) ObservePhaseDuration(duty, timer, round, firstLeader,
 // IncRoundTimeout increments the timed out rounds counter.
 func (m *consensusMetrics) IncRoundTimeout(duty, timer, timedOutRound, leader, reached string) {
 	roundTimeouts.WithLabelValues(m.protocolID, duty, timer, timedOutRound, leader, reached).Inc()
-}
-
-// InitProposer creates the round 1 series of the proposer duty for each round 1 leader.
-func (m *consensusMetrics) InitProposer(timer string, nodes int) {
-	for i := range nodes {
-		firstLeader := strconv.Itoa(i)
-
-		decidedTotal.WithLabelValues(m.protocolID, dutyProposer, timer, firstRound, firstLeader)
-		decidedDelay.WithLabelValues(m.protocolID, dutyProposer, timer, firstRound, firstLeader)
-
-		for _, phase := range []string{PhasePrePrepare, PhasePrepare, PhaseCommit} {
-			phaseDuration.WithLabelValues(m.protocolID, dutyProposer, timer, firstRound, firstLeader, phase)
-		}
-	}
 }
