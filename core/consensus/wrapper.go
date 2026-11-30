@@ -67,3 +67,10 @@ func (w *consensusWrapper) Subscribe(fn func(context.Context, core.Duty, core.Un
 
 	w.impl.Subscribe(fn)
 }
+
+func (w *consensusWrapper) SubscribeDecided(fn func(context.Context, core.Duty, int64, int64)) {
+	w.lock.RLock()
+	defer w.lock.RUnlock()
+
+	w.impl.SubscribeDecided(fn)
+}

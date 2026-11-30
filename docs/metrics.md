@@ -71,11 +71,15 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_bcast_broadcast_total` | Counter | The total count of successfully broadcast duties by type | `duty` |
 | `core_bcast_builder_preferences_rejected_total` | Counter | The total count of builder preferences entries rejected by builder URL | `builder` |
 | `core_bcast_proposal_source_total` | Counter | The total count of successfully broadcast gloas block proposals by builder source (local, p2p, direct) and builder host when direct | `source, builder` |
+| `core_consensus_decided_delay_seconds` | Histogram | Time from the duty start to the consensus decision. The round and first_leader (round 1 leader peer index) labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_decided_leader_index` | Gauge | Index of the decided leader by protocol and duty | `protocol, duty` |
 | `core_consensus_decided_rounds` | Gauge | Number of decided rounds by protocol, duty, and timer | `protocol, duty, timer` |
+| `core_consensus_decided_total` | Counter | Total count of decided consensus instances by protocol, duty, timer, decided round and round 1 leader peer index | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_duration_seconds` | Histogram | Duration of the consensus process by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_consensus_error_total` | Counter | Total count of consensus errors by protocol | `protocol` |
 | `core_consensus_insufficient_round_changes_total` | Counter | Total count of consensus instances with insufficient round change messages by protocol, duty, timer, and outcome (decided or timeout) | `protocol, duty, timer, outcome` |
+| `core_consensus_phase_duration_seconds` | Histogram | Duration of the phases (round_change, pre_prepare, prepare, commit) of the decided round, each from the previous phase, the first from the round start (the duty start in round 1). The round and first_leader labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader, phase` |
+| `core_consensus_round_timeouts_total` | Counter | Total count of timed out consensus rounds by protocol, duty, timer, round, peer index of the round`s leader and how far the round got (none, pre_prepare, prepare) | `protocol, duty, timer, timed_out_round, leader, reached` |
 | `core_consensus_timeout_total` | Counter | Total count of consensus timeouts by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_fetcher_proposal_blinded` | Gauge | Whether the fetched proposal was built by a builder via p2p (1, blinded pre-gloas), locally (2) or by a direct builder (3), labelled by builder host when direct | `builder` |
 | `core_fetcher_proposal_local_mismatch_fee_recipient` | Gauge | Counts the number of times a local proposal has a mismatched fee recipient |  |

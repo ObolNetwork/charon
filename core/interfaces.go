@@ -118,6 +118,10 @@ type Consensus interface {
 
 	// Subscribe registers a callback for resolved (reached consensus) duty unsigned data set.
 	Subscribe(func(context.Context, Duty, UnsignedDataSet) error)
+
+	// SubscribeDecided registers a callback for the decided round and the round 1 leader's peer
+	// index of each duty that reached consensus.
+	SubscribeDecided(func(ctx context.Context, duty Duty, round int64, firstLeader int64))
 }
 
 // PayloadEx exchanges the execution payload contents (envelope, blobs and KZG proofs) of agreed

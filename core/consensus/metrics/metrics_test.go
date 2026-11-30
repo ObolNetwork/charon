@@ -128,3 +128,114 @@ func verifyLabel(t *testing.T, labels []*pb.LabelPair, name, value string) {
 
 	require.Fail(t, "label not found")
 }
+
+func TestConsensusMetrics_IncDecided(t *testing.T) {
+	cm := metrics.NewConsensusMetrics("test_decided")
+
+	cm.IncDecided("proposer", "linear", "2", "3")
+
+	series := seriesByProtocol(t, "core_consensus_decided_total", "test_decided")
+	require.Len(t, series, 1)
+	require.InEpsilon(t, 1, series[0].GetCounter().GetValue(), 0.0001)
+	verifyLabel(t, series[0].GetLabel(), "duty", "proposer")
+	verifyLabel(t, series[0].GetLabel(), "timer", "linear")
+	verifyLabel(t, series[0].GetLabel(), "round", "2")
+	verifyLabel(t, series[0].GetLabel(), "first_leader", "3")
+}
+
+func TestConsensusMetrics_ObserveDecidedDelay(t *testing.T) {
+	cm := metrics.NewConsensusMetrics("test_delay")
+
+	cm.ObserveDecidedDelay("proposer", "linear", "1", "0", 0.7)
+
+	series := seriesByProtocol(t, "core_consensus_decided_delay_seconds", "test_delay")
+	require.Len(t, series, 1)
+	require.EqualValues(t, 1, series[0].GetHistogram().GetSampleCount())
+	require.InEpsilon(t, 0.7, series[0].GetHistogram().GetSampleSum(), 0.0001)
+	verifyLabel(t, series[0].GetLabel(), "round", "1")
+	verifyLabel(t, series[0].GetLabel(), "first_leader", "0")
+}
+
+func TestConsensusMetrics_ObservePhaseDuration(t *testing.T) {
+	cm := metrics.NewConsensusMetrics("test_phase")
+
+	cm.ObservePhaseDuration("attester", "eager_dlinear", "", "", metrics.PhasePrepare, 0.05)
+
+	series := seriesByProtocol(t, "core_consensus_phase_duration_seconds", "test_phase")
+	require.Len(t, series, 1)
+	require.InEpsilon(t, 0.05, series[0].GetHistogram().GetSampleSum(), 0.0001)
+	verifyLabel(t, series[0].GetLabel(), "phase", "prepare")
+	verifyLabel(t, series[0].GetLabel(), "round", "")
+	verifyLabel(t, series[0].GetLabel(), "first_leader", "")
+}
+
+func TestConsensusMetrics_IncRoundTimeout(t *testing.T) {
+	cm := metrics.NewConsensusMetrics("test_round_timeout")
+
+	cm.IncRoundTimeout("proposer", "linear", "1", "2", metrics.ReachedPrePrepare)
+
+	series := seriesByProtocol(t, "core_consensus_round_timeouts_total", "test_round_timeout")
+	require.Len(t, series, 1)
+	require.InEpsilon(t, 1, series[0].GetCounter().GetValue(), 0.0001)
+	verifyLabel(t, series[0].GetLabel(), "timed_out_round", "1")
+	verifyLabel(t, series[0].GetLabel(), "leader", "2")
+	verifyLabel(t, series[0].GetLabel(), "reached", "pre_prepare")
+}
+
+func TestConsensusMetrics_InitProposer(t *testing.T) {
+	cm := metrics.NewConsensusMetrics("test_init")
+
+	cm.InitProposer("linear", 4)
+
+	decided := seriesByProtocol(t, "core_consensus_decided_total", "test_init")
+	require.Len(t, decided, 4)
+
+	var leaders []string
+
+	for _, s := range decided {
+		require.Zero(t, s.GetCounter().GetValue())
+		verifyLabel(t, s.GetLabel(), "duty", "proposer")
+		verifyLabel(t, s.GetLabel(), "timer", "linear")
+		verifyLabel(t, s.GetLabel(), "round", "1")
+
+		for _, label := range s.GetLabel() {
+			if label.GetName() == "first_leader" {
+				leaders = append(leaders, label.GetValue())
+			}
+		}
+	}
+
+	require.ElementsMatch(t, []string{"0", "1", "2", "3"}, leaders)
+	require.Len(t, seriesByProtocol(t, "core_consensus_decided_delay_seconds", "test_init"), 4)
+
+	phases := seriesByProtocol(t, "core_consensus_phase_duration_seconds", "test_init")
+	require.Len(t, phases, 12)
+
+	for _, s := range phases {
+		verifyLabel(t, s.GetLabel(), "round", "1")
+	}
+}
+
+func TestRoundLabel(t *testing.T) {
+	require.Equal(t, "1", metrics.RoundLabel(1))
+	require.Equal(t, "3", metrics.RoundLabel(3))
+	require.Equal(t, "4+", metrics.RoundLabel(4))
+	require.Equal(t, "4+", metrics.RoundLabel(17))
+}
+
+// seriesByProtocol returns the series of the metric with the protocol label value.
+func seriesByProtocol(t *testing.T, name, value string) []*pb.Metric {
+	t.Helper()
+
+	var resp []*pb.Metric
+
+	for _, m := range gatherMetric(t, name).GetMetric() {
+		for _, l := range m.GetLabel() {
+			if l.GetName() == "protocol" && l.GetValue() == value {
+				resp = append(resp, m)
+			}
+		}
+	}
+
+	return resp
+}
