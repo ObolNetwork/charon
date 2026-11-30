@@ -35,8 +35,9 @@ type stageTimings struct {
 }
 
 // computeStages derives the stage durations of a decided duty from its events.
-// randaoStored is when the randao aggregate of the slot was stored (proposer duty only, else zero).
-func computeStages(duty core.Duty, events []event, dutyStart, randaoStored time.Time, peers int) stageTimings {
+// slotAnchor is taken from another duty of the slot: when the randao aggregate was stored for the
+// proposer duty, when the proposer duty's decision was stored for the envelope duty, else zero.
+func computeStages(duty core.Duty, events []event, dutyStart, slotAnchor time.Time, peers int) stageTimings {
 	var (
 		res          = stageTimings{stages: make(map[string]time.Duration)}
 		first        = make(map[step]event)
@@ -73,6 +74,11 @@ func computeStages(duty core.Duty, events []event, dutyStart, randaoStored time.
 		res.stages[stage] = max(to.Sub(from), 0)
 	}
 
+	// The envelope duty has no consensus of its own, it follows the proposer duty's decision.
+	if duty.Type == core.DutyExecutionPayloadEnvelope {
+		decided = slotAnchor
+	}
+
 	// Partial signatures are awaited from the decision, or from the duty start without consensus.
 	partialsFrom := decided
 	if duty.Type == core.DutyRandao {
@@ -96,7 +102,7 @@ func computeStages(duty core.Duty, events []event, dutyStart, randaoStored time.
 
 	fetchFrom := first[fetcher].start
 	if duty.Type == core.DutyProposer {
-		fetchFrom = randaoStored
+		fetchFrom = slotAnchor
 	}
 
 	set(stageValueReady, dutyStart, first[consensus].start)
@@ -114,8 +120,8 @@ func computeStages(duty core.Duty, events []event, dutyStart, randaoStored time.
 }
 
 // newTimingReporter returns a function instrumenting the stage durations of decided duties.
-// The decided round and round 1 leader label the proposer duty and its randao only, bounding
-// the cardinality of the histograms.
+// The decided round and round 1 leader label the proposer duty, its randao and its envelope only,
+// bounding the cardinality of the histograms.
 func newTimingReporter(peers int, dutyStart func(core.Duty) time.Time) func(core.Duty, map[core.Duty][]event, map[core.Duty]decision) {
 	// Create the round 1 series so that their first observations are not lost to rate calculations.
 	for i := range peers {
@@ -129,19 +135,24 @@ func newTimingReporter(peers int, dutyStart func(core.Duty) time.Time) func(core
 			stageDuration.WithLabelValues(core.DutyRandao.String(), stage, firstRound, firstLeader)
 		}
 
-		aggregateDuration.WithLabelValues(core.DutyProposer.String(), firstRound, firstLeader)
-		aggregateDuration.WithLabelValues(core.DutyRandao.String(), firstRound, firstLeader)
+		for _, stage := range []string{stageVCSign, stagePartialsThreshold, stagePartialsAll, stagePublish} {
+			stageDuration.WithLabelValues(core.DutyExecutionPayloadEnvelope.String(), stage, firstRound, firstLeader)
+		}
+
+		for _, dutyType := range []core.DutyType{core.DutyProposer, core.DutyRandao, core.DutyExecutionPayloadEnvelope} {
+			aggregateDuration.WithLabelValues(dutyType.String(), firstRound, firstLeader)
+		}
 	}
 
 	return func(duty core.Duty, allEvents map[core.Duty][]event, decided map[core.Duty]decision) {
 		var (
-			decidedDuty  = duty
-			randaoStored time.Time
-			round        string
-			firstLeader  string
+			decidedDuty = duty
+			slotAnchor  time.Time
+			round       string
+			firstLeader string
 		)
 
-		if duty.Type == core.DutyRandao {
+		if duty.Type == core.DutyRandao || duty.Type == core.DutyExecutionPayloadEnvelope {
 			decidedDuty = core.NewProposerDuty(duty.Slot)
 		}
 
@@ -155,17 +166,16 @@ func newTimingReporter(peers int, dutyStart func(core.Duty) time.Time) func(core
 			firstLeader = strconv.FormatInt(dec.firstLeader, 10)
 		}
 
-		if duty.Type == core.DutyProposer {
-			for _, e := range allEvents[core.NewRandaoDuty(duty.Slot)] {
-				if e.step == aggSigDB && e.stepErr == nil {
-					randaoStored = e.end
-					break
-				}
-			}
+		switch duty.Type {
+		case core.DutyProposer:
+			slotAnchor = firstSuccess(allEvents[core.NewRandaoDuty(duty.Slot)], aggSigDB)
+		case core.DutyExecutionPayloadEnvelope:
+			slotAnchor = firstSuccess(allEvents[decidedDuty], dutyDB)
+		default:
 		}
 
 		dutyType := duty.Type.String()
-		timings := computeStages(duty, allEvents[duty], dutyStart(duty), randaoStored, peers)
+		timings := computeStages(duty, allEvents[duty], dutyStart(duty), slotAnchor, peers)
 
 		for stage, duration := range timings.stages {
 			stageDuration.WithLabelValues(dutyType, stage, round, firstLeader).Observe(duration.Seconds())
@@ -177,6 +187,17 @@ func newTimingReporter(peers int, dutyStart func(core.Duty) time.Time) func(core
 
 		earlyPartials.WithLabelValues(dutyType).Add(float64(timings.earlyPartials))
 	}
+}
+
+// firstSuccess returns when the first successful call of the step returned, or the zero time.
+func firstSuccess(events []event, s step) time.Time {
+	for _, e := range events {
+		if e.step == s && e.stepErr == nil {
+			return e.end
+		}
+	}
+
+	return time.Time{}
 }
 
 // latest returns the later of the two times.

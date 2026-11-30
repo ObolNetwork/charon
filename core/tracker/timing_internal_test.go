@@ -152,6 +152,65 @@ func TestComputeStagesRandao(t *testing.T) {
 	require.Zero(t, res.earlyPartials)
 }
 
+func TestComputeStagesEnvelope(t *testing.T) {
+	events := []event{
+		par(parSigDBInternal, 1, 2100),
+		par(parSigDBExternal, 2, 2150),
+		par(parSigDBExternal, 3, 2200),
+		ev(sigAgg, 2200, 2210),
+		ev(aggSigDB, 2204, 2210),
+		par(parSigDBExternal, 4, 2300),
+		ev(bcast, 2210, 2400),
+	}
+	res := computeStages(core.NewExecutionPayloadEnvelopeDuty(1), events, timingT0, at(1800), 4)
+
+	require.Equal(t, map[string]time.Duration{
+		stageVCSign:            300 * time.Millisecond,
+		stagePartialsThreshold: 400 * time.Millisecond,
+		stagePartialsAll:       500 * time.Millisecond,
+		stagePublish:           190 * time.Millisecond,
+	}, res.stages)
+	require.True(t, res.hasAggregate)
+	require.Equal(t, 4*time.Millisecond, res.aggregate)
+	require.Zero(t, res.earlyPartials)
+}
+
+func TestComputeStagesEnvelopeNoProposerDecision(t *testing.T) {
+	events := []event{par(parSigDBInternal, 1, 2100), ev(sigAgg, 2200, 2210), ev(bcast, 2210, 2400)}
+	res := computeStages(core.NewExecutionPayloadEnvelopeDuty(1), events, timingT0, time.Time{}, 4)
+
+	require.Equal(t, map[string]time.Duration{stagePublish: 190 * time.Millisecond}, res.stages)
+}
+
+func TestTimingReporterEnvelope(t *testing.T) {
+	const slot = 7003
+
+	var (
+		proposer = core.NewProposerDuty(slot)
+		envelope = core.NewExecutionPayloadEnvelopeDuty(slot)
+		report   = newTimingReporter(4, func(core.Duty) time.Time { return timingT0 })
+		events   = map[core.Duty][]event{
+			proposer: {ev(consensus, 1000, 1800), evErr(dutyDB, 1700, 1710), ev(dutyDB, 1790, 1800)},
+			envelope: {par(parSigDBInternal, 1, 2100), ev(sigAgg, 2200, 2210), ev(bcast, 2210, 2400)},
+		}
+	)
+
+	before := stageSamples(t, "execution_payload_envelope")
+
+	report(envelope, events, nil)
+	require.Equal(t, before, stageSamples(t, "execution_payload_envelope"))
+
+	// The envelope duty takes the decision of the proposer duty of its slot, and is measured from it being stored.
+	report(envelope, events, map[core.Duty]decision{proposer: {round: 2, firstLeader: 3}})
+
+	vcSign := stageSeries(t, "execution_payload_envelope", stageVCSign, "2", "3")
+	require.EqualValues(t, 1, vcSign.GetHistogram().GetSampleCount())
+	require.InEpsilon(t, 0.3, vcSign.GetHistogram().GetSampleSum(), 0.0001)
+
+	threshold := stageSeries(t, "execution_payload_envelope", stagePartialsThreshold, "2", "3")
+	require.InEpsilon(t, 0.4, threshold.GetHistogram().GetSampleSum(), 0.0001)
+}
+
 func TestComputeStagesZeroDutyStart(t *testing.T) {
 	events := []event{
 		ev(consensus, 1000, 1800),
@@ -224,6 +283,7 @@ func TestTimingReporterInit(t *testing.T) {
 	}
 
 	require.NotNil(t, stageSeries(t, "randao", stagePartialsAll, "1", "3"))
+	require.NotNil(t, stageSeries(t, "execution_payload_envelope", stageVCSign, "1", "3"))
 }
 
 // stageSamples returns the total sample count of the stage durations, of a duty type if not empty.
