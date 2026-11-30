@@ -60,7 +60,7 @@ func TestTrackerFailedDuty(t *testing.T) {
 			}
 		}
 
-		tr := New(analyser, deleter, []p2p.Peer{}, 0)
+		tr := New(analyser, deleter, []p2p.Peer{}, 0, zeroDutyStart)
 		tr.failedDutyReporter = failedDutyReporter
 		tr.participationReporter = func(_ context.Context, _ core.Duty, failed bool, _ map[int]int, _ map[int]int, _ int) {
 			require.True(t, failed)
@@ -101,7 +101,7 @@ func TestTrackerFailedDuty(t *testing.T) {
 			}
 		}
 
-		tr := New(analyser, deleter, []p2p.Peer{}, 0)
+		tr := New(analyser, deleter, []p2p.Peer{}, 0, zeroDutyStart)
 		tr.failedDutyReporter = failedDutyReporter
 		tr.participationReporter = func(_ context.Context, _ core.Duty, failed bool, _ map[int]int, _ map[int]int, _ int) {
 			require.False(t, failed)
@@ -579,7 +579,7 @@ func TestTrackerParticipation(t *testing.T) {
 
 	analyser := testDeadliner{deadlineChan: make(chan core.Duty)}
 	deleter := testDeadliner{deadlineChan: make(chan core.Duty)}
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	var (
 		count             int
@@ -663,7 +663,7 @@ func TestUnexpectedParticipation(t *testing.T) {
 	for _, d := range duties {
 		t.Run(d.String(), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
-			tr := New(analyser, deleter, peers, 0)
+			tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 			tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, _ int) {
 				require.Equal(t, d, duty)
@@ -706,7 +706,7 @@ func TestDutyRandaoUnexpected(t *testing.T) {
 	unexpected := map[int]int{1: 1}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, totalParticipationExpected int) {
 		if duty.Type == core.DutyProposer {
@@ -755,7 +755,7 @@ func TestDutyRandaoExpected(t *testing.T) {
 	unexpected := make(map[int]int)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, totalParticipationExpected int) {
 		if duty.Type == core.DutyProposer {
@@ -871,7 +871,7 @@ func TestFromSlot(t *testing.T) {
 		fromSlot = 2
 	)
 
-	tr := New(analyser, deleter, nil, fromSlot)
+	tr := New(analyser, deleter, nil, fromSlot, zeroDutyStart)
 
 	errCh := make(chan error, 1)
 
@@ -1868,4 +1868,101 @@ func TestBuilderAuthReporter(t *testing.T) {
 
 	reporter(duty, []event{authEvent(parSigDBInternal, 1, builderC)})
 	require.InDelta(t, unknownBefore+1, count("peer1", builderUnknown), 0)
+}
+
+func TestTrackerDecision(t *testing.T) {
+	ctx := t.Context()
+
+	var (
+		duty     = core.NewAttesterDuty(1)
+		pubkey   = testutil.RandomCorePubKey(t)
+		set      = core.UnsignedDataSet{pubkey: testutil.RandomCoreAttestationData(t)}
+		analyser = testDeadliner{deadlineChan: make(chan core.Duty)}
+		deleter  = testDeadliner{deadlineChan: make(chan core.Duty)}
+		times    = core.StepTimes{Start: time.Unix(10, 0), End: time.Unix(11, 0)}
+	)
+
+	type report struct {
+		duty     core.Duty
+		events   int
+		start    time.Time
+		decision decision
+		decided  bool
+	}
+
+	reports := make(chan report, 1)
+
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart)
+	tr.timingReporter = func(duty core.Duty, allEvents map[core.Duty][]event, decided map[core.Duty]decision) {
+		r := report{duty: duty, events: len(allEvents[duty])}
+		r.decision, r.decided = decided[duty]
+
+		if r.events > 0 {
+			r.start = allEvents[duty][0].start
+		}
+
+		reports <- r
+	}
+
+	go func() {
+		_ = tr.Run(ctx)
+	}()
+
+	tr.ConsensusDecided(ctx, duty, 2, 1)
+	tr.ConsensusProposed(duty, set, nil, times)
+
+	analyser.deadlineChan <- duty
+
+	require.Equal(t, report{duty: duty, events: 1, start: times.Start, decision: decision{round: 2, firstLeader: 1}, decided: true}, <-reports)
+
+	// The decision is deleted with the duty's events.
+	deleter.deadlineChan <- duty
+
+	analyser.deadlineChan <- duty
+
+	require.Equal(t, report{duty: duty}, <-reports)
+}
+
+// zeroDutyStart returns no duty start times, disabling the timings anchored to them.
+func zeroDutyStart(core.Duty) time.Time {
+	return time.Time{}
+}
+
+// addsDeadliner records the duties added to it.
+type addsDeadliner struct {
+	testDeadliner
+
+	adds chan core.Duty
+}
+
+func (d addsDeadliner) Add(duty core.Duty) core.DeadlineStatus {
+	d.adds <- duty
+
+	return core.DeadlineScheduled
+}
+
+// TestTrackerDecisionNotAnalysed ensures a decision alone, like those of the priority protocol's
+// duties, schedules the duty's deletion but not its analysis, which would report it as failed.
+func TestTrackerDecisionNotAnalysed(t *testing.T) {
+	ctx := t.Context()
+
+	var (
+		duty     = core.NewInfoSyncDuty(31)
+		analyser = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
+		deleter  = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
+	)
+
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart)
+
+	go func() {
+		_ = tr.Run(ctx)
+	}()
+
+	tr.ConsensusDecided(ctx, duty, 1, 0)
+	require.Equal(t, duty, <-deleter.adds)
+
+	// Deleting the duty syncs with the tracker having handled the decision.
+	deleter.deadlineChan <- duty
+
+	require.Empty(t, analyser.adds)
 }

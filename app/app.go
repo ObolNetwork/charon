@@ -781,7 +781,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 		fetch.RegisterSyncContributionV2(isync.SyncContributionsSupported)
 	}
 
-	track, err := newTracker(ctx, life, deadlineFunc, peers, eth2Cl, pcSvc.BuilderHosts)
+	track, err := newTracker(ctx, life, deadlineFunc, peers, eth2Cl, forkSchedule, pcSvc.BuilderHosts)
 	if err != nil {
 		return err
 	}
@@ -801,6 +801,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 	payloadEx := payloadex.New(p2pNode, sender.SendAsync, sender.SendReceive, nodeIdx.PeerIdx, peers, gaterFunc, retentionFunc)
 
 	core.Wire(sched, fetch, coreConsensus, dutyDB, payloadEx, vapi, parSigDB, parSigEx, sigAgg, aggSigDB, &broadcaster, opts...)
+	coreConsensus.SubscribeDecided(track.ConsensusDecided)
 
 	err = wireValidatorMock(ctx, conf, eth2Cl, forkSchedule, pubshares, sched)
 	if err != nil {
@@ -909,9 +910,14 @@ func wirePrioritise(ctx context.Context, conf Config, life *lifecycle.Manager, p
 
 // newTracker creates and starts a new tracker instance.
 func newTracker(ctx context.Context, life *lifecycle.Manager, deadlineFunc func(duty core.Duty) (time.Time, bool),
-	peers []p2p.Peer, eth2Cl eth2wrap.Client, builderHosts func() []string,
+	peers []p2p.Peer, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule, builderHosts func() []string,
 ) (core.Tracker, error) {
 	slotDuration, _, err := eth2wrap.FetchSlotsConfig(ctx, eth2Cl)
+	if err != nil {
+		return nil, err
+	}
+
+	dutyStartFunc, err := core.NewDutyStartFunc(ctx, eth2Cl, forkSchedule)
 	if err != nil {
 		return nil, err
 	}
@@ -933,7 +939,7 @@ func newTracker(ctx context.Context, life *lifecycle.Manager, deadlineFunc func(
 		return nil, err
 	}
 
-	track := tracker.New(analyser, deleter, peers, trackFrom, tracker.WithBuilderHostsFunc(builderHosts))
+	track := tracker.New(analyser, deleter, peers, trackFrom, dutyStartFunc, tracker.WithBuilderHostsFunc(builderHosts))
 	life.RegisterStart(lifecycle.AsyncBackground, lifecycle.StartTracker, lifecycle.HookFunc(track.Run))
 
 	return track, nil

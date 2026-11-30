@@ -316,6 +316,9 @@ type Tracker interface {
 	// BroadcasterBroadcast sends Broadcaster component's broadcast events to tracker.
 	BroadcasterBroadcast(Duty, SignedDataSet, error, StepTimes)
 
+	// ConsensusDecided sends Consensus component's decided round and round 1 leader to tracker.
+	ConsensusDecided(ctx context.Context, duty Duty, round int64, firstLeader int64)
+
 	// InclusionChecked sends InclusionChecker component's check events to tracker.
 	InclusionChecked(Duty, PubKey, SignedData, error)
 }

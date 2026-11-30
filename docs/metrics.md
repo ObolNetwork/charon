@@ -105,9 +105,11 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_scheduler_validator_status` | Gauge | Gauge with validator pubkey and status as labels, value=1 is current status, value=0 is previous. | `pubkey_full, pubkey, status` |
 | `core_scheduler_validators_active` | Gauge | Number of active validators |  |
 | `core_sigagg_slot_aggregation_seconds` | Histogram | Total duration to aggregate all validators for a duty in a slot, in seconds | `duty` |
+| `core_tracker_aggregate_duration_seconds` | Histogram | Time from a threshold of partial signatures to the aggregate being stored, of duties that reached consensus. The round and first_leader labels are only set for the proposer duty and its randao | `duty, round, first_leader` |
 | `core_tracker_attestation_expect_total` | Counter | Total number of expected attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_attestation_success_total` | Counter | Total number of successful attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_builder_request_auths_total` | Counter | Total number of partially signed builder request auths by peer and builder host, those for builders not configured on this node counted as unknown | `peer, builder` |
+| `core_tracker_early_partials_total` | Counter | Total number of partial signatures from peers stored before this node stored the consensus decision, by duty type | `duty` |
 | `core_tracker_expect_duties_total` | Counter | Total number of expected duties (failed + success) by type | `duty` |
 | `core_tracker_failed_duties_total` | Counter | Total number of failed duties by type | `duty` |
 | `core_tracker_failed_duty_reasons_total` | Counter | Total number of failed duties by type and reason code | `duty, reason` |
@@ -120,6 +122,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_tracker_participation_missed_total` | Counter | Total number of missed participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_success_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
+| `core_tracker_stage_duration_seconds` | Histogram | Duration of the stages (value_ready, fetch, vc_sign, partials_threshold, partials_all, publish) of duties that reached consensus. The round (decided round) and first_leader (round 1 leader peer index) labels are only set for the proposer duty and its randao | `duty, stage, round, first_leader` |
 | `core_tracker_success_duties_total` | Counter | Total number of successful duties by type | `duty` |
 | `core_tracker_unexpected_events_total` | Counter | Total number of unexpected events by peer | `peer` |
 | `core_validatorapi_builder_preferences_mismatch_total` | Counter | Total number of builder preferences submitted by the VC that mismatch this node`s builders, by builder host and reason: a configured builder without a request auth (missing) or an auth for a builder not configured (unknown) | `builder, reason` |

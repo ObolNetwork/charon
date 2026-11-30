@@ -97,9 +97,13 @@ type event struct {
 // It identifies where a duty gets stuck in the course of its execution.
 type Tracker struct {
 	input chan event
+	// decidedInput receives the consensus decisions of duties.
+	decidedInput chan decidedEvent
 
 	// events stores all the events corresponding to a particular duty.
 	events map[core.Duty][]event
+	// decided stores the consensus decision of each decided duty.
+	decided map[core.Duty]decision
 	// analyser triggers duty analysis.
 	analyser core.Deadliner
 	// deleter triggers duty deletion after all associated analysis are done.
@@ -119,6 +123,15 @@ type Tracker struct {
 
 	// builderAuthReporter instruments the builder request auths of each peer by builder.
 	builderAuthReporter func(duty core.Duty, events []event)
+
+	// timingReporter instruments the stage durations of decided duties.
+	timingReporter func(duty core.Duty, allEvents map[core.Duty][]event, decided map[core.Duty]decision)
+}
+
+// decidedEvent is the consensus decision of a duty.
+type decidedEvent struct {
+	duty     core.Duty
+	decision decision
 }
 
 // Option configures a Tracker.
@@ -138,7 +151,7 @@ func WithBuilderHostsFunc(hosts func() []string) Option {
 }
 
 // New returns a new Tracker. The deleter deadliner must return well after analyser deadliner since duties of the same slot are often analysed together.
-func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, fromSlot uint64, opts ...Option) *Tracker {
+func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, fromSlot uint64, dutyStart func(core.Duty) time.Time, opts ...Option) *Tracker {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -146,7 +159,9 @@ func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, from
 
 	t := &Tracker{
 		input:                 make(chan event),
+		decidedInput:          make(chan decidedEvent),
 		events:                make(map[core.Duty][]event),
+		decided:               make(map[core.Duty]decision),
 		quit:                  make(chan struct{}),
 		analyser:              analyser,
 		deleter:               deleter,
@@ -155,6 +170,7 @@ func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, from
 		failedDutyReporter:    newFailedDutyReporter(),
 		participationReporter: newParticipationReporter(peers),
 		builderAuthReporter:   newBuilderAuthReporter(peers, o.builderHostsFunc),
+		timingReporter:        newTimingReporter(len(peers), dutyStart),
 	}
 
 	return t
@@ -188,6 +204,18 @@ func (t *Tracker) Run(ctx context.Context) error {
 			}
 
 			t.events[e.duty] = append(t.events[e.duty], e)
+		case d := <-t.decidedInput:
+			if d.duty.Slot < t.fromSlot {
+				continue
+			}
+
+			// A decision alone doesn't trigger analysis, the priority protocol's duties have no events.
+			status := t.deleter.Add(d.duty)
+			if status == core.DeadlineExpired || status == core.DeadlineExempt {
+				continue
+			}
+
+			t.decided[d.duty] = d.decision
 		case duty := <-t.analyser.C():
 			ctx := log.WithCtx(ctx, z.Any("duty", duty))
 
@@ -209,8 +237,10 @@ func (t *Tracker) Run(ctx context.Context) error {
 			t.participationReporter(ctx, duty, failed, participatedShares, unexpectedShares, expectedPerPeer)
 
 			t.builderAuthReporter(duty, t.events[duty])
+			t.timingReporter(duty, t.events, t.decided)
 		case duty := <-t.deleter.C():
 			delete(t.events, duty)
+			delete(t.decided, duty)
 		}
 	}
 }
@@ -1034,6 +1064,15 @@ func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, s
 			end:     times.End,
 		}:
 		}
+	}
+}
+
+// ConsensusDecided implements core.Tracker interface.
+func (t *Tracker) ConsensusDecided(_ context.Context, duty core.Duty, round int64, firstLeader int64) {
+	select {
+	case <-t.quit:
+		return
+	case t.decidedInput <- decidedEvent{duty: duty, decision: decision{round: round, firstLeader: firstLeader}}:
 	}
 }
 
