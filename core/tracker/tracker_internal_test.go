@@ -1941,13 +1941,13 @@ func (d addsDeadliner) Add(duty core.Duty) core.DeadlineStatus {
 	return core.DeadlineScheduled
 }
 
-// TestTrackerDecisionNotAnalysed ensures a decision alone, like those of the priority protocol's
-// duties, schedules the duty's deletion but not its analysis, which would report it as failed.
+// TestTrackerDecisionNotAnalysed ensures a decision alone schedules the duty's deletion but not its
+// analysis, which would report it as failed.
 func TestTrackerDecisionNotAnalysed(t *testing.T) {
 	ctx := t.Context()
 
 	var (
-		duty     = core.NewInfoSyncDuty(31)
+		duty     = core.NewAttesterDuty(31)
 		analyser = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
 		deleter  = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
 	)
@@ -1965,4 +1965,25 @@ func TestTrackerDecisionNotAnalysed(t *testing.T) {
 	deleter.deadlineChan <- duty
 
 	require.Empty(t, analyser.adds)
+}
+
+// TestTrackerDecisionInfoSync ensures the decisions of the priority protocol's duties, which the
+// tracker doesn't track, are dropped without waiting for the tracker.
+func TestTrackerDecisionInfoSync(t *testing.T) {
+	analyser := testDeadliner{deadlineChan: make(chan core.Duty)}
+	deleter := testDeadliner{deadlineChan: make(chan core.Duty)}
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart) // Not running, so sending to it would block.
+
+	done := make(chan struct{})
+
+	go func() {
+		tr.ConsensusDecided(t.Context(), core.NewInfoSyncDuty(31), 1, 0)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "info sync decision blocked on the tracker")
+	}
 }

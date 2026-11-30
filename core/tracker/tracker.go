@@ -209,7 +209,7 @@ func (t *Tracker) Run(ctx context.Context) error {
 				continue
 			}
 
-			// A decision alone doesn't trigger analysis, the priority protocol's duties have no events.
+			// A decision alone doesn't trigger analysis, which reports duties without events as failed.
 			status := t.deleter.Add(d.duty)
 			if status == core.DeadlineExpired || status == core.DeadlineExempt {
 				continue
@@ -1069,6 +1069,10 @@ func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, s
 
 // ConsensusDecided implements core.Tracker interface.
 func (t *Tracker) ConsensusDecided(_ context.Context, duty core.Duty, round int64, firstLeader int64) {
+	if duty.Type == core.DutyInfoSync {
+		return // The priority protocol's duties are not tracked.
+	}
+
 	select {
 	case <-t.quit:
 		return
