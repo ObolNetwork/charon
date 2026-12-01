@@ -53,9 +53,9 @@ var (
 	minimumBeaconNodeVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
 			clientLighthouse: mustParseForkVersion("v8.3.0-rc.0"),
-			clientTeku:       mustParseForkVersion("v26.9.1"),
-			clientLodestar:   mustParseForkVersion("v1.49.0"),
-			clientNimbus:     mustParseForkVersion("v26.10.0"),
+			clientTeku:       mustParseForkVersion("v26.11.1"),
+			clientLodestar:   mustParseForkVersion("v2.0.0"),
+			clientNimbus:     mustParseForkVersion("v26.11.2"),
 			clientPrysm:      mustParseForkVersion("v7.2.1"),
 		},
 	}
@@ -64,9 +64,9 @@ var (
 	minimumValidatorClientVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
 			clientLighthouse: mustParseForkVersion("v8.3.0-rc.0"),
-			clientTeku:       mustParseForkVersion("v26.9.1"),
-			clientLodestar:   mustParseForkVersion("v1.49.0"),
-			clientNimbus:     mustParseForkVersion("v26.10.0"),
+			clientTeku:       mustParseForkVersion("v26.11.1"),
+			clientLodestar:   mustParseForkVersion("v2.0.0"),
+			clientNimbus:     mustParseForkVersion("v26.11.2"),
 			clientPrysm:      mustParseForkVersion("v7.2.1"),
 		},
 	}
@@ -75,13 +75,13 @@ var (
 	// keyed by the engine_getClientVersionV1 client name.
 	minimumExecutionEngineVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
-			"besu":        mustParseForkVersion("v26.9.0"),
+			"besu":        mustParseForkVersion("v26.11.3"),
 			"go-ethereum": mustParseForkVersion("v1.17.7"),
 			"erigon":      mustParseForkVersion("v3.7.0"),
 			"nethermind":  mustParseForkVersion("v2.1.0"),
 			"reth":        mustParseForkVersion("v2.7.0"),
-			"nimbus":      mustParseForkVersion("v0.4.2"),
-			"ethrex":      mustParseForkVersion("v28.0.0"),
+			"nimbus":      mustParseForkVersion("v0.4.5"),
+			"ethrex":      mustParseForkVersion("v33.0.0"),
 		},
 	}
 
@@ -91,11 +91,7 @@ var (
 	knownBeaconNodeIssuesByFork = map[Fork]map[string]knownIssue{}
 
 	// knownValidatorClientIssuesByFork defines known validator client issues per fork.
-	knownValidatorClientIssuesByFork = map[Fork]map[string]knownIssue{
-		Gloas: {
-			clientTeku: {Description: "missing Eth-Consensus-Version header on proposer preferences (teku#11373) and payload attestations (teku#11406)"},
-		},
-	}
+	knownValidatorClientIssuesByFork = map[Fork]map[string]knownIssue{}
 
 	// knownExecutionEngineIssuesByFork defines known execution engine issues per fork.
 	knownExecutionEngineIssuesByFork = map[Fork]map[string]knownIssue{}
