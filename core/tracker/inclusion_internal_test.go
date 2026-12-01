@@ -5,6 +5,7 @@ package tracker
 import (
 	"context"
 	"math/rand"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -527,13 +528,25 @@ func TestExecutionPayloadEnvelopeInclusion(t *testing.T) {
 func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 	ctx := context.Background()
 
-	build := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error)) *InclusionChecker {
+	noEnvelope := func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error) {
+		return nil, eth2client.ErrNoExecutionPayloadEnvelope
+	}
+
+	// buildWithBlock returns a checker whose beacon node answers block queries with the status.
+	buildWithBlock := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error), blockStatus int) *InclusionChecker {
 		t.Helper()
 
 		bmock, err := beaconmock.New(ctx)
 		require.NoError(t, err)
 
 		bmock.SignedExecutionPayloadEnvelopeFunc = envFunc
+		bmock.SignedBeaconBlockFunc = func(_ context.Context, blockID string) (*eth2spec.VersionedSignedBeaconBlock, error) {
+			if blockStatus != http.StatusOK {
+				return nil, &eth2api.Error{StatusCode: blockStatus, Method: "GET", Endpoint: "/eth/v2/beacon/blocks/" + blockID}
+			}
+
+			return testutil.RandomDenebVersionedSignedBeaconBlock(), nil
+		}
 
 		eth2Cl, err := eth2wrap.Instrument([]eth2wrap.Client{bmock}, nil)
 		require.NoError(t, err)
@@ -542,6 +555,12 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		require.NoError(t, err)
 
 		return incl
+	}
+
+	build := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error)) *InclusionChecker {
+		t.Helper()
+
+		return buildWithBlock(t, envFunc, http.StatusOK)
 	}
 
 	submit := func(t *testing.T, incl *InclusionChecker) uint64 {
@@ -598,10 +617,7 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 	})
 
 	t.Run("block not included", func(t *testing.T) {
-		incl := build(t, func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error) {
-			return nil, eth2client.ErrNoExecutionPayloadEnvelope
-		})
-		incl.eth2Cl = noBlockClient(t)
+		incl := buildWithBlock(t, noEnvelope, http.StatusNotFound)
 		slot := submit(t, incl)
 
 		var gotFound, gotBlock, called bool
@@ -616,6 +632,20 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		require.False(t, gotBlock)
 	})
 
+	t.Run("block lookup fails", func(t *testing.T) {
+		incl := buildWithBlock(t, noEnvelope, http.StatusInternalServerError)
+		slot := submit(t, incl)
+
+		var called bool
+
+		incl.checkEnvelopeFunc = func(context.Context, uint64, bool, bool) { called = true }
+
+		require.Error(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
+		require.False(t, called)
+		// The submission stays pending, to be checked again.
+		require.True(t, incl.core.hasEnvelopeSubmission(slot))
+	})
+
 	t.Run("payload withheld (404)", func(t *testing.T) {
 		incl := build(t, func(_ context.Context, blockID string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error) {
 			return nil, &eth2api.Error{
@@ -627,15 +657,16 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		})
 		slot := submit(t, incl)
 
-		var gotFound, called bool
+		var gotFound, gotBlock, called bool
 
-		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f, _ bool) {
-			gotFound, called = f, true
+		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f, b bool) {
+			gotFound, gotBlock, called = f, b, true
 		}
 
 		require.NoError(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
 		require.True(t, called)
 		require.False(t, gotFound)
+		require.True(t, gotBlock)
 	})
 
 	t.Run("non-404 error propagates", func(t *testing.T) {
@@ -675,26 +706,6 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		require.False(t, called)
 		require.False(t, queried)
 	})
-}
-
-// noBlockClient returns a client without a block or a revealed payload for any slot.
-func noBlockClient(t *testing.T) eth2wrap.Client {
-	t.Helper()
-
-	bmock, err := beaconmock.New(context.Background())
-	require.NoError(t, err)
-
-	bmock.SignedExecutionPayloadEnvelopeFunc = func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error) {
-		return nil, eth2client.ErrNoExecutionPayloadEnvelope
-	}
-	bmock.SignedBeaconBlockFunc = func(_ context.Context, blockID string) (*eth2spec.VersionedSignedBeaconBlock, error) {
-		return nil, &eth2api.Error{StatusCode: 404, Method: "GET", Endpoint: "/eth/v2/beacon/blocks/" + blockID}
-	}
-
-	eth2Cl, err := eth2wrap.Instrument([]eth2wrap.Client{bmock}, nil)
-	require.NoError(t, err)
-
-	return eth2Cl
 }
 
 func TestInclusion404Handling(t *testing.T) {

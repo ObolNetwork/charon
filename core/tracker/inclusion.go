@@ -549,7 +549,7 @@ func reportMissed(ctx context.Context, sub submission) {
 			)
 		}
 	case core.DutyExecutionPayloadEnvelope:
-		// Only reported for an included block, see CheckExecutionPayloadEnvelope.
+		// Reported for an included block, or when trimmed unresolved, see CheckExecutionPayloadEnvelope.
 		log.Warn(ctx, "Broadcasted execution payload envelope never revealed on-chain", nil,
 			z.Any("pubkey", sub.Pubkey),
 			z.U64("block_slot", sub.Duty.Slot),
