@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 
@@ -81,6 +82,9 @@ type event struct {
 	pubkey  core.PubKey
 	stepErr error
 
+	// start and end are the times the step's call started and returned, zero for chain inclusion events.
+	start, end time.Time
+
 	// parSig is an optional field only set by validatorAPI, parSigDBInternal and parSigExReceive events.
 	parSig *core.ParSignedData
 
@@ -93,9 +97,13 @@ type event struct {
 // It identifies where a duty gets stuck in the course of its execution.
 type Tracker struct {
 	input chan event
+	// decidedInput receives the consensus decisions of duties.
+	decidedInput chan decidedEvent
 
 	// events stores all the events corresponding to a particular duty.
 	events map[core.Duty][]event
+	// decided stores the consensus decision of each decided duty.
+	decided map[core.Duty]decision
 	// analyser triggers duty analysis.
 	analyser core.Deadliner
 	// deleter triggers duty deletion after all associated analysis are done.
@@ -115,6 +123,15 @@ type Tracker struct {
 
 	// builderAuthReporter instruments the builder request auths of each peer by builder.
 	builderAuthReporter func(duty core.Duty, events []event)
+
+	// timingReporter instruments the stage durations of decided duties.
+	timingReporter func(duty core.Duty, allEvents map[core.Duty][]event, decided map[core.Duty]decision)
+}
+
+// decidedEvent is the consensus decision of a duty.
+type decidedEvent struct {
+	duty     core.Duty
+	decision decision
 }
 
 // Option configures a Tracker.
@@ -134,7 +151,7 @@ func WithBuilderHostsFunc(hosts func() []string) Option {
 }
 
 // New returns a new Tracker. The deleter deadliner must return well after analyser deadliner since duties of the same slot are often analysed together.
-func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, fromSlot uint64, opts ...Option) *Tracker {
+func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, fromSlot uint64, dutyStart func(core.Duty) time.Time, opts ...Option) *Tracker {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -142,7 +159,9 @@ func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, from
 
 	t := &Tracker{
 		input:                 make(chan event),
+		decidedInput:          make(chan decidedEvent),
 		events:                make(map[core.Duty][]event),
+		decided:               make(map[core.Duty]decision),
 		quit:                  make(chan struct{}),
 		analyser:              analyser,
 		deleter:               deleter,
@@ -151,6 +170,7 @@ func New(analyser core.Deadliner, deleter core.Deadliner, peers []p2p.Peer, from
 		failedDutyReporter:    newFailedDutyReporter(),
 		participationReporter: newParticipationReporter(peers),
 		builderAuthReporter:   newBuilderAuthReporter(peers, o.builderHostsFunc),
+		timingReporter:        newTimingReporter(len(peers), dutyStart),
 	}
 
 	return t
@@ -184,6 +204,18 @@ func (t *Tracker) Run(ctx context.Context) error {
 			}
 
 			t.events[e.duty] = append(t.events[e.duty], e)
+		case d := <-t.decidedInput:
+			if d.duty.Slot < t.fromSlot {
+				continue
+			}
+
+			// A decision alone doesn't trigger analysis, which reports duties without events as failed.
+			status := t.deleter.Add(d.duty)
+			if status == core.DeadlineExpired || status == core.DeadlineExempt {
+				continue
+			}
+
+			t.decided[d.duty] = d.decision
 		case duty := <-t.analyser.C():
 			ctx := log.WithCtx(ctx, z.Any("duty", duty))
 
@@ -205,8 +237,10 @@ func (t *Tracker) Run(ctx context.Context) error {
 			t.participationReporter(ctx, duty, failed, participatedShares, unexpectedShares, expectedPerPeer)
 
 			t.builderAuthReporter(duty, t.events[duty])
+			t.timingReporter(duty, t.events, t.decided)
 		case duty := <-t.deleter.C():
 			delete(t.events, duty)
+			delete(t.decided, duty)
 		}
 	}
 }
@@ -867,7 +901,7 @@ func newParticipationReporter(peers []p2p.Peer) func(context.Context, core.Duty,
 }
 
 // FetcherFetched implements core.Tracker interface.
-func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, stepErr error) {
+func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -877,13 +911,15 @@ func (t *Tracker) FetcherFetched(duty core.Duty, set core.DutyDefinitionSet, ste
 			step:    fetcher,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ConsensusProposed implements core.Tracker interface.
-func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, stepErr error) {
+func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, data := range set {
 		select {
 		case <-t.quit:
@@ -893,6 +929,8 @@ func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, st
 			step:      consensus,
 			pubkey:    pubkey,
 			stepErr:   stepErr,
+			start:     times.Start,
+			end:       times.End,
 			noPayload: noPayload(data),
 		}:
 		}
@@ -900,7 +938,7 @@ func (t *Tracker) ConsensusProposed(duty core.Duty, set core.UnsignedDataSet, st
 }
 
 // DutyDBStored implements core.Tracker interface.
-func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr error) {
+func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, data := range set {
 		select {
 		case <-t.quit:
@@ -910,6 +948,8 @@ func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr
 			step:      dutyDB,
 			pubkey:    pubkey,
 			stepErr:   stepErr,
+			start:     times.Start,
+			end:       times.End,
 			noPayload: noPayload(data),
 		}:
 		}
@@ -917,7 +957,7 @@ func (t *Tracker) DutyDBStored(duty core.Duty, set core.UnsignedDataSet, stepErr
 }
 
 // ParSigDBStoredInternal implements core.Tracker interface.
-func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -928,13 +968,15 @@ func (t *Tracker) ParSigDBStoredInternal(duty core.Duty, set core.ParSignedDataS
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ParSigExBroadcasted implements core.Tracker interface.
-func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -945,13 +987,15 @@ func (t *Tracker) ParSigExBroadcasted(duty core.Duty, set core.ParSignedDataSet,
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // ParSigDBStoredExternal implements core.Tracker interface.
-func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataSet, stepErr error) {
+func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey, parSig := range set {
 		select {
 		case <-t.quit:
@@ -962,13 +1006,15 @@ func (t *Tracker) ParSigDBStoredExternal(duty core.Duty, set core.ParSignedDataS
 			pubkey:  pubkey,
 			parSig:  &parSig,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // SigAggAggregated implements core.Tracker interface.
-func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.ParSignedData, stepErr error) {
+func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.ParSignedData, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -978,13 +1024,15 @@ func (t *Tracker) SigAggAggregated(duty core.Duty, set map[core.PubKey][]core.Pa
 			step:    sigAgg,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // AggSigDBStored implements core.Tracker interface.
-func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr error) {
+func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -994,13 +1042,15 @@ func (t *Tracker) AggSigDBStored(duty core.Duty, set core.SignedDataSet, stepErr
 			step:    aggSigDB,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
 	}
 }
 
 // BroadcasterBroadcast implements core.Tracker interface.
-func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, stepErr error) {
+func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, stepErr error, times core.StepTimes) {
 	for pubkey := range set {
 		select {
 		case <-t.quit:
@@ -1010,8 +1060,23 @@ func (t *Tracker) BroadcasterBroadcast(duty core.Duty, set core.SignedDataSet, s
 			step:    bcast,
 			pubkey:  pubkey,
 			stepErr: stepErr,
+			start:   times.Start,
+			end:     times.End,
 		}:
 		}
+	}
+}
+
+// ConsensusDecided implements core.Tracker interface.
+func (t *Tracker) ConsensusDecided(_ context.Context, duty core.Duty, round int64, firstLeader int64) {
+	if duty.Type == core.DutyInfoSync {
+		return // The priority protocol's duties are not tracked.
+	}
+
+	select {
+	case <-t.quit:
+		return
+	case t.decidedInput <- decidedEvent{duty: duty, decision: decision{round: round, firstLeader: firstLeader}}:
 	}
 }
 

@@ -131,4 +131,35 @@ var (
 		Help: "Total number of partially signed builder request auths by peer and builder host, " +
 			"those for builders not configured on this node counted as unknown",
 	}, []string{"peer", "builder"})
+
+	stageDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "core",
+		Subsystem: "tracker",
+		Name:      "stage_duration_seconds",
+		Help: "Duration of the stages (value_ready, fetch, vc_sign, partials_threshold, partials_all, publish) of duties " +
+			"that reached consensus. The round (decided round) and first_leader (round 1 leader peer index) labels " +
+			"are only set for the proposer duty and its randao and execution payload envelope. The envelope's stages run " +
+			"from the proposer duty's decision. partials_all is until every peer delivered a partial signature for " +
+			"the duty, not for each of its validators",
+		Buckets: []float64{.025, .05, .1, .15, .2, .25, .3, .4, .5, .6, .75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 6, 12},
+	}, []string{"duty", "stage", "round", "first_leader"})
+
+	aggregateDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "core",
+		Subsystem: "tracker",
+		Name:      "aggregate_duration_seconds",
+		Help: "Time from a threshold of partial signatures to the aggregate being stored, of duties that reached consensus. " +
+			"The round and first_leader labels are only set for the proposer duty and its randao and execution payload envelope",
+		Buckets: []float64{.001, .002, .005, .01, .02, .05, .1, .25, .5, 1},
+	}, []string{"duty", "round", "first_leader"})
+
+	earlyPartials = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "core",
+		Subsystem: "tracker",
+		Name:      "early_partials_total",
+		Help:      "Total number of partial signatures from peers stored before this node stored the consensus decision, by duty type",
+	}, []string{"duty"})
 )
+
+// firstRound is the label value of the first consensus round.
+const firstRound = "1"

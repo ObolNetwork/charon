@@ -113,6 +113,17 @@ func NewDutyRetentionFunc(ctx context.Context, eth2Cl eth2wrap.Client, forkSched
 	return timing.expiryFunc(timing.retention), nil
 }
 
+// NewDutyStartFunc returns the function that provides when duties start: the start of their slot
+// plus their offset into it, or the zero time without a genesis time (only in tests).
+func NewDutyStartFunc(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule) (func(Duty) time.Time, error) {
+	timing, err := newDutyTiming(ctx, eth2Cl, forkSchedule)
+	if err != nil {
+		return nil, err
+	}
+
+	return timing.start, nil
+}
+
 // dutyTiming derives the deadlines of duties from the slot timing of the network.
 type dutyTiming struct {
 	genesisTime   time.Time
@@ -161,6 +172,15 @@ func (t dutyTiming) expiryFunc(durationFunc func(Duty) (time.Duration, bool)) De
 
 		return start.Add(duration + margin), true
 	}
+}
+
+// start returns when the duty starts, or the zero time without a genesis time.
+func (t dutyTiming) start(duty Duty) time.Time {
+	if t.genesisTime.IsZero() {
+		return time.Time{}
+	}
+
+	return t.genesisTime.Add(t.slotDuration * time.Duration(duty.Slot)).Add(t.slotOffset(duty))
 }
 
 // deadline returns how long after the start of its slot the duty is submitted by, or false if it

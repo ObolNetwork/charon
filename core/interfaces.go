@@ -118,6 +118,10 @@ type Consensus interface {
 
 	// Subscribe registers a callback for resolved (reached consensus) duty unsigned data set.
 	Subscribe(func(context.Context, Duty, UnsignedDataSet) error)
+
+	// SubscribeDecided registers a callback for the decided round and the round 1 leader's peer
+	// index of each duty that reached consensus.
+	SubscribeDecided(func(ctx context.Context, duty Duty, round int64, firstLeader int64))
 }
 
 // PayloadEx exchanges the execution payload contents (envelope, blobs and KZG proofs) of agreed
@@ -286,31 +290,34 @@ type InclusionChecker interface {
 // Tracker sends core component events for further analysis and instrumentation.
 type Tracker interface {
 	// FetcherFetched sends Fetcher component's events to tracker.
-	FetcherFetched(Duty, DutyDefinitionSet, error)
+	FetcherFetched(Duty, DutyDefinitionSet, error, StepTimes)
 
 	// ConsensusProposed sends Consensus component's events to tracker.
-	ConsensusProposed(Duty, UnsignedDataSet, error)
+	ConsensusProposed(Duty, UnsignedDataSet, error, StepTimes)
 
 	// DutyDBStored sends DutyDB component's store events to tracker.
-	DutyDBStored(Duty, UnsignedDataSet, error)
+	DutyDBStored(Duty, UnsignedDataSet, error, StepTimes)
 
 	// ParSigDBStoredInternal sends ParSigDB component's store internal events to tracker.
-	ParSigDBStoredInternal(Duty, ParSignedDataSet, error)
+	ParSigDBStoredInternal(Duty, ParSignedDataSet, error, StepTimes)
 
 	// ParSigExBroadcasted sends ParSigEx component's broadcast events to tracker.
-	ParSigExBroadcasted(Duty, ParSignedDataSet, error)
+	ParSigExBroadcasted(Duty, ParSignedDataSet, error, StepTimes)
 
 	// ParSigDBStoredExternal sends ParSigDB component's store external events to tracker.
-	ParSigDBStoredExternal(Duty, ParSignedDataSet, error)
+	ParSigDBStoredExternal(Duty, ParSignedDataSet, error, StepTimes)
 
 	// SigAggAggregated sends SigAgg component's aggregate events to tracker.
-	SigAggAggregated(Duty, map[PubKey][]ParSignedData, error)
+	SigAggAggregated(Duty, map[PubKey][]ParSignedData, error, StepTimes)
 
 	// AggSigDBStored sends AggSigDB component's store events to tracker.
-	AggSigDBStored(Duty, SignedDataSet, error)
+	AggSigDBStored(Duty, SignedDataSet, error, StepTimes)
 
 	// BroadcasterBroadcast sends Broadcaster component's broadcast events to tracker.
-	BroadcasterBroadcast(Duty, SignedDataSet, error)
+	BroadcasterBroadcast(Duty, SignedDataSet, error, StepTimes)
+
+	// ConsensusDecided sends Consensus component's decided round and round 1 leader to tracker.
+	ConsensusDecided(ctx context.Context, duty Duty, round int64, firstLeader int64)
 
 	// InclusionChecked sends InclusionChecker component's check events to tracker.
 	InclusionChecked(Duty, PubKey, SignedData, error)

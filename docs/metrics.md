@@ -71,11 +71,15 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_bcast_broadcast_total` | Counter | The total count of successfully broadcast duties by type | `duty` |
 | `core_bcast_builder_preferences_rejected_total` | Counter | The total count of builder preferences entries rejected by builder URL | `builder` |
 | `core_bcast_proposal_source_total` | Counter | The total count of successfully broadcast gloas block proposals by builder source (local, p2p, direct) and builder host when direct | `source, builder` |
+| `core_consensus_decided_delay_seconds` | Histogram | Time from the duty start to the consensus decision. The round and first_leader (round 1 leader peer index) labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_decided_leader_index` | Gauge | Index of the decided leader by protocol and duty | `protocol, duty` |
 | `core_consensus_decided_rounds` | Gauge | Number of decided rounds by protocol, duty, and timer | `protocol, duty, timer` |
+| `core_consensus_decided_total` | Counter | Total count of decided consensus instances by protocol, duty, timer, decided round and round 1 leader peer index | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_duration_seconds` | Histogram | Duration of the consensus process by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_consensus_error_total` | Counter | Total count of consensus errors by protocol | `protocol` |
 | `core_consensus_insufficient_round_changes_total` | Counter | Total count of consensus instances with insufficient round change messages by protocol, duty, timer, and outcome (decided or timeout) | `protocol, duty, timer, outcome` |
+| `core_consensus_phase_duration_seconds` | Histogram | Duration of the phases (round_change, pre_prepare, prepare, commit) of the decided round, each from the previous phase, the first from the round start (the duty start in round 1). The round and first_leader labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader, phase` |
+| `core_consensus_round_timeouts_total` | Counter | Total count of timed out consensus rounds by protocol, duty, timer, round, peer index of the round`s leader and how far the round got (none, pre_prepare, prepare) | `protocol, duty, timer, timed_out_round, leader, reached` |
 | `core_consensus_timeout_total` | Counter | Total count of consensus timeouts by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_fetcher_proposal_blinded` | Gauge | Whether the fetched proposal was built by a builder via p2p (1, blinded pre-gloas), locally (2) or by a direct builder (3), labelled by builder host when direct | `builder` |
 | `core_fetcher_proposal_local_mismatch_fee_recipient` | Gauge | Counts the number of times a local proposal has a mismatched fee recipient |  |
@@ -101,9 +105,11 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_scheduler_validator_status` | Gauge | Gauge with validator pubkey and status as labels, value=1 is current status, value=0 is previous. | `pubkey_full, pubkey, status` |
 | `core_scheduler_validators_active` | Gauge | Number of active validators |  |
 | `core_sigagg_slot_aggregation_seconds` | Histogram | Total duration to aggregate all validators for a duty in a slot, in seconds | `duty` |
+| `core_tracker_aggregate_duration_seconds` | Histogram | Time from a threshold of partial signatures to the aggregate being stored, of duties that reached consensus. The round and first_leader labels are only set for the proposer duty and its randao and execution payload envelope | `duty, round, first_leader` |
 | `core_tracker_attestation_expect_total` | Counter | Total number of expected attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_attestation_success_total` | Counter | Total number of successful attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_builder_request_auths_total` | Counter | Total number of partially signed builder request auths by peer and builder host, those for builders not configured on this node counted as unknown | `peer, builder` |
+| `core_tracker_early_partials_total` | Counter | Total number of partial signatures from peers stored before this node stored the consensus decision, by duty type | `duty` |
 | `core_tracker_expect_duties_total` | Counter | Total number of expected duties (failed + success) by type | `duty` |
 | `core_tracker_failed_duties_total` | Counter | Total number of failed duties by type | `duty` |
 | `core_tracker_failed_duty_reasons_total` | Counter | Total number of failed duties by type and reason code | `duty, reason` |
@@ -116,6 +122,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_tracker_participation_missed_total` | Counter | Total number of missed participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_success_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
+| `core_tracker_stage_duration_seconds` | Histogram | Duration of the stages (value_ready, fetch, vc_sign, partials_threshold, partials_all, publish) of duties that reached consensus. The round (decided round) and first_leader (round 1 leader peer index) labels are only set for the proposer duty and its randao and execution payload envelope. The envelope`s stages run from the proposer duty`s decision. partials_all is until every peer delivered a partial signature for the duty, not for each of its validators | `duty, stage, round, first_leader` |
 | `core_tracker_success_duties_total` | Counter | Total number of successful duties by type | `duty` |
 | `core_tracker_unexpected_events_total` | Counter | Total number of unexpected events by peer | `peer` |
 | `core_validatorapi_builder_preferences_mismatch_total` | Counter | Total number of builder preferences submitted by the VC that mismatch this node`s builders, by builder host and reason: a configured builder without a request auth (missing) or an auth for a builder not configured (unknown) | `builder, reason` |

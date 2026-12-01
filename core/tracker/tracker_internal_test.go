@@ -60,7 +60,7 @@ func TestTrackerFailedDuty(t *testing.T) {
 			}
 		}
 
-		tr := New(analyser, deleter, []p2p.Peer{}, 0)
+		tr := New(analyser, deleter, []p2p.Peer{}, 0, zeroDutyStart)
 		tr.failedDutyReporter = failedDutyReporter
 		tr.participationReporter = func(_ context.Context, _ core.Duty, failed bool, _ map[int]int, _ map[int]int, _ int) {
 			require.True(t, failed)
@@ -68,8 +68,8 @@ func TestTrackerFailedDuty(t *testing.T) {
 
 		go func() {
 			for _, td := range testData {
-				tr.FetcherFetched(td.duty, td.defSet, nil)
-				tr.ConsensusProposed(td.duty, td.unsignedDataSet, consensusErr)
+				tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+				tr.ConsensusProposed(td.duty, td.unsignedDataSet, consensusErr, core.StepTimes{})
 
 				// Explicitly mark the current duty as deadlined.
 				analyser.deadlineChan <- td.duty
@@ -101,7 +101,7 @@ func TestTrackerFailedDuty(t *testing.T) {
 			}
 		}
 
-		tr := New(analyser, deleter, []p2p.Peer{}, 0)
+		tr := New(analyser, deleter, []p2p.Peer{}, 0, zeroDutyStart)
 		tr.failedDutyReporter = failedDutyReporter
 		tr.participationReporter = func(_ context.Context, _ core.Duty, failed bool, _ map[int]int, _ map[int]int, _ int) {
 			require.False(t, failed)
@@ -109,15 +109,15 @@ func TestTrackerFailedDuty(t *testing.T) {
 
 		go func() {
 			for _, td := range testData {
-				tr.FetcherFetched(td.duty, td.defSet, nil)
-				tr.ConsensusProposed(td.duty, td.unsignedDataSet, nil)
-				tr.DutyDBStored(td.duty, td.unsignedDataSet, nil)
-				tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil)
-				tr.ParSigDBStoredExternal(td.duty, td.parSignedDataSet, nil)
+				tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+				tr.ConsensusProposed(td.duty, td.unsignedDataSet, nil, core.StepTimes{})
+				tr.DutyDBStored(td.duty, td.unsignedDataSet, nil, core.StepTimes{})
+				tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
+				tr.ParSigDBStoredExternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
 
 				for _, pubkey := range pubkeys {
-					tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pubkey: nil}, nil)
-					tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pubkey: nil}, nil)
+					tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pubkey: nil}, nil, core.StepTimes{})
+					tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pubkey: nil}, nil, core.StepTimes{})
 
 					if lastStep(td.duty.Type) == chainInclusion {
 						tr.InclusionChecked(td.duty, pubkey, nil, nil)
@@ -203,8 +203,8 @@ func TestTrackerNoPayloadEvents(t *testing.T) {
 		tr := &Tracker{input: make(chan event, 4), quit: make(chan struct{})}
 		set := core.UnsignedDataSet{testutil.RandomCorePubKey(t): test.data}
 
-		tr.ConsensusProposed(duty, set, nil)
-		tr.DutyDBStored(duty, set, nil)
+		tr.ConsensusProposed(duty, set, nil, core.StepTimes{})
+		tr.DutyDBStored(duty, set, nil, core.StepTimes{})
 
 		require.Len(t, tr.input, 2)
 
@@ -579,7 +579,7 @@ func TestTrackerParticipation(t *testing.T) {
 
 	analyser := testDeadliner{deadlineChan: make(chan core.Duty)}
 	deleter := testDeadliner{deadlineChan: make(chan core.Duty)}
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	var (
 		count             int
@@ -613,16 +613,16 @@ func TestTrackerParticipation(t *testing.T) {
 
 	go func() {
 		for _, td := range testData {
-			tr.FetcherFetched(td.duty, td.defSet, nil)
-			tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil)
+			tr.FetcherFetched(td.duty, td.defSet, nil, core.StepTimes{})
+			tr.ParSigDBStoredInternal(td.duty, td.parSignedDataSet, nil, core.StepTimes{})
 
 			for _, data := range psigDataPerDutyPerPeer[td.duty] {
-				tr.ParSigDBStoredExternal(td.duty, data, nil)
+				tr.ParSigDBStoredExternal(td.duty, data, nil, core.StepTimes{})
 			}
 
 			for _, pk := range pubkeys {
-				tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pk: nil}, nil)
-				tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pk: nil}, nil)
+				tr.SigAggAggregated(td.duty, map[core.PubKey][]core.ParSignedData{pk: nil}, nil, core.StepTimes{})
+				tr.BroadcasterBroadcast(td.duty, core.SignedDataSet{pk: nil}, nil, core.StepTimes{})
 
 				if lastStep(td.duty.Type) == chainInclusion {
 					tr.InclusionChecked(td.duty, pk, nil, nil)
@@ -663,7 +663,7 @@ func TestUnexpectedParticipation(t *testing.T) {
 	for _, d := range duties {
 		t.Run(d.String(), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
-			tr := New(analyser, deleter, peers, 0)
+			tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 			tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, _ int) {
 				require.Equal(t, d, duty)
@@ -674,7 +674,7 @@ func TestUnexpectedParticipation(t *testing.T) {
 			}
 
 			go func(duty core.Duty) {
-				tr.ParSigDBStoredExternal(duty, core.ParSignedDataSet{pubkey: data}, nil)
+				tr.ParSigDBStoredExternal(duty, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 				analyser.deadlineChan <- duty
 
@@ -706,7 +706,7 @@ func TestDutyRandaoUnexpected(t *testing.T) {
 	unexpected := map[int]int{1: 1}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, totalParticipationExpected int) {
 		if duty.Type == core.DutyProposer {
@@ -722,8 +722,8 @@ func TestDutyRandaoUnexpected(t *testing.T) {
 	}
 
 	go func() {
-		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"))
-		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil)
+		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"), core.StepTimes{})
+		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 		analyser.deadlineChan <- dutyProposer
 		// Trim Proposer events before Randao deadline
@@ -755,7 +755,7 @@ func TestDutyRandaoExpected(t *testing.T) {
 	unexpected := make(map[int]int)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := New(analyser, deleter, peers, 0)
+	tr := New(analyser, deleter, peers, 0, zeroDutyStart)
 
 	tr.participationReporter = func(_ context.Context, duty core.Duty, failed bool, participatedShares map[int]int, unexpectedPeers map[int]int, totalParticipationExpected int) {
 		if duty.Type == core.DutyProposer {
@@ -772,8 +772,8 @@ func TestDutyRandaoExpected(t *testing.T) {
 	}
 
 	go func() {
-		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"))
-		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil)
+		tr.FetcherFetched(dutyProposer, core.DutyDefinitionSet{pubkey: core.NewProposerDefinition(testutil.RandomProposerDuty(t))}, errors.New("failed to query randao"), core.StepTimes{})
+		tr.ParSigDBStoredExternal(dutyRandao, core.ParSignedDataSet{pubkey: data}, nil, core.StepTimes{})
 
 		analyser.deadlineChan <- dutyProposer
 
@@ -871,7 +871,7 @@ func TestFromSlot(t *testing.T) {
 		fromSlot = 2
 	)
 
-	tr := New(analyser, deleter, nil, fromSlot)
+	tr := New(analyser, deleter, nil, fromSlot, zeroDutyStart)
 
 	errCh := make(chan error, 1)
 
@@ -883,9 +883,9 @@ func TestFromSlot(t *testing.T) {
 		errCh <- err
 	}()
 
-	tr.SigAggAggregated(core.NewAggregatorDuty(thisSlot), map[core.PubKey][]core.ParSignedData{"": nil}, nil)
-	tr.ParSigDBStoredInternal(core.NewProposerDuty(thisSlot), nil, nil)
-	tr.FetcherFetched(core.NewAggregatorDuty(thisSlot), nil, nil)
+	tr.SigAggAggregated(core.NewAggregatorDuty(thisSlot), map[core.PubKey][]core.ParSignedData{"": nil}, nil, core.StepTimes{})
+	tr.ParSigDBStoredInternal(core.NewProposerDuty(thisSlot), nil, nil, core.StepTimes{})
+	tr.FetcherFetched(core.NewAggregatorDuty(thisSlot), nil, nil, core.StepTimes{})
 
 	require.Empty(t, tr.events)
 	cancel()
@@ -1868,4 +1868,122 @@ func TestBuilderAuthReporter(t *testing.T) {
 
 	reporter(duty, []event{authEvent(parSigDBInternal, 1, builderC)})
 	require.InDelta(t, unknownBefore+1, count("peer1", builderUnknown), 0)
+}
+
+func TestTrackerDecision(t *testing.T) {
+	ctx := t.Context()
+
+	var (
+		duty     = core.NewAttesterDuty(1)
+		pubkey   = testutil.RandomCorePubKey(t)
+		set      = core.UnsignedDataSet{pubkey: testutil.RandomCoreAttestationData(t)}
+		analyser = testDeadliner{deadlineChan: make(chan core.Duty)}
+		deleter  = testDeadliner{deadlineChan: make(chan core.Duty)}
+		times    = core.StepTimes{Start: time.Unix(10, 0), End: time.Unix(11, 0)}
+	)
+
+	type report struct {
+		duty     core.Duty
+		events   int
+		start    time.Time
+		decision decision
+		decided  bool
+	}
+
+	reports := make(chan report, 1)
+
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart)
+	tr.timingReporter = func(duty core.Duty, allEvents map[core.Duty][]event, decided map[core.Duty]decision) {
+		r := report{duty: duty, events: len(allEvents[duty])}
+		r.decision, r.decided = decided[duty]
+
+		if r.events > 0 {
+			r.start = allEvents[duty][0].start
+		}
+
+		reports <- r
+	}
+
+	go func() {
+		_ = tr.Run(ctx)
+	}()
+
+	tr.ConsensusDecided(ctx, duty, 2, 1)
+	tr.ConsensusProposed(duty, set, nil, times)
+
+	analyser.deadlineChan <- duty
+
+	require.Equal(t, report{duty: duty, events: 1, start: times.Start, decision: decision{round: 2, firstLeader: 1}, decided: true}, <-reports)
+
+	// The decision is deleted with the duty's events.
+	deleter.deadlineChan <- duty
+
+	analyser.deadlineChan <- duty
+
+	require.Equal(t, report{duty: duty}, <-reports)
+}
+
+// zeroDutyStart returns no duty start times, disabling the timings anchored to them.
+func zeroDutyStart(core.Duty) time.Time {
+	return time.Time{}
+}
+
+// addsDeadliner records the duties added to it.
+type addsDeadliner struct {
+	testDeadliner
+
+	adds chan core.Duty
+}
+
+func (d addsDeadliner) Add(duty core.Duty) core.DeadlineStatus {
+	d.adds <- duty
+
+	return core.DeadlineScheduled
+}
+
+// TestTrackerDecisionNotAnalysed ensures a decision alone schedules the duty's deletion but not its
+// analysis, which would report it as failed.
+func TestTrackerDecisionNotAnalysed(t *testing.T) {
+	ctx := t.Context()
+
+	var (
+		duty     = core.NewAttesterDuty(31)
+		analyser = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
+		deleter  = addsDeadliner{deadlineChan: make(chan core.Duty), adds: make(chan core.Duty, 1)}
+	)
+
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart)
+
+	go func() {
+		_ = tr.Run(ctx)
+	}()
+
+	tr.ConsensusDecided(ctx, duty, 1, 0)
+	require.Equal(t, duty, <-deleter.adds)
+
+	// Deleting the duty syncs with the tracker having handled the decision.
+	deleter.deadlineChan <- duty
+
+	require.Empty(t, analyser.adds)
+}
+
+// TestTrackerDecisionInfoSync ensures the decisions of the priority protocol's duties, which the
+// tracker doesn't track, are dropped without waiting for the tracker.
+func TestTrackerDecisionInfoSync(t *testing.T) {
+	analyser := testDeadliner{deadlineChan: make(chan core.Duty)}
+	deleter := testDeadliner{deadlineChan: make(chan core.Duty)}
+	tr := New(analyser, deleter, nil, 0, zeroDutyStart) // Not running, so sending to it would block.
+
+	done := make(chan struct{})
+
+	go func() {
+		tr.ConsensusDecided(t.Context(), core.NewInfoSyncDuty(31), 1, 0)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "info sync decision blocked on the tracker")
+	}
 }

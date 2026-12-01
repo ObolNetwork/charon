@@ -295,3 +295,32 @@ func setupData(t *testing.T) ([]core.Duty, []core.Duty, []core.Duty, func(core.D
 
 	return expiredDuties, nonExpiredDuties, voluntaryExits, dutyExpired
 }
+
+func TestNewDutyStartFunc(t *testing.T) {
+	bmock, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	genesisTime, err := eth2wrap.FetchGenesisTime(t.Context(), bmock)
+	require.NoError(t, err)
+
+	slotDuration, _, err := eth2wrap.FetchSlotsConfig(t.Context(), bmock)
+	require.NoError(t, err)
+
+	forkSchedule, err := eth2wrap.FetchForkConfig(t.Context(), bmock)
+	require.NoError(t, err)
+
+	startFunc, err := core.NewDutyStartFunc(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return forkSchedule })
+	require.NoError(t, err)
+
+	slotStart := genesisTime.Add(10 * slotDuration)
+	require.Equal(t, slotStart, startFunc(core.NewProposerDuty(10)))
+	require.Equal(t, slotStart.Add(slotDuration/3), startFunc(core.NewAttesterDuty(10)))
+
+	// Without a genesis time (only in tests), duties have no start time.
+	zeroBmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
+	require.NoError(t, err)
+
+	zeroFunc, err := core.NewDutyStartFunc(t.Context(), zeroBmock, func() eth2wrap.ForkForkSchedule { return forkSchedule })
+	require.NoError(t, err)
+	require.True(t, zeroFunc(core.NewAttesterDuty(10)).IsZero())
+}
