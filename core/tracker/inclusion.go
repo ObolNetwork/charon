@@ -310,8 +310,9 @@ func (i *inclusionCore) hasEnvelopeSubmission(slot uint64) bool {
 // CheckExecutionPayloadEnvelope resolves execution payload envelope submissions for the slot: found
 // reflects whether the revealed payload is retrievable from the chain. It mirrors CheckBlock: the
 // tracker always sees the chainInclusion step reached, while a withheld payload is surfaced via
-// missedFunc.
-func (i *inclusionCore) CheckExecutionPayloadEnvelope(ctx context.Context, slot uint64, found bool) {
+// missedFunc. A payload missing because its block was never included is not: the proposer duty
+// reports the missed block.
+func (i *inclusionCore) CheckExecutionPayloadEnvelope(ctx context.Context, slot uint64, found, blockIncluded bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
@@ -320,14 +321,20 @@ func (i *inclusionCore) CheckExecutionPayloadEnvelope(ctx context.Context, slot 
 			continue
 		}
 
-		if found {
+		switch {
+		case found:
 			log.Info(ctx, "Broadcasted execution payload envelope included on-chain",
 				z.U64("block_slot", slot),
 				z.Any("pubkey", sub.Pubkey),
 				z.Any("broadcast_delay", sub.Delay),
 			)
-		} else {
+		case blockIncluded:
 			i.missedFunc(ctx, sub)
+		default:
+			log.Debug(ctx, "Execution payload envelope not revealed, its block was never included on-chain",
+				z.U64("block_slot", slot),
+				z.Any("pubkey", sub.Pubkey),
+			)
 		}
 
 		i.trackerInclFunc(sub.Duty, sub.Pubkey, sub.Data, nil)
@@ -542,9 +549,7 @@ func reportMissed(ctx context.Context, sub submission) {
 			)
 		}
 	case core.DutyExecutionPayloadEnvelope:
-		// TODO(gloas): this conflates a withheld payload with a non-canonical block (both surface as
-		// no retrievable envelope). Distinguish them once PTC data is consumable so operators can
-		// tell a reveal failure from a lost block.
+		// Only reported for an included block, see CheckExecutionPayloadEnvelope.
 		log.Warn(ctx, "Broadcasted execution payload envelope never revealed on-chain", nil,
 			z.Any("pubkey", sub.Pubkey),
 			z.U64("block_slot", sub.Duty.Slot),
@@ -626,7 +631,7 @@ type InclusionChecker struct {
 	core                  *inclusionCore
 	checkBlockFunc        func(ctx context.Context, slot uint64, found bool)
 	checkBlockAndAttsFunc func(ctx context.Context, block block) // used when feature flag attestation_inclusion is enabled
-	checkEnvelopeFunc     func(ctx context.Context, slot uint64, found bool)
+	checkEnvelopeFunc     func(ctx context.Context, slot uint64, found, blockIncluded bool)
 }
 
 // Submitted is called when a duty has been submitted.
@@ -753,24 +758,29 @@ func (a *InclusionChecker) checkBlock(ctx context.Context, slot uint64, attDutie
 		return a.checkBlockAndAtts(ctx, slot, attDuties)
 	}
 
-	eth2Resp, err := a.eth2Cl.SignedBeaconBlock(ctx, &eth2api.SignedBeaconBlockOpts{Block: strconv.FormatUint(slot, 10)})
+	found, err := a.blockIncluded(ctx, slot)
 	if err != nil {
-		// 404 means no block was proposed for this slot, which is not an error condition
-		if is404Error(err) {
-			a.checkBlockFunc(ctx, slot, false)
-			return nil
-		}
-
 		return err
 	}
-
-	block := eth2Resp.Data
-
-	found := block != nil
 
 	a.checkBlockFunc(ctx, slot, found)
 
 	return nil
+}
+
+// blockIncluded returns true if there is a block on-chain for the slot.
+func (a *InclusionChecker) blockIncluded(ctx context.Context, slot uint64) (bool, error) {
+	eth2Resp, err := a.eth2Cl.SignedBeaconBlock(ctx, &eth2api.SignedBeaconBlockOpts{Block: strconv.FormatUint(slot, 10)})
+	if err != nil {
+		// 404 means no block was proposed for this slot, which is not an error condition
+		if is404Error(err) {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return eth2Resp.Data != nil, nil
 }
 
 // checkExecutionPayloadEnvelope resolves a self-built execution payload envelope submission for the
@@ -784,17 +794,23 @@ func (a *InclusionChecker) checkExecutionPayloadEnvelope(ctx context.Context, sl
 
 	_, err := a.eth2Cl.SignedExecutionPayloadEnvelope(ctx, &eth2api.SignedExecutionPayloadEnvelopeOpts{Block: strconv.FormatUint(slot, 10)})
 	if err != nil {
-		// A missing envelope means the payload was withheld (or its block is not canonical),
-		// which is a missed reveal, not an error condition.
-		if is404Error(err) || errors.Is(err, eth2client.ErrNoExecutionPayloadEnvelope) {
-			a.checkEnvelopeFunc(ctx, slot, false)
-			return nil
+		// A missing envelope means the payload was withheld or its block was never included,
+		// which is not an error condition.
+		if !is404Error(err) && !errors.Is(err, eth2client.ErrNoExecutionPayloadEnvelope) {
+			return err
 		}
 
-		return err
+		blockIncluded, err := a.blockIncluded(ctx, slot)
+		if err != nil {
+			return err
+		}
+
+		a.checkEnvelopeFunc(ctx, slot, false, blockIncluded)
+
+		return nil
 	}
 
-	a.checkEnvelopeFunc(ctx, slot, true)
+	a.checkEnvelopeFunc(ctx, slot, true, true)
 
 	return nil
 }
