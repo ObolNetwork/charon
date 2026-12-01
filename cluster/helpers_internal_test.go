@@ -150,20 +150,9 @@ func TestPutBytesN(t *testing.T) {
 			n:    4,
 		},
 		{
-			name: "short_n32",
-			b:    []byte{0xab, 0xcd},
-			n:    32,
-		},
-		{
 			name: "full_n4",
 			b:    []byte{0xde, 0xad, 0xbe, 0xef},
 			n:    4,
-		},
-		{
-			name:  "after_uint64_1",
-			setup: func(hh sszutils.HashWalker) { hh.PutUint64(1) },
-			b:     []byte{0xab, 0xcd},
-			n:     32,
 		},
 		{
 			name:  "after_bytes20",
@@ -177,7 +166,7 @@ func TestPutBytesN(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fn := func(hh sszutils.HashWalker) error { return putBytesN(hh, tt.b, tt.n) }
+			fn := func(hh sszutils.HashWalker) error { return putBytesN(hh, tt.b, tt.n, "test") }
 
 			var got string
 			if tt.setup != nil {
@@ -191,6 +180,31 @@ func TestPutBytesN(t *testing.T) {
 	}
 
 	testutil.RequireGoldenJSON(t, roots)
+}
+
+// TestPutBytesNInvalidLength ensures values that are neither empty nor exactly n bytes are rejected
+// instead of being padded, since padding would result in the same hash as the padded value.
+func TestPutBytesNInvalidLength(t *testing.T) {
+	tests := []struct {
+		name string
+		b    []byte
+		n    int
+	}{
+		{name: "short_n32", b: []byte{0xab, 0xcd}, n: 32},
+		{name: "address_as_creds", b: bytes.Repeat([]byte{0x11}, 20), n: 32},
+		{name: "long_n4", b: []byte{0x01, 0x02, 0x03, 0x04, 0x05}, n: 4},
+		{name: "short_pubkey", b: make([]byte, 47), n: 48},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hh := hasher.DefaultHasherPool.Get()
+			defer hasher.DefaultHasherPool.Put(hh)
+
+			require.ErrorContains(t, putBytesN(hh, tt.b, tt.n, "test"), "invalid fixed size bytes length")
+			require.ErrorContains(t, putBytesRaw(hh, tt.b, tt.n, "test"), "invalid fixed size bytes length")
+		})
+	}
 }
 
 func TestPutHexBytes20(t *testing.T) {
@@ -493,7 +507,7 @@ func TestFetchDefinition(t *testing.T) {
 			url:     fmt.Sprintf("%s/%s", server.URL, "tooLarge"),
 			want:    invalidDef,
 			wantErr: true,
-			errMsg:  "definition file too large",
+			errMsg:  "file too large",
 		},
 	}
 
@@ -514,6 +528,40 @@ func TestFetchDefinition(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestFetchFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			_, _ = w.Write([]byte(`{"a":1}`))
+		case "/tooLarge":
+			_, _ = w.Write(make([]byte, maxDefinitionSize+1))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	got, err := FetchFile(context.Background(), server.URL+"/ok")
+	require.NoError(t, err)
+	require.Equal(t, []byte(`{"a":1}`), got)
+
+	_, err = FetchFile(context.Background(), server.URL+"/tooLarge")
+	require.ErrorContains(t, err, "file too large")
+
+	_, err = FetchFile(context.Background(), server.URL+"/missing?token=secret")
+	require.ErrorContains(t, err, "http error")
+	require.NotContains(t, err.Error(), "secret")
+
+	// An unreachable host's error carries the URL, redacted.
+	server.Close()
+
+	_, err = FetchFile(context.Background(), strings.Replace(server.URL, "http://", "http://user:password@", 1)+"/ok?token=secret")
+	require.ErrorContains(t, err, "fetch file")
+	require.ErrorContains(t, err, "/ok?token=xxxxx")
+	require.NotContains(t, err.Error(), "secret")
+	require.NotContains(t, err.Error(), "password")
 }
 
 func TestCreateValidatorKeysDir(t *testing.T) {

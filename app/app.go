@@ -46,12 +46,14 @@ import (
 	"github.com/obolnetwork/charon/app/version"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/aggsigdb"
 	"github.com/obolnetwork/charon/core/bcast"
 	"github.com/obolnetwork/charon/core/consensus"
 	"github.com/obolnetwork/charon/core/consensus/protocols"
 	"github.com/obolnetwork/charon/core/consensus/qbft"
+	"github.com/obolnetwork/charon/core/consensus/timer"
 	"github.com/obolnetwork/charon/core/dutydb"
 	"github.com/obolnetwork/charon/core/fetcher"
 	"github.com/obolnetwork/charon/core/infosync"
@@ -104,7 +106,6 @@ type Config struct {
 	ConsensusProtocol           string
 	Nickname                    string
 	BeaconNodeHeaders           []string
-	ProposerGasLimit            uint64
 	FallbackBeaconNodeAddrs     []string
 	ExecutionEngineAddr         string
 	Graffiti                    []string
@@ -115,10 +116,8 @@ type Config struct {
 	PublishAddress              string
 	PublishTimeout              time.Duration
 	FetchFeerecipientUpdates    bool
-	BuilderURLs                 []string
-	BuilderMinBid               uint64
-	BuilderBoostFactor          uint64
-	BuilderMaxExecutionPayment  uint64
+	ProposerConfigFile          string
+	ProposerConfigSeed          proposerconfig.Seed
 
 	TestConfig TestConfig
 }
@@ -290,7 +289,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 		z.Int("peers", len(lock.Operators)))
 
 	initStartupMetrics(p2p.PeerName(p2pNode.ID()), lock.Threshold, len(lock.Operators), len(lock.Validators), network)
-	initBuilderConfigMetrics(conf)
 
 	eth2Cl, subEth2Cl, err := newETH2Client(ctx, conf, life, lock, lock.ForkVersion, conf.BeaconNodeTimeout, conf.BeaconNodeSubmitTimeout)
 	if err != nil {
@@ -323,8 +321,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return errors.New("nickname cannot exceed 32 characters")
 	}
 
-	wirePeerInfo(life, p2pNode, peerIDs, lock.LockHash, sender, conf.BuilderAPI, conf.Nickname, builderConfigHash(conf))
-
 	vapiCalls := make(chan struct{})
 	vapiCallsFunc := func() {
 		select {
@@ -355,9 +351,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 }
 
 // wirePeerInfo wires the peerinfo protocol.
-func wirePeerInfo(life *lifecycle.Manager, p2pNode host.Host, peers []peer.ID, lockHash []byte, sender *p2p.Sender, builderEnabled bool, nickname string, builderConfigHash []byte) {
+func wirePeerInfo(life *lifecycle.Manager, p2pNode host.Host, peers []peer.ID, lockHash []byte, sender *p2p.Sender, builderEnabled bool, nickname string, proposerConfigHash func() []byte) {
 	gitHash, _ := version.GitCommit()
-	peerInfo := peerinfo.New(p2pNode, peers, version.Version, lockHash, gitHash, sender.SendReceive, builderEnabled, nickname, builderConfigHash)
+	peerInfo := peerinfo.New(p2pNode, peers, version.Version, lockHash, gitHash, sender.SendReceive, builderEnabled, nickname, proposerConfigHash)
 	life.RegisterStart(lifecycle.AsyncAppCtx, lifecycle.StartPeerInfo, lifecycle.HookFuncCtx(peerInfo.Run))
 }
 
@@ -511,7 +507,31 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 	life.RegisterStart(lifecycle.AsyncAppCtx, lifecycle.StartBuilderRegWatcher,
 		lifecycle.HookFuncCtx(builderRegSvc.Run))
 
-	wireProposerConfigFile(ctx, conf, lock, nodeIdx, builderRegSvc.FeeRecipient)
+	genesis, err := eth2wrap.FetchGenesisTime(ctx, eth2Cl)
+	if err != nil {
+		return err
+	}
+
+	slotDur, slotsPerEpoch, err := eth2wrap.FetchSlotsConfig(ctx, eth2Cl)
+	if err != nil {
+		return err
+	}
+
+	currentEpoch := currentEpochFunc(genesis, slotDur, slotsPerEpoch)
+
+	gloasActive := func() bool { return forkSchedule().Active(eth2wrap.Gloas, currentEpoch()) }
+
+	pcSvc, err := newProposerConfigService(ctx, conf, *lock, nodeIdx, builderRegSvc.FeeRecipient, gloasActive)
+	if err != nil {
+		return err
+	}
+
+	// An in-memory test lock has no proposer config file to watch.
+	if conf.TestConfig.Lock == nil {
+		life.RegisterStart(lifecycle.AsyncAppCtx, lifecycle.StartProposerConfigWatcher, lifecycle.HookFunc(pcSvc.Run))
+	}
+
+	wirePeerInfo(life, p2pNode, peerIDs, lock.LockHash, sender, conf.BuilderAPI, conf.Nickname, pcSvc.Hash)
 
 	peers, err := lock.Peers()
 	if err != nil {
@@ -544,7 +564,16 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 	sseListener.SubscribeChainReorgEvent(sched.HandleChainReorgEvent)
 	sseListener.SubscribeHeadEvent(sched.HandleHeadEvent)
 
-	sched.SubscribeSlots(setFeeRecipient(eth2Cl, builderRegSvc.FeeRecipient))
+	prepareProposers := setFeeRecipient(eth2Cl, builderRegSvc.FeeRecipient)
+
+	sched.SubscribeSlots(func(ctx context.Context, slot core.Slot) error {
+		// Proposal preparations are deprecated from gloas, superseded by proposer preferences.
+		if forkSchedule().Active(eth2wrap.Gloas, eth2p0.Epoch(slot.Epoch())) {
+			return nil
+		}
+
+		return prepareProposers(ctx, slot)
+	})
 
 	// Setup validator cache, refreshing it every epoch.
 	valCache := eth2wrap.NewValidatorCache(eth2Cl, eth2Pubkeys)
@@ -627,20 +656,8 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 		return err
 	}
 
-	_, slotsPerEpoch, err := eth2wrap.FetchSlotsConfig(ctx, eth2Cl)
-	if err != nil {
-		return err
-	}
-
-	builderCfg := builderConfig(conf)
-
-	hosts, err := builderHosts(conf)
-	if err != nil {
-		return err
-	}
-
 	fetch, err := fetcher.New(ctx, eth2Cl, builderRegSvc.FeeRecipient, conf.BuilderAPI, graffitiBuilder,
-		forkSchedule, slotsPerEpoch, builderCfg, featureset.Enabled(featureset.FetchOnlyCommIdx0))
+		forkSchedule, slotsPerEpoch, pcSvc.BuilderConfig, pcSvc.FeeRecipient, featureset.Enabled(featureset.FetchOnlyCommIdx0))
 	if err != nil {
 		return err
 	}
@@ -655,8 +672,8 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 
 	dutyDB := dutydb.NewMemDB(retainerFunc("dutydb"))
 
-	vapi, err := validatorapi.NewComponent(eth2Cl, allPubSharesByKey, nodeIdx.ShareIdx, builderRegSvc.FeeRecipient, conf.BuilderAPI, conf.ProposerGasLimit,
-		validatorapi.WithBuilderHosts(hosts))
+	vapi, err := validatorapi.NewComponent(eth2Cl, allPubSharesByKey, nodeIdx.ShareIdx, pcSvc.FeeRecipient, conf.BuilderAPI, pcSvc.GasLimit,
+		validatorapi.WithBuilderHostsFunc(pcSvc.BuilderHosts))
 	if err != nil {
 		return err
 	}
@@ -728,7 +745,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 		submissionEth2Cl.SetDutiesCache(dutiesCache.ProposerDutiesCache, dutiesCache.ProposerDutiesV2Cache, dutiesCache.AttesterDutiesCache, dutiesCache.SyncCommDutiesCache)
 	}
 
-	broadcaster, err := bcast.New(ctx, submissionEth2Cl, forkSchedule, bcast.WithBuilderConfig(builderCfg))
+	broadcaster, err := bcast.New(ctx, submissionEth2Cl, forkSchedule, bcast.WithBuilderConfigFunc(pcSvc.BuilderConfig))
 	if err != nil {
 		return err
 	}
@@ -764,7 +781,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 		fetch.RegisterSyncContributionV2(isync.SyncContributionsSupported)
 	}
 
-	track, err := newTracker(ctx, life, deadlineFunc, peers, eth2Cl, hosts)
+	track, err := newTracker(ctx, life, deadlineFunc, peers, eth2Cl, forkSchedule, pcSvc.BuilderHosts)
 	if err != nil {
 		return err
 	}
@@ -784,6 +801,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 	payloadEx := payloadex.New(p2pNode, sender.SendAsync, sender.SendReceive, nodeIdx.PeerIdx, peers, gaterFunc, retentionFunc)
 
 	core.Wire(sched, fetch, coreConsensus, dutyDB, payloadEx, vapi, parSigDB, parSigEx, sigAgg, aggSigDB, &broadcaster, opts...)
+	coreConsensus.SubscribeDecided(track.ConsensusDecided)
 
 	err = wireValidatorMock(ctx, conf, eth2Cl, forkSchedule, pubshares, sched)
 	if err != nil {
@@ -846,7 +864,11 @@ func wirePrioritise(ctx context.Context, conf Config, life *lifecycle.Manager, p
 	isync := infosync.New(prio,
 		version.Supported(),
 		allProtocols,
+		timer.ProposerTimerProposal(featureset.Enabled(featureset.Linear)),
 	)
+
+	// From gloas, proposer duties use the proposer timer as agreed cluster wide.
+	cons.RegisterProposerTimer(isync.ProposerTimer)
 
 	// Trigger info syncs in last slot of the epoch (for the next epoch).
 	sched.SubscribeSlots(func(ctx context.Context, slot core.Slot) error {
@@ -888,9 +910,14 @@ func wirePrioritise(ctx context.Context, conf Config, life *lifecycle.Manager, p
 
 // newTracker creates and starts a new tracker instance.
 func newTracker(ctx context.Context, life *lifecycle.Manager, deadlineFunc func(duty core.Duty) (time.Time, bool),
-	peers []p2p.Peer, eth2Cl eth2wrap.Client, builderHosts []string,
+	peers []p2p.Peer, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule, builderHosts func() []string,
 ) (core.Tracker, error) {
 	slotDuration, _, err := eth2wrap.FetchSlotsConfig(ctx, eth2Cl)
+	if err != nil {
+		return nil, err
+	}
+
+	dutyStartFunc, err := core.NewDutyStartFunc(ctx, eth2Cl, forkSchedule)
 	if err != nil {
 		return nil, err
 	}
@@ -912,7 +939,7 @@ func newTracker(ctx context.Context, life *lifecycle.Manager, deadlineFunc func(
 		return nil, err
 	}
 
-	track := tracker.New(analyser, deleter, peers, trackFrom, tracker.WithBuilderHosts(builderHosts))
+	track := tracker.New(analyser, deleter, peers, trackFrom, dutyStartFunc, tracker.WithBuilderHostsFunc(builderHosts))
 	life.RegisterStart(lifecycle.AsyncBackground, lifecycle.StartTracker, lifecycle.HookFunc(track.Run))
 
 	return track, nil
@@ -945,6 +972,18 @@ func calculateTrackerDelay(ctx context.Context, cl eth2wrap.Client, now time.Tim
 	}
 
 	return maxDelayTimeSlot, nil
+}
+
+// currentEpochFunc returns a function returning the current epoch per the genesis time and slot config.
+func currentEpochFunc(genesisTime time.Time, slotDuration time.Duration, slotsPerEpoch uint64) func() eth2p0.Epoch {
+	return func() eth2p0.Epoch {
+		elapsed := time.Since(genesisTime)
+		if elapsed < 0 {
+			return 0
+		}
+
+		return eth2p0.Epoch(uint64(elapsed/slotDuration) / slotsPerEpoch)
+	}
 }
 
 // eth2PubKeys returns a list of BLS pubkeys of validators in the cluster lock.

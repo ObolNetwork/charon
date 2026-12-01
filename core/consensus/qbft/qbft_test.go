@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,11 +16,13 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/app/promauto"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
@@ -102,6 +105,7 @@ func testQBFTConsensus(t *testing.T, threshold, nodes int, duty core.Duty, newVa
 		hostsInfo    []peer.AddrInfo
 		components   []*qbft.Consensus
 		results      = make(chan core.UnsignedDataSet, threshold)
+		decisions    = make(chan decision, threshold)
 		runErrs      = make(chan error, threshold)
 		sniffed      = make(chan int, threshold)
 		deadlineChan = make(chan core.Duty)
@@ -166,9 +170,18 @@ func testQBFTConsensus(t *testing.T, threshold, nodes int, duty core.Duty, newVa
 
 		c, err := qbft.NewConsensus(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return nil }, hosts[i], new(p2p.Sender), peers, p2pkeys[i], deadliner, gaterFunc, sniffer, false)
 		require.NoError(t, err)
+
+		var stored atomic.Bool
+
 		c.Subscribe(func(_ context.Context, _ core.Duty, set core.UnsignedDataSet) error {
+			stored.Store(true)
+
 			results <- set
+
 			return nil
+		})
+		c.SubscribeDecided(func(_ context.Context, decided core.Duty, round int64, firstLeader int64) {
+			decisions <- decision{duty: decided, round: round, firstLeader: firstLeader, stored: stored.Load()}
 		})
 		c.Start(t.Context())
 
@@ -176,6 +189,7 @@ func testQBFTConsensus(t *testing.T, threshold, nodes int, duty core.Duty, newVa
 	}
 
 	pubkey := testutil.RandomCorePubKey(t)
+	decidedBefore := decidedTotal(t, duty.Type.String())
 
 	// Start all components.
 	for i, c := range components {
@@ -216,9 +230,60 @@ func testQBFTConsensus(t *testing.T, threshold, nodes int, duty core.Duty, newVa
 		}
 	}
 
+	// Each node reports its decision once, with the round 1 leader.
+	firstLeader := (int64(duty.Slot) + int64(duty.Type) + 1) % int64(threshold)
+
+	for range threshold {
+		d := <-decisions
+		require.Equal(t, duty, d.duty)
+		require.GreaterOrEqual(t, d.round, int64(1))
+		require.Equal(t, firstLeader, d.firstLeader)
+		require.True(t, d.stored, "decision reported before the value")
+	}
+
+	require.Empty(t, decisions)
+	require.InDelta(t, float64(threshold), decidedTotal(t, duty.Type.String())-decidedBefore, 0.0001)
+
 	cancel()
 
 	for range threshold {
 		require.NotZero(t, <-sniffed)
 	}
+}
+
+// decision is a decision reported to a decided subscriber.
+type decision struct {
+	duty        core.Duty
+	round       int64
+	firstLeader int64
+	stored      bool // The value subscriber was called before.
+}
+
+// decidedTotal returns the sum of the decided instances counter of the duty type.
+func decidedTotal(t *testing.T, dutyType string) float64 {
+	t.Helper()
+
+	registry, err := promauto.NewRegistry(prometheus.Labels{})
+	require.NoError(t, err)
+
+	mfa, err := registry.Gather()
+	require.NoError(t, err)
+
+	var total float64
+
+	for _, mf := range mfa {
+		if mf.GetName() != "core_consensus_decided_total" {
+			continue
+		}
+
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "duty" && l.GetValue() == dutyType {
+					total += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+
+	return total
 }

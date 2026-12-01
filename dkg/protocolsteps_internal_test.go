@@ -20,6 +20,7 @@ import (
 
 	"github.com/obolnetwork/charon/app/k1util"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/dkg/bcast"
 	"github.com/obolnetwork/charon/dkg/pedersen"
 	"github.com/obolnetwork/charon/dkg/share"
@@ -190,28 +191,42 @@ func TestUpdateNodeSignaturesProtocolStep(t *testing.T) {
 	allPeers, err := lock.Peers()
 	require.NoError(t, err)
 
+	cfg, err := proposerconfig.NewConfig(lock, lock.FeeRecipientAddresses(), proposerconfig.DefaultGasLimit, nil)
+	require.NoError(t, err)
+
 	group, gctx := errgroup.WithContext(t.Context())
+	pctxs := make([]*ProtocolContext, numNodes)
 
 	for n := range numNodes {
 		group.Go(func() error {
+			nodeIdx := cluster.NodeIdx{PeerIdx: n, ShareIdx: n + 1}
 			caster := bcast.New(nodes[n].NodeHost, peers, nodeKeys[n], lock.DefinitionHash)
-			nodeSigCaster := newNodeSigBcast(allPeers, cluster.NodeIdx{PeerIdx: n, ShareIdx: n + 1}, caster)
 
 			step := &updateNodeSignaturesProtocolStep{}
 			lockCopy := lock
-			pctx := &ProtocolContext{
-				Lock:          &lockCopy,
-				ENRPrivateKey: nodeKeys[n],
-				ThisNodeIdx:   cluster.NodeIdx{PeerIdx: n, ShareIdx: n + 1},
-				NodeSigCaster: nodeSigCaster,
+			pctxs[n] = &ProtocolContext{
+				Lock:                    &lockCopy,
+				ENRPrivateKey:           nodeKeys[n],
+				ThisNodeIdx:             nodeIdx,
+				NodeSigCaster:           newNodeSigBcast(allPeers, nodeIdx, caster, nodeSigMsgID),
+				ProposerConfigSigCaster: newNodeSigBcast(allPeers, nodeIdx, caster, proposerConfigSigMsgID),
+				proposerConfigAgreed:    cfg,
 			}
 
-			return step.Run(gctx, pctx)
+			return step.Run(gctx, pctxs[n])
 		})
 	}
 
 	err = group.Wait()
 	require.NoError(t, err)
+
+	for _, pctx := range pctxs {
+		doc := pctx.proposerConfigDoc
+		require.NoError(t, proposerconfig.Verify(doc, lock))
+		require.Equal(t, uint64(1), doc.Revision)
+		require.Equal(t, []int{0, 1, 2, 3}, doc.SignerIndexes())
+		require.Equal(t, cfg, doc.Config)
+	}
 }
 
 func TestWriteArtifactsProtocolStep(t *testing.T) {
@@ -232,29 +247,51 @@ func TestWriteArtifactsProtocolStep(t *testing.T) {
 
 	shares := valKeysToSharesNode0(t, valKeys, lock.Validators)
 
-	var receivedLock cluster.Lock
+	var (
+		receivedLock   cluster.Lock
+		receivedConfig proposerconfig.Document
+	)
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/lock", r.URL.Path)
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 
-		err = json.Unmarshal(body, &receivedLock)
-		require.NoError(t, err)
+		switch r.URL.Path {
+		case "/lock":
+			require.NoError(t, json.Unmarshal(body, &receivedLock))
+		case "/proposer_config/0x" + hex.EncodeToString(lock.LockHash):
+			// The lock is published first, the Obol API verifies the proposer config against it.
+			require.NotZero(t, receivedLock.LockHash)
+
+			receivedConfig, err = proposerconfig.Unmarshal(body)
+			require.NoError(t, err)
+		default:
+			require.Fail(t, "unexpected path", r.URL.Path)
+		}
 
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer mockServer.Close()
 
+	peerID, err := p2p.PeerIDFromKey(nodeKeys[0].PubKey())
+	require.NoError(t, err)
+
+	cfg, err := proposerconfig.NewConfig(lock, lock.FeeRecipientAddresses(), proposerconfig.DefaultGasLimit, nil)
+	require.NoError(t, err)
+
+	doc := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 1, Config: cfg}
+
 	pctx := &ProtocolContext{
-		Lock:           &lock,
-		PrivateKeyPath: p2p.KeyPath(dataDir),
-		ENRPrivateKey:  nodeKeys[0],
-		Shares:         shares,
-		ThisNodeIdx:    cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1},
+		Lock:              &lock,
+		PrivateKeyPath:    p2p.KeyPath(dataDir),
+		ENRPrivateKey:     nodeKeys[0],
+		Shares:            shares,
+		ThisPeerID:        peerID,
+		ThisNodeIdx:       cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1},
+		proposerConfigDoc: doc,
 		Config: Config{
 			PublishAddr:    mockServer.URL,
 			PublishTimeout: 30 * time.Second,
@@ -286,6 +323,14 @@ func TestWriteArtifactsProtocolStep(t *testing.T) {
 	l, err := LoadAndVerifyClusterLock(t.Context(), lockFilePath, "", false)
 	require.NoError(t, err)
 	require.Equal(t, lock, *l)
+
+	written, err := proposerconfig.Load(filepath.Join(step.outputDir, "vc-config", "proposer-config.json"), lock, cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1})
+	require.NoError(t, err)
+	require.Equal(t, doc.Config, written.Config)
+	require.Equal(t, uint64(1), written.Revision)
+
+	require.Equal(t, uint64(1), receivedConfig.Revision)
+	require.Equal(t, doc.Config, receivedConfig.Config)
 }
 
 func valKeysToSharesNode0(t *testing.T, valKeys [][]tbls.PrivateKey, vals []cluster.DistValidator) []share.Share {

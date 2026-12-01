@@ -5,6 +5,7 @@ package bcast_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
@@ -451,7 +452,7 @@ func TestBroadcastBuilderPreferences(t *testing.T) {
 				return test.submitErr
 			}
 
-			bcaster, err := bcast.New(t.Context(), mock, func() eth2wrap.ForkForkSchedule { return nil }, bcast.WithBuilderConfig(builderConfig))
+			bcaster, err := bcast.New(t.Context(), mock, func() eth2wrap.ForkForkSchedule { return nil }, bcast.WithBuilderConfigFunc(func() *gloas.BuilderConfig { return builderConfig }))
 			require.NoError(t, err)
 
 			err = bcaster.Broadcast(t.Context(), core.NewBuilderPreferencesDuty(1), core.SignedDataSet{pubkey: test.auth})
@@ -479,4 +480,100 @@ func TestBroadcastBuilderPreferences(t *testing.T) {
 			require.Equal(t, expected, submitted)
 		})
 	}
+}
+
+func TestBroadcastEnvelopeUnknownBlock(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		retryable bool
+	}{
+		{
+			name:      "lighthouse unknown block root",
+			err:       errors.New(`POST failed with status 400: {"code":400,"message":"BAD_REQUEST: BlockRootUnknown { block_root: 0x01 }"}`),
+			retryable: true,
+		},
+		{
+			name:      "prysm unknown block root",
+			err:       errors.New(`POST failed with status 400: {"message":"gossip validation failed: envelope beacon block root is unknown","code":400}`),
+			retryable: true,
+		},
+		{
+			name:      "lodestar unknown block root",
+			err:       errors.New(`POST failed with status 404: {"code":404,"message":"Block not found for beacon block root 0x01"}`),
+			retryable: true,
+		},
+		{
+			name: "other rejection",
+			err:  errors.New(`POST failed with status 400: {"code":400,"message":"BAD_REQUEST: BadSignature"}`),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			mock, err := beaconmock.New(ctx)
+			require.NoError(t, err)
+
+			mock.SubmitExecutionPayloadEnvelopeFunc = func(context.Context, *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {
+				return test.err
+			}
+
+			bcaster, err := bcast.New(ctx, mock, func() eth2wrap.ForkForkSchedule { return nil })
+			require.NoError(t, err)
+
+			err = bcaster.Broadcast(ctx, core.Duty{Type: core.DutyExecutionPayloadEnvelope}, core.SignedDataSet{
+				testutil.RandomCorePubKey(t): core.NewSignedExecutionPayloadEnvelope(testutil.RandomExecutionPayloadEnvelope()),
+			})
+			require.ErrorIs(t, err, test.err)
+			require.Equal(t, test.retryable, strings.Contains(err.Error(), "retryable"))
+		})
+	}
+}
+
+// TestBuilderPreferencesReload verifies that the builders are read from the func at each broadcast.
+func TestBuilderPreferencesReload(t *testing.T) {
+	configs := []*gloas.BuilderConfig{
+		{Builders: []*gloas.BuilderEntry{{URL: []byte("https://relay-a.example.com")}}},
+		{Builders: []*gloas.BuilderEntry{{URL: []byte("https://relay-b.example.com")}}},
+	}
+	current := configs[0]
+
+	mock, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	var submitted []string
+
+	mock.SubmitBuilderPreferencesFunc = func(_ context.Context, opts *eth2api.SubmitBuilderPreferencesOpts) error {
+		for _, entry := range opts.Preferences {
+			submitted = append(submitted, string(entry.URL))
+		}
+
+		return nil
+	}
+
+	bcaster, err := bcast.New(t.Context(), mock, func() eth2wrap.ForkForkSchedule { return nil },
+		bcast.WithBuilderConfigFunc(func() *gloas.BuilderConfig { return current }))
+	require.NoError(t, err)
+
+	pubkey := testutil.RandomCorePubKey(t)
+
+	broadcast := func(host string) {
+		auth := core.NewSignedBuilderRequestAuth(&gloas.SignedBuilderRequestAuth{
+			Message:   &gloas.BuilderRequestAuth{Data: []byte(host), Slot: 1},
+			Signature: testutil.RandomEth2Signature(),
+		})
+		require.NoError(t, bcaster.Broadcast(t.Context(), core.NewBuilderPreferencesDuty(1), core.SignedDataSet{pubkey: auth}))
+	}
+
+	// The auth of the removed builder A matches nothing after the reload.
+	broadcast("relay-a.example.com")
+
+	current = configs[1]
+
+	broadcast("relay-a.example.com")
+	broadcast("relay-b.example.com")
+
+	require.Equal(t, []string{"https://relay-a.example.com", "https://relay-b.example.com"}, submitted)
 }

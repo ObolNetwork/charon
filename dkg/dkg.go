@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/obolnetwork/charon/app/version"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/dkg/bcast"
 	"github.com/obolnetwork/charon/dkg/pedersen"
@@ -46,9 +48,21 @@ import (
 	"github.com/obolnetwork/charon/tbls/tblsconv"
 )
 
+// proposerConfigSeedMsgID is the message ID of the proposer config agreement before key generation.
+const proposerConfigSeedMsgID = "/charon/dkg/proposer_config_seed"
+
+// Remedies ending a proposer config mismatch error.
+const (
+	proposerConfigSeedHint    = "Align the --proposer-config-* flags or the --proposer-config-seed-file across all operators and retry."
+	proposerConfigCarriedHint = "Converge the current proposer config first with charon alpha proposer edit, then retry."
+)
+
 // shutdownSyncTimeout bounds the final shutdown synchronization between peers. All protocol
 // steps are complete and artifacts are stored by then, so waiting longer serves no purpose.
 const shutdownSyncTimeout = 2 * time.Minute
+
+// syncWaitLogPeriod is the period of logging the peers that have not connected yet.
+const syncWaitLogPeriod = time.Minute
 
 type Config struct {
 	DefFile       string
@@ -74,6 +88,9 @@ type Config struct {
 
 	Zipped   bool
 	Nickname string
+
+	// ProposerConfigSeed seeds the gas limit and builder of the proposer config signed at revision 1.
+	ProposerConfigSeed proposerconfig.Seed
 }
 
 // TestConfig defines additional test-only config for DKG.
@@ -108,6 +125,10 @@ type AppendConfig struct {
 	ValidatorAddresses []cluster.ValidatorAddresses
 	// DepositData is the deposit data from the existing cluster.
 	DepositData [][]eth2p0.DepositData
+	// ProposerConfigFile is the existing cluster's proposer config file, its config is carried over.
+	ProposerConfigFile string
+	// OverridesFile is the builder registration overrides file feeding the initial proposer config when ProposerConfigFile is absent.
+	OverridesFile string
 }
 
 // Run executes a dkg ceremony and writes secret share keystore and cluster lock files as output to disk.
@@ -189,7 +210,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	if !conf.HasTestConfig() {
-		if err = checkClearDataDir(conf.DataDir); err != nil {
+		if err = checkClearDataDir(ctx, conf.DataDir); err != nil {
 			return err
 		}
 	}
@@ -229,6 +250,49 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
+	nodeIdx, err := def.NodeIdx(pID)
+	if err != nil {
+		return errors.Wrap(err, "private key not matching definition file")
+	}
+
+	// The new validators' fee recipients go into the signed proposer config after key generation.
+	for i, addr := range newFeeRecipientAddrs {
+		_, err := eth2util.ValidateChecksumAddress(addr)
+		if err != nil {
+			return errors.Wrap(err, "invalid fee recipient address", z.Int("validator", i), z.Str("address", addr))
+		}
+	}
+
+	// The proposer config all operators must agree on before key generation, the lock describing a
+	// mismatch and its remedy.
+	var (
+		localProposerConfig proposerconfig.Config
+		proposerConfigLock  = cluster.Lock{Definition: def}
+		proposerConfigHint  = proposerConfigSeedHint
+	)
+
+	if conf.AppendConfig != nil {
+		proposerConfigLock = *conf.AppendConfig.ClusterLock
+		proposerConfigHint = proposerConfigCarriedHint
+
+		localProposerConfig, err = loadCarriedProposerConfig(ctx, proposerConfigLock, nodeIdx, conf.AppendConfig.ProposerConfigFile, conf.AppendConfig.OverridesFile)
+		if err != nil {
+			return err
+		}
+	} else {
+		seed := conf.ProposerConfigSeed
+
+		err = seed.Validate()
+		if err != nil {
+			return err
+		}
+
+		localProposerConfig.DefaultConfig = proposerconfig.Settings{
+			GasLimit: strconv.FormatUint(seed.GasLimit, 10),
+			Builder:  seed.Builder(),
+		}
+	}
+
 	log.Info(ctx, "Starting local P2P networking peer")
 
 	logPeerSummary(ctx, pID, peers, def.Operators)
@@ -238,11 +302,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 	defer shutdown()
-
-	nodeIdx, err := def.NodeIdx(p2pNode.ID())
-	if err != nil {
-		return errors.Wrap(err, "private key not matching definition file")
-	}
 
 	peerIDs, err := def.PeerIDs()
 	if err != nil {
@@ -279,7 +338,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	// register bcast callbacks: node signatures and public shares
-	nodeSigCaster := newNodeSigBcast(peers, nodeIdx, caster)
+	nodeSigCaster := newNodeSigBcast(peers, nodeIdx, caster, nodeSigMsgID)
+	proposerConfigSigCaster := newNodeSigBcast(peers, nodeIdx, caster, proposerConfigSigMsgID)
+	proposerConfigAgreement := newConfigAgreement(peers, nodeIdx, caster, proposerConfigSeedMsgID)
 
 	// register pedersen protocol messages
 	phaseDuration := conf.Timeout / time.Duration(6) // 10 seconds per phase for default 1 minute DKG timeout
@@ -317,6 +378,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	log.Info(ctx, "All peers connected, starting DKG ceremony")
+
+	// Fail on differing proposer config seeding flags (or carried files) before generating keys.
+	agreedProposerConfig, err := proposerConfigAgreement.agree(ctx, proposerConfigLock, &localProposerConfig, proposerConfigHint)
+	if err != nil {
+		return fatalOr(errors.Wrap(err, "agree proposer config"))
+	}
 
 	var shares []share.Share
 
@@ -424,6 +491,17 @@ func Run(ctx context.Context, conf Config) (err error) {
 		lock.NodeSignatures = nil
 	}
 
+	// Sign, exchange K1 signatures over the revision 1 proposer config of the lock
+	lockProposerConfig, err := newLockProposerConfig(lock, agreedProposerConfig, proposerConfigLock, newFeeRecipientAddrs)
+	if err != nil {
+		return err
+	}
+
+	proposerConfig, err := exchangeProposerConfig(ctx, proposerConfigSigCaster, key, lock, lockProposerConfig)
+	if err != nil {
+		return err
+	}
+
 	// Node signatures was step 5, advance to step 6
 	if err := nextStepSync(ctx); err != nil {
 		return err
@@ -432,6 +510,13 @@ func Run(ctx context.Context, conf Config) (err error) {
 	if !conf.NoVerify && (conf.AppendConfig == nil || !conf.AppendConfig.Unverified) {
 		if err := lock.VerifySignatures(eth1Cl); err != nil {
 			return errors.Wrap(err, "invalid lock file signatures")
+		}
+
+		// Appended locks inherit the contents of the existing lock, so only check fresh ones.
+		if conf.AppendConfig == nil {
+			if err := lock.VerifyContents(); err != nil {
+				return errors.Wrap(err, "invalid lock file contents")
+			}
 		}
 	}
 
@@ -463,6 +548,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 	if conf.Publish {
 		if dashboardURL, err = writeLockToAPI(ctx, conf.PublishAddr, lock, conf.PublishTimeout); err != nil {
 			log.Warn(ctx, "Couldn't publish lock file to Obol API", err)
+		} else {
+			// After the lock, the Obol API verifies the proposer config against it.
+			publishProposerConfig(ctx, conf.PublishAddr, conf.PublishTimeout, proposerConfig)
 		}
 	}
 
@@ -471,6 +559,13 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	log.Debug(ctx, "Saved lock file to disk")
+
+	err = proposerconfig.Write(proposerconfig.FilePath(conf.DataDir), proposerConfig, lock, nodeIdx)
+	if err != nil {
+		return err
+	}
+
+	log.Debug(ctx, "Saved proposer config file to disk")
 
 	if conf.AppendConfig != nil && conf.AppendConfig.DepositData != nil {
 		// Merging existing deposit data files with the new ones (append mode).
@@ -539,6 +634,7 @@ func startSyncProtocol(ctx context.Context, p2pNode host.Host, key *k1.PrivateKe
 
 	var (
 		clients         []*sync.Client
+		clientPeers     []peer.ID
 		shutdownStarted atomic.Bool
 		fatal           atomic.Pointer[error]
 	)
@@ -566,6 +662,7 @@ func startSyncProtocol(ctx context.Context, p2pNode host.Host, key *k1.PrivateKe
 
 		client := sync.NewClient(p2pNode, pID, hashSig, minorVersion, nickname, testConfig.SyncOpts...)
 		clients = append(clients, client)
+		clientPeers = append(clientPeers, pID)
 
 		go func() {
 			err := client.Run(ctx)
@@ -579,7 +676,9 @@ func startSyncProtocol(ctx context.Context, p2pNode host.Host, key *k1.PrivateKe
 		}()
 	}
 
-	// Check if all clients are connected.
+	// Check if all clients are connected, logging those missing every syncWaitLogPeriod.
+	lastWaitLog := time.Now()
+
 	for {
 		// Return if there is a context error.
 		if ctx.Err() != nil {
@@ -594,12 +693,20 @@ func startSyncProtocol(ctx context.Context, p2pNode host.Host, key *k1.PrivateKe
 			return nil, nil, nil, errors.Wrap(err, "sync server error")
 		}
 
-		var connectedCount int
+		var missing []string
 
-		for _, client := range clients {
-			if client.IsConnected() {
-				connectedCount++
+		for i, client := range clients {
+			if !client.IsConnected() {
+				missing = append(missing, p2p.PeerName(clientPeers[i]))
 			}
+		}
+
+		connectedCount := len(clients) - len(missing)
+
+		if len(missing) > 0 && time.Since(lastWaitLog) >= syncWaitLogPeriod {
+			log.Info(ctx, "Waiting for peers to connect", z.Any("missing", missing))
+
+			lastWaitLog = time.Now()
 		}
 
 		if testConfig.SyncCallback != nil {
@@ -1283,6 +1390,22 @@ func writeLockToAPI(ctx context.Context, publishAddr string, lock cluster.Lock, 
 	return cl.LaunchpadURLForLock(lock), nil
 }
 
+// publishProposerConfig posts the signed proposer config revision to the Obol API, best effort as for the
+// lock: a failure is logged. It returns true if it was published.
+func publishProposerConfig(ctx context.Context, publishAddr string, timeout time.Duration, doc proposerconfig.Document) {
+	cl, err := obolapi.New(publishAddr, obolapi.WithTimeout(timeout))
+	if err == nil {
+		err = cl.PublishProposerConfig(ctx, doc)
+	}
+
+	if err != nil {
+		log.Warn(ctx, "Couldn't publish proposer config to Obol API", err, z.U64("revision", doc.Revision))
+		return
+	}
+
+	log.Info(ctx, "Published proposer config to Obol API", z.U64("revision", doc.Revision))
+}
+
 // checkThreshold returns an error if the threshold is out of bounds and
 // logs a warning if it differs from the recommended value for the number of operators.
 func checkThreshold(ctx context.Context, threshold, numOperators int) error {
@@ -1426,7 +1549,10 @@ func setupP2P(ctx context.Context, key *k1.PrivateKey, conf Config, peers []p2p.
 	// Register peerinfo server handler for identification to relays (but do not run peerinfo client).
 	gitHash, _ := version.GitCommit()
 
-	_ = peerinfo.New(p2pNode, peerIDs, version.Version, defHash, gitHash, nil, false, "", nil)
+	// Ceremony hosts have no proposer config to report: an empty hash means nothing to compare.
+	noProposerConfigHash := func() []byte { return nil }
+
+	_ = peerinfo.New(p2pNode, peerIDs, version.Version, defHash, gitHash, nil, false, "", noProposerConfigHash)
 
 	return p2pNode, func() {
 		_ = p2pNode.Close()

@@ -25,6 +25,7 @@ func TestNewConsensusWrapper(t *testing.T) {
 	impl.On("Participate", ctx, randaoDuty).Return(nil)
 	impl.On("Propose", ctx, randaoDuty, dataSet).Return(nil)
 	impl.On("Subscribe", mock.Anything).Return()
+	impl.On("SubscribeDecided", mock.Anything).Return()
 	impl.On("Start", mock.Anything).Return()
 
 	wrapped := newConsensusWrapper(impl)
@@ -41,6 +42,8 @@ func TestNewConsensusWrapper(t *testing.T) {
 	wrapped.Subscribe(func(ctx context.Context, d core.Duty, uds core.UnsignedDataSet) error {
 		return nil
 	})
+
+	wrapped.SubscribeDecided(func(context.Context, core.Duty, int64, int64) {})
 
 	wrapped.Start(ctx)
 

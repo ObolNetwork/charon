@@ -35,6 +35,7 @@ import (
 	"github.com/obolnetwork/charon/app/obolapi"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/consensus/protocols"
 	"github.com/obolnetwork/charon/eth2util"
@@ -49,9 +50,6 @@ import (
 )
 
 const (
-	// zeroAddress is not owned by any user, is often associated with token burn & mint/genesis events and used as a generic null address.
-	// See https://etherscan.io/address/0x0000000000000000000000000000000000000000.
-	zeroAddress    = "0x0000000000000000000000000000000000000000"
 	defaultNetwork = "mainnet"
 	minNodes       = 3
 	minThreshold   = 2
@@ -94,6 +92,11 @@ type clusterConfig struct {
 	ExecutionEngineAddr string
 
 	Zipped bool
+
+	// ProposerConfigSeed seeds the gas limit and builder of the proposer config signed at revision 1.
+	ProposerConfigSeed proposerconfig.Seed
+	// ProposerConfigSeedFile is the seed file path or URL, the alternative to the seeding flags.
+	ProposerConfigSeedFile string
 }
 
 func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig) error) *cobra.Command {
@@ -112,6 +115,8 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 	bindClusterFlags(cmd.Flags(), &conf)
 	bindInsecureFlags(cmd.Flags(), &conf.InsecureKeys)
 	bindNetworkFlags(cmd.Flags(), &conf.Network, &conf.testnetConfig)
+	bindProposerConfigSeedFlags(cmd, &conf.ProposerConfigSeed, proposerConfigSignedUsage)
+	bindProposerConfigSeedFileFlag(cmd, &conf.ProposerConfigSeedFile)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
@@ -141,16 +146,16 @@ func bindClusterFlags(flags *pflag.FlagSet, config *clusterConfig) {
 	flags.StringSliceVar(&config.KeymanagerAuthTokens, "keymanager-auth-tokens", nil, "Authentication bearer tokens to interact with the keymanager URLs. Don't include the \"Bearer\" symbol, only include the api-token.")
 	flags.IntVar(&config.NumNodes, "nodes", 0, "The number of charon nodes in the cluster. Minimum is 3.")
 	flags.IntVar(&config.Threshold, "threshold", 0, "Optional override of threshold required for signature reconstruction. Defaults to ceil(n*2/3) if zero. Warning, non-default values decrease security.")
-	flags.StringSliceVar(&config.FeeRecipientAddrs, "fee-recipient-addresses", nil, "Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator.")
+	flags.StringSliceVar(&config.FeeRecipientAddrs, "fee-recipient-addresses", nil, "Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator. Used for the validators' builder registrations before the gloas fork, and as the proposer config's initial fee recipients, which apply from gloas.")
 	flags.StringSliceVar(&config.WithdrawalAddrs, "withdrawal-addresses", nil, "Comma separated list of Ethereum addresses to receive the returned stake and accrued rewards for each validator. Either provide a single withdrawal address or withdrawal addresses for each validator.")
 	flags.IntVar(&config.NumDVs, "num-validators", 0, "The number of distributed validators needed in the cluster.")
 	flags.BoolVar(&config.SplitKeys, "split-existing-keys", false, "Split an existing validator's private key into a set of distributed validator private key shares. Deposit data files are re-created using the provided withdrawal addresses; do not submit deposits for validators that are already active.")
 	flags.StringVar(&config.SplitKeysDir, "split-keys-dir", "", "Directory containing keys to split. Expects keys in keystore-*.json and passwords in keystore-*.txt. Requires --split-existing-keys.")
 	flags.StringVar(&config.PublishAddr, "publish-address", "https://api.obol.tech/v1", "The URL to publish the lock file to.")
-	flags.BoolVar(&config.Publish, "publish", false, "Publish lock file to obol-api.")
+	flags.BoolVar(&config.Publish, "publish", false, "Publish the lock file and the signed proposer config to obol-api.")
 	flags.IntSliceVar(&config.DepositAmounts, "deposit-amounts", nil, "List of partial deposit amounts (integers) in ETH. Values must sum up to at least 32ETH.")
 	flags.StringVar(&config.ConsensusProtocol, "consensus-protocol", "", "Preferred consensus protocol name for the cluster. Selected automatically when not specified.")
-	flags.UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Preferred target gas limit for transactions.")
+	flags.UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Target gas limit of the validators' builder registrations, used before the gloas fork only. From gloas, the proposer config sets the gas limit.")
 	flags.BoolVar(&config.Compounding, "compounding", false, "Enable compounding rewards for validators by using 0x02 withdrawal credentials.")
 	flags.StringVar(&config.ExecutionEngineAddr, "execution-client-rpc-endpoint", "", "The address of the execution engine JSON-RPC API.")
 	flags.BoolVar(&config.Zipped, "zipped", false, "Create a tar archive compressed with gzip of the cluster directory after creation.")
@@ -169,7 +174,13 @@ func bindInsecureFlags(flags *pflag.FlagSet, insecureKeys *bool) {
 }
 
 func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) error {
-	var err error
+	// Reject a bad seed before any work: it is signed by every operator.
+	seed, err := resolveProposerConfigSeed(ctx, conf.ProposerConfigSeedFile, conf.ProposerConfigSeed)
+	if err != nil {
+		return err
+	}
+
+	conf.ProposerConfigSeed = seed
 
 	// Map prater to goerli to ensure backwards compatibility with older cluster definitions and cluster locks.
 	if conf.Network == eth2util.Prater {
@@ -188,6 +199,22 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 	}
 
 	if err = validateCreateConfig(ctx, conf); err != nil {
+		return err
+	}
+
+	var network string
+	if conf.DefFile != "" {
+		network, err = eth2util.ForkVersionToNetwork(def.ForkVersion)
+	} else {
+		_, network, err = networkFromConfig(conf)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// Reject insecure keys as soon as the network is known, before any keys are read or generated.
+	if err := validateInsecureKeysFlag(ctx, conf.InsecureKeys, network); err != nil {
 		return err
 	}
 
@@ -228,12 +255,7 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 		}
 
 		// Validate the provided definition.
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, eth1Cl)
-		if err != nil {
-			return err
-		}
-
-		network, err := eth2util.ForkVersionToNetwork(def.ForkVersion)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, network, eth1Cl)
 		if err != nil {
 			return err
 		}
@@ -299,11 +321,6 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 		}
 	}
 
-	network, err := eth2util.ForkVersionToNetwork(def.ForkVersion)
-	if err != nil {
-		return err
-	}
-
 	depositDatas, err := createDepositDatas(def.WithdrawalAddresses(), network, secrets, depositAmounts, def.Compounding)
 	if err != nil {
 		return err
@@ -348,6 +365,15 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 		lock.NodeSignatures = append(lock.NodeSignatures, nodeSig)
 	}
 
+	if err := lock.VerifyContents(); err != nil {
+		return errors.Wrap(err, "invalid cluster lock contents")
+	}
+
+	proposerConfig, err := signProposerConfig(lock, def.FeeRecipientAddresses(), conf.ProposerConfigSeed, nodeKeys)
+	if err != nil {
+		return err
+	}
+
 	// dashboardURL is the Launchpad dashboard url for a given lock file.
 	// If empty, either conf.Publish wasn't specified or there was a processing error in publishing
 	// the generated lock file.
@@ -357,10 +383,17 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 	if conf.Publish {
 		if dashboardURL, err = writeLockToAPI(ctx, conf.PublishAddr, lock); err != nil {
 			log.Warn(ctx, "Couldn't publish lock file to Obol API", err)
+		} else if err = writeProposerConfigToAPI(ctx, conf.PublishAddr, proposerConfig); err != nil {
+			// After the lock, the Obol API verifies the proposer config against it.
+			log.Warn(ctx, "Couldn't publish proposer config to Obol API", err)
 		}
 	}
 
 	if err = writeLock(lock, conf.ClusterDir, numNodes); err != nil {
+		return err
+	}
+
+	if err = writeProposerConfig(proposerConfig, lock, conf.ClusterDir); err != nil {
 		return err
 	}
 
@@ -715,6 +748,49 @@ func writeLock(lock cluster.Lock, clusterDir string, numNodes int) error {
 	return nil
 }
 
+// signProposerConfig returns the lock's revision 1 proposer config signed by every operator key.
+func signProposerConfig(lock cluster.Lock, feeRecipients []string, seed proposerconfig.Seed, nodeKeys []*k1.PrivateKey) (proposerconfig.Document, error) {
+	cfg, err := proposerconfig.NewConfig(lock, feeRecipients, seed.GasLimit, seed.Builder())
+	if err != nil {
+		return proposerconfig.Document{}, errors.Wrap(err, "proposer config")
+	}
+
+	doc := proposerconfig.Document{
+		Version:  proposerconfig.Version,
+		LockHash: lock.LockHash,
+		Revision: 1,
+		Config:   cfg,
+	}
+
+	for i, key := range nodeKeys {
+		sig, err := proposerconfig.Sign(doc, key)
+		if err != nil {
+			return proposerconfig.Document{}, errors.Wrap(err, "sign proposer config", z.Int("operator", i))
+		}
+
+		doc.Signatures = append(doc.Signatures, proposerconfig.Signature{Operator: i, Signature: sig})
+	}
+
+	err = proposerconfig.Verify(doc, lock)
+	if err != nil {
+		return proposerconfig.Document{}, errors.Wrap(err, "verify signed proposer config")
+	}
+
+	return doc, nil
+}
+
+// writeProposerConfig writes the proposer config to every node's vc-config directory, keyed by its pubshares.
+func writeProposerConfig(doc proposerconfig.Document, lock cluster.Lock, clusterDir string) error {
+	for i := range lock.Operators {
+		err := proposerconfig.Write(proposerconfig.FilePath(nodeDir(clusterDir, i)), doc, lock, cluster.NodeIdx{PeerIdx: i, ShareIdx: i + 1})
+		if err != nil {
+			return errors.Wrap(err, "write proposer config", z.Int("node", i))
+		}
+	}
+
+	return nil
+}
+
 // getValidators returns distributed validators from the provided dv public keys and keyshares.
 // It creates new peers from the provided config and saves validator keys to disk for each peer.
 func getValidators(
@@ -913,17 +989,15 @@ func newDefFromConfig(ctx context.Context, conf clusterConfig) (cluster.Definiti
 		return cluster.Definition{}, err
 	}
 
-	var forkVersion string
-	if conf.testnetConfig.IsNonZero() {
-		// Custom testnet config takes precedence (already registered in validateCreateConfig via validateNetworkConfig).
-		forkVersion = conf.testnetConfig.GenesisForkVersionHex
-	} else if conf.Network != "" {
-		forkVersion, err = eth2util.NetworkToForkVersion(conf.Network)
-		if err != nil {
-			return cluster.Definition{}, err
-		}
-	} else {
-		return cluster.Definition{}, errors.New("network not specified, missing --network or --testnet-fork-version")
+	forkVersion, network, err := networkFromConfig(conf)
+	if err != nil {
+		return cluster.Definition{}, err
+	}
+
+	// Validate and normalise addresses to their EIP-55 checksummed form before writing them into the definition.
+	feeRecipientAddrs, withdrawalAddrs, err = checksumValidatorAddrs(ctx, feeRecipientAddrs, withdrawalAddrs, network, false)
+	if err != nil {
+		return cluster.Definition{}, err
 	}
 
 	var ops []cluster.Operator
@@ -943,6 +1017,30 @@ func newDefFromConfig(ctx context.Context, conf clusterConfig) (cluster.Definiti
 	}
 
 	return def, nil
+}
+
+// networkFromConfig returns the fork version and network name from the network flags.
+func networkFromConfig(conf clusterConfig) (forkVersion string, network string, err error) {
+	if conf.testnetConfig.IsNonZero() {
+		// Custom testnet config takes precedence (already registered in validateCreateConfig via validateNetworkConfig).
+		forkVersion = conf.testnetConfig.GenesisForkVersionHex
+	} else {
+		forkVersion, err = eth2util.NetworkToForkVersion(conf.Network)
+		if err != nil {
+			return "", "", err
+		}
+	}
+
+	forkVersionBytes, err := hex.DecodeString(strings.TrimPrefix(forkVersion, "0x"))
+	if err != nil {
+		return "", "", errors.Wrap(err, "decode fork version", z.Str("fork_version", forkVersion))
+	}
+
+	// Unknown (unregistered custom testnet) fork versions resolve to an empty network name, which is
+	// never mainnet or gnosis, so the mainnet-only checks are still applied correctly.
+	network, _ = eth2util.ForkVersionToNetwork(forkVersionBytes)
+
+	return forkVersion, network, nil
 }
 
 // newPeer returns a new peer ENR, generating a p2pkey in node directory.
@@ -979,6 +1077,8 @@ func writeOutput(out io.Writer, splitKeys bool, clusterDir string, numNodes int,
 	_, _ = sb.WriteString("│  ├─ charon-enr-private-key\tCharon networking private key for node authentication\n")
 	_, _ = sb.WriteString("│  ├─ cluster-lock.json\t\tCluster lock defines the cluster lock file which is signed by all nodes\n")
 
+	_, _ = sb.WriteString("│  ├─ vc-config/proposer-config.json\tProposer config signed by all nodes, read by charon run and the validator clients\n")
+
 	_, _ = sb.WriteString("│  ├─ deposit-data-*.json\tDeposit data files are used to activate a Distributed Validator on the DV Launchpad\n")
 	if keysToDisk {
 		_, _ = sb.WriteString("│  ├─ validator_keys\t\tValidator keystores and password\n")
@@ -1001,7 +1101,8 @@ func nodeDir(clusterDir string, i int) string {
 }
 
 // validateDef returns an error if the provided cluster definition is invalid.
-func validateDef(ctx context.Context, insecureKeys bool, keymanagerAddrs []string, def cluster.Definition, eth1Cl eth1wrap.EthClientRunner) error {
+// The network is the one resolved from the definition's fork version.
+func validateDef(ctx context.Context, keymanagerAddrs []string, def cluster.Definition, network string, eth1Cl eth1wrap.EthClientRunner) error {
 	if def.NumValidators == 0 {
 		return errors.New("--num-validators not set, specify at least one")
 	}
@@ -1020,26 +1121,17 @@ func validateDef(ctx context.Context, insecureKeys bool, keymanagerAddrs []strin
 		}
 	}
 
-	network, err := eth2util.ForkVersionToNetwork(def.ForkVersion)
-	if err != nil {
-		return err
-	}
-
-	if insecureKeys && isMainOrGnosis(network) {
-		return errors.New("insecure keys not supported on mainnet")
-	} else if insecureKeys {
-		log.Warn(ctx, "Insecure keystores configured. ONLY DO THIS DURING TESTING", nil)
-	}
-
 	if def.Name == "" {
 		return errors.New("name not provided")
 	}
 
-	if err = def.VerifyHashes(); err != nil {
+	err := def.VerifyHashes()
+	if err != nil {
 		return err
 	}
 
-	if err = def.VerifySignatures(eth1Cl); err != nil {
+	err = def.VerifySignatures(eth1Cl)
+	if err != nil {
 		return err
 	}
 
@@ -1051,7 +1143,27 @@ func validateDef(ctx context.Context, insecureKeys bool, keymanagerAddrs []strin
 		return errors.New("unsupported consensus protocol", z.Str("protocol", def.ConsensusProtocol))
 	}
 
-	return validateWithdrawalAddrs(def.WithdrawalAddresses(), network)
+	// Addresses in an existing definition are covered by its hashes and signatures, so they are
+	// only validated here, not normalised.
+	_, _, err = checksumValidatorAddrs(ctx, def.FeeRecipientAddresses(), def.WithdrawalAddresses(), network, true)
+
+	return err
+}
+
+// validateInsecureKeysFlag returns an error if insecure keys are requested on mainnet or gnosis,
+// otherwise it logs a warning when insecure keys are requested.
+func validateInsecureKeysFlag(ctx context.Context, insecureKeys bool, network string) error {
+	if !insecureKeys {
+		return nil
+	}
+
+	if isMainOrGnosis(network) {
+		return errors.New("insecure keys not supported on mainnet")
+	}
+
+	log.Warn(ctx, "Insecure keystores configured. ONLY DO THIS DURING TESTING", nil)
+
+	return nil
 }
 
 // aggSign returns a bls aggregate signatures of the message signed by all the shares.
@@ -1075,6 +1187,20 @@ func aggSign(secrets [][]tbls.PrivateKey, message []byte) ([]byte, error) {
 	}
 
 	return aggSig[:], nil
+}
+
+// readFileOrURL returns the content of a local file or of an http(s) URL.
+func readFileOrURL(ctx context.Context, source string) ([]byte, error) {
+	if validURI(source) {
+		return cluster.FetchFile(ctx, source)
+	}
+
+	b, err := os.ReadFile(source)
+	if err != nil {
+		return nil, errors.Wrap(err, "read file")
+	}
+
+	return b, nil
 }
 
 // loadDefinition returns the cluster definition from disk or an HTTP URL. It also verifies signatures
@@ -1177,6 +1303,22 @@ func writeLockToAPI(ctx context.Context, publishAddr string, lock cluster.Lock) 
 	return cl.LaunchpadURLForLock(lock), nil
 }
 
+// writeProposerConfigToAPI posts the signed proposer config revision to obol-api.
+func writeProposerConfigToAPI(ctx context.Context, publishAddr string, doc proposerconfig.Document) error {
+	cl, err := obolapi.New(publishAddr)
+	if err != nil {
+		return err
+	}
+
+	if err := cl.PublishProposerConfig(ctx, doc); err != nil {
+		return err
+	}
+
+	log.Info(ctx, "Published proposer config", z.U64("revision", doc.Revision), z.Str("addr", publishAddr))
+
+	return nil
+}
+
 // hasDistinctAddrs returns true if addrs contains more than one distinct address (ignoring case).
 func hasDistinctAddrs(addrs []string) bool {
 	for _, addr := range addrs {
@@ -1186,35 +1328,6 @@ func hasDistinctAddrs(addrs []string) bool {
 	}
 
 	return false
-}
-
-// validateAddresses checks if we have sufficient addresses. It also fills addresses slices if only one is provided.
-//
-//nolint:revive // Not really confusing here as they are passed as arguments as well.
-func validateAddresses(numVals int, feeRecipientAddrs []string, withdrawalAddrs []string) ([]string, []string, error) {
-	if len(feeRecipientAddrs) != numVals && len(feeRecipientAddrs) != 1 {
-		return nil, nil, errors.New("mismatching --num-validators and --fee-recipient-addresses",
-			z.Int("num_validators", numVals), z.Int("addresses", len(feeRecipientAddrs)))
-	}
-
-	if len(withdrawalAddrs) != numVals && len(withdrawalAddrs) != 1 {
-		return nil, nil, errors.New("mismatching --num-validators and --withdrawal-addresses",
-			z.Int("num_validators", numVals), z.Int("addresses", len(withdrawalAddrs)))
-	}
-
-	if len(feeRecipientAddrs) == 1 {
-		for i := 1; i < numVals; i++ {
-			feeRecipientAddrs = append(feeRecipientAddrs, feeRecipientAddrs[0])
-		}
-	}
-
-	if len(withdrawalAddrs) == 1 {
-		for i := 1; i < numVals; i++ {
-			withdrawalAddrs = append(withdrawalAddrs, withdrawalAddrs[0])
-		}
-	}
-
-	return feeRecipientAddrs, withdrawalAddrs, nil
 }
 
 func builderRegistrationFromETH2(reg core.VersionedSignedValidatorRegistration) (cluster.BuilderRegistration, error) {
@@ -1247,25 +1360,4 @@ func builderRegistrationFromETH2(reg core.VersionedSignedValidatorRegistration) 
 		},
 		Signature: reg.Signature(),
 	}, nil
-}
-
-// validateNetworkConfig returns an error if the network configuration is invalid in the given cluster configuration.
-func validateNetworkConfig(network string, testnet eth2util.Network) error {
-	// Check if custom testnet configuration is provided first (takes precedence over default network).
-	if testnet.IsNonZero() {
-		// Add testnet config to supported networks.
-		eth2util.AddTestNetwork(testnet)
-
-		return nil
-	}
-
-	if network != "" {
-		if eth2util.ValidNetwork(network) {
-			return nil
-		}
-
-		return errors.New("invalid network specified", z.Str("network", network))
-	}
-
-	return errors.New("missing --network flag or testnet config flags")
 }

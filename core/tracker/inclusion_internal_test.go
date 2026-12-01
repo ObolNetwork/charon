@@ -5,6 +5,7 @@ package tracker
 import (
 	"context"
 	"math/rand"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -480,7 +481,7 @@ func TestExecutionPayloadEnvelopeInclusion(t *testing.T) {
 
 		require.True(t, incl.hasEnvelopeSubmission(duty.Slot))
 
-		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot, true)
+		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot, true, true)
 		require.Empty(t, missed)
 		// Submission is resolved and no longer pending.
 		require.False(t, incl.hasEnvelopeSubmission(duty.Slot))
@@ -492,8 +493,20 @@ func TestExecutionPayloadEnvelopeInclusion(t *testing.T) {
 		incl := newCore(&missed)
 		duty := submitEnvelope(t, incl)
 
-		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot, false)
+		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot, false, true)
 		require.Equal(t, []core.Duty{duty}, missed)
+		require.False(t, incl.hasEnvelopeSubmission(duty.Slot))
+	})
+
+	t.Run("block not included", func(t *testing.T) {
+		var missed []core.Duty
+
+		incl := newCore(&missed)
+		duty := submitEnvelope(t, incl)
+
+		// The missed block is reported by the proposer duty, not again by its envelope.
+		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot, false, false)
+		require.Empty(t, missed)
 		require.False(t, incl.hasEnvelopeSubmission(duty.Slot))
 	})
 
@@ -505,7 +518,7 @@ func TestExecutionPayloadEnvelopeInclusion(t *testing.T) {
 
 		require.False(t, incl.hasEnvelopeSubmission(duty.Slot+1))
 
-		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot+1, false)
+		incl.CheckExecutionPayloadEnvelope(context.Background(), duty.Slot+1, false, true)
 		require.Empty(t, missed)
 		// The unrelated slot check leaves the pending submission untouched.
 		require.True(t, incl.hasEnvelopeSubmission(duty.Slot))
@@ -515,13 +528,25 @@ func TestExecutionPayloadEnvelopeInclusion(t *testing.T) {
 func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 	ctx := context.Background()
 
-	build := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error)) *InclusionChecker {
+	noEnvelope := func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error) {
+		return nil, eth2client.ErrNoExecutionPayloadEnvelope
+	}
+
+	// buildWithBlock returns a checker whose beacon node answers block queries with the status.
+	buildWithBlock := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error), blockStatus int) *InclusionChecker {
 		t.Helper()
 
 		bmock, err := beaconmock.New(ctx)
 		require.NoError(t, err)
 
 		bmock.SignedExecutionPayloadEnvelopeFunc = envFunc
+		bmock.SignedBeaconBlockFunc = func(_ context.Context, blockID string) (*eth2spec.VersionedSignedBeaconBlock, error) {
+			if blockStatus != http.StatusOK {
+				return nil, &eth2api.Error{StatusCode: blockStatus, Method: "GET", Endpoint: "/eth/v2/beacon/blocks/" + blockID}
+			}
+
+			return testutil.RandomDenebVersionedSignedBeaconBlock(), nil
+		}
 
 		eth2Cl, err := eth2wrap.Instrument([]eth2wrap.Client{bmock}, nil)
 		require.NoError(t, err)
@@ -530,6 +555,12 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		require.NoError(t, err)
 
 		return incl
+	}
+
+	build := func(t *testing.T, envFunc func(context.Context, string) (*eth2spec.VersionedSignedExecutionPayloadEnvelope, error)) *InclusionChecker {
+		t.Helper()
+
+		return buildWithBlock(t, envFunc, http.StatusOK)
 	}
 
 	submit := func(t *testing.T, incl *InclusionChecker) uint64 {
@@ -557,7 +588,7 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 			called   bool
 		)
 
-		incl.checkEnvelopeFunc = func(_ context.Context, s uint64, f bool) {
+		incl.checkEnvelopeFunc = func(_ context.Context, s uint64, f, _ bool) {
 			gotSlot, gotFound, called = s, f, true
 		}
 
@@ -573,15 +604,46 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		})
 		slot := submit(t, incl)
 
-		var gotFound, called bool
+		var gotFound, gotBlock, called bool
 
-		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f bool) {
-			gotFound, called = f, true
+		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f, b bool) {
+			gotFound, gotBlock, called = f, b, true
 		}
 
 		require.NoError(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
 		require.True(t, called)
 		require.False(t, gotFound)
+		require.True(t, gotBlock)
+	})
+
+	t.Run("block not included", func(t *testing.T) {
+		incl := buildWithBlock(t, noEnvelope, http.StatusNotFound)
+		slot := submit(t, incl)
+
+		var gotFound, gotBlock, called bool
+
+		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f, b bool) {
+			gotFound, gotBlock, called = f, b, true
+		}
+
+		require.NoError(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
+		require.True(t, called)
+		require.False(t, gotFound)
+		require.False(t, gotBlock)
+	})
+
+	t.Run("block lookup fails", func(t *testing.T) {
+		incl := buildWithBlock(t, noEnvelope, http.StatusInternalServerError)
+		slot := submit(t, incl)
+
+		var called bool
+
+		incl.checkEnvelopeFunc = func(context.Context, uint64, bool, bool) { called = true }
+
+		require.Error(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
+		require.False(t, called)
+		// The submission stays pending, to be checked again.
+		require.True(t, incl.core.hasEnvelopeSubmission(slot))
 	})
 
 	t.Run("payload withheld (404)", func(t *testing.T) {
@@ -595,15 +657,16 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 		})
 		slot := submit(t, incl)
 
-		var gotFound, called bool
+		var gotFound, gotBlock, called bool
 
-		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f bool) {
-			gotFound, called = f, true
+		incl.checkEnvelopeFunc = func(_ context.Context, _ uint64, f, b bool) {
+			gotFound, gotBlock, called = f, b, true
 		}
 
 		require.NoError(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
 		require.True(t, called)
 		require.False(t, gotFound)
+		require.True(t, gotBlock)
 	})
 
 	t.Run("non-404 error propagates", func(t *testing.T) {
@@ -619,7 +682,7 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 
 		var called bool
 
-		incl.checkEnvelopeFunc = func(context.Context, uint64, bool) { called = true }
+		incl.checkEnvelopeFunc = func(context.Context, uint64, bool, bool) { called = true }
 
 		require.Error(t, incl.checkExecutionPayloadEnvelope(ctx, slot))
 		require.False(t, called)
@@ -637,7 +700,7 @@ func TestExecutionPayloadEnvelopeInclusionChecker(t *testing.T) {
 
 		var called bool
 
-		incl.checkEnvelopeFunc = func(context.Context, uint64, bool) { called = true }
+		incl.checkEnvelopeFunc = func(context.Context, uint64, bool, bool) { called = true }
 
 		require.NoError(t, incl.checkExecutionPayloadEnvelope(ctx, slot+1))
 		require.False(t, called)

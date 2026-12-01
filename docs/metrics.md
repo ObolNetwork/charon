@@ -21,7 +21,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `app_beacon_node_sse_dependent_root_mismatch_total` | Counter | Total number of head events whose duty dependent root differed from the cached attester duties, invalidating them | `addr` |
 | `app_beacon_node_sse_head_delay` | Histogram | Delay in seconds between slot start and head update, supplied by beacon node`s SSE endpoint. Values up to the end of the slot (12s for Ethereum mainnet) are considered safe. | `addr` |
 | `app_beacon_node_sse_head_slot` | Gauge | Current beacon node head slot, supplied by beacon node`s SSE endpoint | `addr` |
-| `app_beacon_node_version` | Gauge | Constant gauge with labels set to the version and beacon_id of the upstream beacon node | `version, beacon_id` |
+| `app_beacon_node_version` | Gauge | Constant gauge with labels set to the version, beacon_id and addr of the upstream beacon node | `version, beacon_id, addr` |
 | `app_builder_config_boost_factor_percent` | Gauge | The configured percentage multiplier applied to builder bid values. Absent when no builder URLs are configured. |  |
 | `app_builder_config_max_execution_payment_gwei` | Gauge | The configured maximum execution layer payment in gwei counted when valuing a builder bid. Absent when no builder URLs are configured. |  |
 | `app_builder_config_min_bid_gwei` | Gauge | The configured minimum builder bid value in gwei. Absent when no builder URLs are configured. |  |
@@ -49,15 +49,17 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `app_monitoring_readyz` | Gauge | Set to 1 if the node is operational and monitoring api `/readyz` endpoint is returning 200s. Else `/readyz` is returning 500s and this metric is either set to 2 if the beacon node is down, or3 if the beacon node is syncing, or4 if quorum peers are not connected. |  |
 | `app_peer_name` | Gauge | Constant gauge with label set to the name of the cluster peer | `peer_name` |
 | `app_peerinfo_builder_api_enabled` | Gauge | Set to 1 if builder API is enabled on this peer, else 0 if disabled. | `peer` |
-| `app_peerinfo_builder_config_mismatch` | Gauge | Set to 1 if the peer`s builder configuration (builder URLs and related flags) differs from this node`s, else 0. Absent for peers not reporting a builder configuration hash. | `peer` |
 | `app_peerinfo_clock_offset_seconds` | Gauge | Peer clock offset in seconds | `peer` |
 | `app_peerinfo_dv_client` | Gauge | Constant gauge with dv_client label set to the peer`s distributed validator client type. | `peer, dv_client` |
 | `app_peerinfo_git_commit` | Gauge | Constant gauge with git_hash label set to peer`s git commit hash. | `peer, git_hash` |
 | `app_peerinfo_index` | Gauge | Constant gauge set to the peer index in the cluster definition | `peer` |
 | `app_peerinfo_nickname` | Gauge | Constant gauge with nickname label set to peer`s charon nickname. | `peer, peer_nickname` |
+| `app_peerinfo_proposer_config_mismatch` | Gauge | Set to 1 if the peer`s proposer config revision hash differs from this node`s, else 0. Absent for peers not reporting a proposer config hash. | `peer` |
 | `app_peerinfo_start_time_secs` | Gauge | Constant gauge set to the peer start time of the binary in unix seconds | `peer` |
 | `app_peerinfo_version` | Gauge | Constant gauge with version label set to peer`s charon version. | `peer, version` |
 | `app_peerinfo_version_support` | Gauge | Set to 1 if the peer`s version is supported by (compatible with) the current version, else 0 if unsupported. | `peer` |
+| `app_proposer_config_invalid` | Gauge | Set to 1 while the proposer config file fails validation or cannot be loaded, 0 otherwise. |  |
+| `app_proposer_config_revision` | Gauge | The revision of the loaded proposer config document, 0 for an unsigned document derived locally from the lock and flags. |  |
 | `app_start_time_secs` | Gauge | Gauge set to the app start time of the binary in unix seconds |  |
 | `app_validator_stack_params` | Gauge | Parameters for each component of the validator stack in which this Charon instance is deployed into | `component, cli_parameters` |
 | `app_version` | Gauge | Constant gauge with label set to current app version | `version` |
@@ -69,11 +71,15 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_bcast_broadcast_total` | Counter | The total count of successfully broadcast duties by type | `duty` |
 | `core_bcast_builder_preferences_rejected_total` | Counter | The total count of builder preferences entries rejected by builder URL | `builder` |
 | `core_bcast_proposal_source_total` | Counter | The total count of successfully broadcast gloas block proposals by builder source (local, p2p, direct) and builder host when direct | `source, builder` |
+| `core_consensus_decided_delay_seconds` | Histogram | Time from the duty start to the consensus decision. The round and first_leader (round 1 leader peer index) labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_decided_leader_index` | Gauge | Index of the decided leader by protocol and duty | `protocol, duty` |
 | `core_consensus_decided_rounds` | Gauge | Number of decided rounds by protocol, duty, and timer | `protocol, duty, timer` |
+| `core_consensus_decided_total` | Counter | Total count of decided consensus instances by protocol, duty, timer, decided round and round 1 leader peer index | `protocol, duty, timer, round, first_leader` |
 | `core_consensus_duration_seconds` | Histogram | Duration of the consensus process by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_consensus_error_total` | Counter | Total count of consensus errors by protocol | `protocol` |
 | `core_consensus_insufficient_round_changes_total` | Counter | Total count of consensus instances with insufficient round change messages by protocol, duty, timer, and outcome (decided or timeout) | `protocol, duty, timer, outcome` |
+| `core_consensus_phase_duration_seconds` | Histogram | Duration of the phases (round_change, pre_prepare, prepare, commit) of the decided round, each from the previous phase, the first from the round start (the duty start in round 1). The round and first_leader labels are only set for the proposer duty | `protocol, duty, timer, round, first_leader, phase` |
+| `core_consensus_round_timeouts_total` | Counter | Total count of timed out consensus rounds by protocol, duty, timer, round, peer index of the round`s leader and how far the round got (none, pre_prepare, prepare) | `protocol, duty, timer, timed_out_round, leader, reached` |
 | `core_consensus_timeout_total` | Counter | Total count of consensus timeouts by protocol, duty, and timer | `protocol, duty, timer` |
 | `core_fetcher_proposal_blinded` | Gauge | Whether the fetched proposal was built by a builder via p2p (1, blinded pre-gloas), locally (2) or by a direct builder (3), labelled by builder host when direct | `builder` |
 | `core_fetcher_proposal_local_mismatch_fee_recipient` | Gauge | Counts the number of times a local proposal has a mismatched fee recipient |  |
@@ -99,9 +105,11 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_scheduler_validator_status` | Gauge | Gauge with validator pubkey and status as labels, value=1 is current status, value=0 is previous. | `pubkey_full, pubkey, status` |
 | `core_scheduler_validators_active` | Gauge | Number of active validators |  |
 | `core_sigagg_slot_aggregation_seconds` | Histogram | Total duration to aggregate all validators for a duty in a slot, in seconds | `duty` |
+| `core_tracker_aggregate_duration_seconds` | Histogram | Time from a threshold of partial signatures to the aggregate being stored, of duties that reached consensus. The round and first_leader labels are only set for the proposer duty and its randao and execution payload envelope | `duty, round, first_leader` |
 | `core_tracker_attestation_expect_total` | Counter | Total number of expected attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_attestation_success_total` | Counter | Total number of successful attestations for the slot (counts individual attestations, not duties) |  |
 | `core_tracker_builder_request_auths_total` | Counter | Total number of partially signed builder request auths by peer and builder host, those for builders not configured on this node counted as unknown | `peer, builder` |
+| `core_tracker_early_partials_total` | Counter | Total number of partial signatures from peers stored before this node stored the consensus decision, by duty type | `duty` |
 | `core_tracker_expect_duties_total` | Counter | Total number of expected duties (failed + success) by type | `duty` |
 | `core_tracker_failed_duties_total` | Counter | Total number of failed duties by type | `duty` |
 | `core_tracker_failed_duty_reasons_total` | Counter | Total number of failed duties by type and reason code | `duty, reason` |
@@ -114,6 +122,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_tracker_participation_missed_total` | Counter | Total number of missed participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_success_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
 | `core_tracker_participation_total` | Counter | Total number of successful participations by peer and duty type | `duty, peer` |
+| `core_tracker_stage_duration_seconds` | Histogram | Duration of the stages (value_ready, fetch, vc_sign, partials_threshold, partials_all, publish) of duties that reached consensus. The round (decided round) and first_leader (round 1 leader peer index) labels are only set for the proposer duty and its randao and execution payload envelope. The envelope`s stages run from the proposer duty`s decision. partials_all is until every peer delivered a partial signature for the duty, not for each of its validators | `duty, stage, round, first_leader` |
 | `core_tracker_success_duties_total` | Counter | Total number of successful duties by type | `duty` |
 | `core_tracker_unexpected_events_total` | Counter | Total number of unexpected events by peer | `peer` |
 | `core_validatorapi_builder_preferences_mismatch_total` | Counter | Total number of builder preferences submitted by the VC that mismatch this node`s builders, by builder host and reason: a configured builder without a request auth (missing) or an auth for a builder not configured (unknown) | `builder, reason` |
