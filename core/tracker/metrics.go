@@ -139,7 +139,8 @@ var (
 		Help: "Duration of the stages (value_ready, fetch, vc_sign, partials_threshold, partials_all, publish) of duties " +
 			"that reached consensus. The round (decided round) and first_leader (round 1 leader peer index) labels " +
 			"are only set for the proposer duty and its randao and execution payload envelope. The envelope's stages run " +
-			"from the proposer duty's decision",
+			"from the proposer duty's decision. partials_all is until every peer delivered a partial signature for " +
+			"the duty, not for each of its validators",
 		Buckets: []float64{.025, .05, .1, .15, .2, .25, .3, .4, .5, .6, .75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 6, 12},
 	}, []string{"duty", "stage", "round", "first_leader"})
 

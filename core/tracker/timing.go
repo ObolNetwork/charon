@@ -16,7 +16,7 @@ const (
 	stageFetch             = "fetch"              // Fetching the unsigned data.
 	stageVCSign            = "vc_sign"            // Decision stored until the local VC's partial signature.
 	stagePartialsThreshold = "partials_threshold" // Decision stored until a threshold of partial signatures.
-	stagePartialsAll       = "partials_all"       // Decision stored until the partial signatures of all peers.
+	stagePartialsAll       = "partials_all"       // Decision stored until a partial signature of every peer.
 	stagePublish           = "publish"            // Broadcasting to the beacon node, including retries.
 )
 
@@ -40,7 +40,7 @@ type stageTimings struct {
 func computeStages(duty core.Duty, events []event, dutyStart, slotAnchor time.Time, peers int) stageTimings {
 	var (
 		res          = stageTimings{stages: make(map[string]time.Duration)}
-		first        = make(map[step]event)
+		first        = make(map[step]event) // Earliest started event by step.
 		firstPartial = make(map[int]time.Time)
 		lastPartial  time.Time
 		decided      time.Time
@@ -48,7 +48,9 @@ func computeStages(duty core.Duty, events []event, dutyStart, slotAnchor time.Ti
 	)
 
 	for _, e := range events {
-		if _, ok := first[e.step]; !ok {
+		// Events are tracked when their call returns, so not in the order the calls started.
+		f, ok := first[e.step]
+		if !ok || e.start.Before(f.start) {
 			first[e.step] = e
 		}
 
@@ -58,12 +60,16 @@ func computeStages(duty core.Duty, events []event, dutyStart, slotAnchor time.Ti
 		case e.step == bcast && e.stepErr == nil && published.IsZero():
 			published = e.end
 		case (e.step == parSigDBInternal || e.step == parSigDBExternal) && e.parSig != nil:
-			if _, ok := firstPartial[e.parSig.ShareIdx]; !ok {
+			t, ok := firstPartial[e.parSig.ShareIdx]
+			if !ok || e.start.Before(t) {
 				firstPartial[e.parSig.ShareIdx] = e.start
-				lastPartial = latest(lastPartial, e.start)
 			}
 		default:
 		}
+	}
+
+	for _, t := range firstPartial {
+		lastPartial = latest(lastPartial, t)
 	}
 
 	set := func(stage string, from, to time.Time) {

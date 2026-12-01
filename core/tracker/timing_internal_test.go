@@ -131,6 +131,27 @@ func TestComputeStagesAttester(t *testing.T) {
 	}, res.stages)
 }
 
+func TestComputeStagesEventsOutOfOrder(t *testing.T) {
+	// Events are tracked when their call returns, so a call started later may be tracked first.
+	events := []event{
+		ev(dutyDB, 1790, 1800),
+		par(parSigDBInternal, 1, 1900),
+		par(parSigDBExternal, 2, 1990),
+		par(parSigDBExternal, 2, 1950),
+		par(parSigDBExternal, 3, 1960),
+		par(parSigDBExternal, 4, 1970),
+		ev(sigAgg, 2050, 2060),
+		ev(aggSigDB, 2055, 2060),
+		ev(sigAgg, 2000, 2070),
+		ev(aggSigDB, 2004, 2070),
+	}
+	res := computeStages(core.NewAttesterDuty(1), events, timingT0, time.Time{}, 4)
+
+	require.Equal(t, 200*time.Millisecond, res.stages[stagePartialsThreshold])
+	require.Equal(t, 170*time.Millisecond, res.stages[stagePartialsAll])
+	require.Equal(t, 4*time.Millisecond, res.aggregate)
+}
+
 func TestComputeStagesRandao(t *testing.T) {
 	events := []event{
 		par(parSigDBInternal, 1, 100),
