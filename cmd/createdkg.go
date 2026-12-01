@@ -21,6 +21,7 @@ import (
 	"github.com/obolnetwork/charon/app/version"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core/consensus/protocols"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
@@ -45,9 +46,17 @@ type createDKGConfig struct {
 	Publish             bool
 	PublishAddress      string
 	OperatorsAddresses  []string
+	ProposerConfigSeed  proposerconfig.Seed
 
 	testnetConfig eth2util.Network
 }
+
+const (
+	// proposerConfigSeedFileName is the seed file charon create dkg writes next to the definition.
+	proposerConfigSeedFileName = "proposer-config-seed.json"
+	// proposerConfigSeedFileUsage ends the seeding flags' usage on charon create dkg.
+	proposerConfigSeedFileUsage = "Written to " + proposerConfigSeedFileName + " for the operators' charon dkg --" + proposerConfigSeedFileFlag + "."
+)
 
 func newCreateDKGCmd(runFunc func(context.Context, createDKGConfig) error) *cobra.Command {
 	var config createDKGConfig
@@ -64,6 +73,7 @@ func newCreateDKGCmd(runFunc func(context.Context, createDKGConfig) error) *cobr
 
 	bindCreateDKGFlags(cmd, &config)
 	bindNetworkFlags(cmd.Flags(), &config.Network, &config.testnetConfig)
+	bindProposerConfigSeedFlags(cmd, &config.ProposerConfigSeed, proposerConfigSeedFileUsage)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
@@ -100,13 +110,13 @@ func bindCreateDKGFlags(cmd *cobra.Command, config *createDKGConfig) {
 	cmd.Flags().StringVar(&config.OutputDir, "output-dir", ".charon", "The folder to write the output cluster-definition.json file to.")
 	cmd.Flags().IntVar(&config.NumValidators, "num-validators", 1, "The number of distributed validators the cluster will manage (32ETH+ staked for each).")
 	cmd.Flags().IntVarP(&config.Threshold, "threshold", "t", 0, "Optional override of threshold required for signature reconstruction. Defaults to ceil(n*2/3) if zero. Warning, non-default values decrease security.")
-	cmd.Flags().StringSliceVar(&config.FeeRecipientAddrs, "fee-recipient-addresses", nil, "Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator.")
+	cmd.Flags().StringSliceVar(&config.FeeRecipientAddrs, "fee-recipient-addresses", nil, "Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator. Used for the validators' builder registrations before the gloas fork, and as the proposer config's initial fee recipients, which apply from gloas.")
 	cmd.Flags().StringSliceVar(&config.WithdrawalAddrs, "withdrawal-addresses", nil, "Comma separated list of Ethereum addresses to receive the returned stake and accrued rewards for each validator. Either provide a single withdrawal address or withdrawal addresses for each validator.")
 	cmd.Flags().StringVar(&config.DKGAlgo, "dkg-algorithm", "default", "DKG algorithm to use; default, frost or pedersen.")
 	cmd.Flags().IntSliceVar(&config.DepositAmounts, "deposit-amounts", nil, "List of partial deposit amounts (integers) in ETH. Values must sum up to at least 32ETH.")
 	cmd.Flags().StringSliceVar(&config.OperatorENRs, "operator-enrs", nil, "Comma-separated list of each operator's Charon ENR address.")
 	cmd.Flags().StringVar(&config.ConsensusProtocol, "consensus-protocol", "", "Preferred consensus protocol name for the cluster. Selected automatically when not specified.")
-	cmd.Flags().UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Preferred target gas limit for transactions.")
+	cmd.Flags().UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Target gas limit of the validators' builder registrations, used before the gloas fork only. From gloas, the proposer config sets the gas limit.")
 	cmd.Flags().BoolVar(&config.Compounding, "compounding", false, "Enable compounding rewards for validators by using 0x02 withdrawal credentials.")
 	cmd.Flags().StringVar(&config.ExecutionEngineAddr, "execution-client-rpc-endpoint", "", "The address of the execution engine JSON-RPC API.")
 	cmd.Flags().BoolVar(&config.Publish, "publish", false, "Creates an invitation to the DKG ceremony on the DV Launchpad. Terms and conditions apply.")
@@ -142,7 +152,8 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 		return err
 	}
 
-	if err = validateWithdrawalAddrs(conf.WithdrawalAddrs, conf.Network); err != nil {
+	conf.FeeRecipientAddrs, conf.WithdrawalAddrs, err = checksumValidatorAddrs(ctx, conf.FeeRecipientAddrs, conf.WithdrawalAddrs, conf.Network, true)
+	if err != nil {
 		return err
 	}
 
@@ -150,6 +161,14 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 
 	if _, err := os.Stat(path.Join(conf.OutputDir, "cluster-definition.json")); err == nil {
 		return errors.New("existing cluster-definition.json found. Try again after deleting it")
+	}
+
+	// A seed file left by an earlier run is not sent along with the new definition.
+	seedPath := path.Join(conf.OutputDir, proposerConfigSeedFileName)
+
+	_, err = os.Stat(seedPath)
+	if err == nil {
+		return errors.New("existing " + proposerConfigSeedFileName + " found. Try again after deleting it")
 	}
 
 	var operators []cluster.Operator
@@ -193,13 +212,11 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 	if conf.testnetConfig.IsNonZero() {
 		// Custom testnet config takes precedence (already registered in validateDKGConfig via validateNetworkConfig).
 		forkVersion = conf.testnetConfig.GenesisForkVersionHex
-	} else if conf.Network != "" {
+	} else {
 		forkVersion, err = eth2util.NetworkToForkVersion(conf.Network)
 		if err != nil {
 			return err
 		}
-	} else {
-		return errors.New("network not specified, missing --network or --testnet-fork-version")
 	}
 
 	var privKey *k1.PrivateKey
@@ -256,40 +273,66 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 		}
 	}
 
-	if conf.Publish {
-		return publishPartialDefinition(ctx, conf, privKey, def)
+	// The seed file is written only when the creator sets seed flags, operators otherwise seed with their own.
+	// It is written first: a publish cannot be undone, and a written definition blocks a rerun.
+	writeSeed := len(conf.ProposerConfigSeed.NonDefault) > 0
+	if writeSeed {
+		err = writeProposerConfigSeed(conf.OutputDir, conf.ProposerConfigSeed)
+		if err != nil {
+			return err
+		}
 	}
 
+	if conf.Publish {
+		err = publishPartialDefinition(ctx, conf, privKey, def)
+	} else {
+		err = writeDefinition(conf.OutputDir, def)
+	}
+
+	if err != nil {
+		if writeSeed {
+			_ = os.Remove(seedPath)
+		}
+
+		return err
+	}
+
+	if writeSeed {
+		log.Info(ctx, "Proposer config seed file created, send it to every operator to pass to charon dkg with --"+proposerConfigSeedFileFlag,
+			z.Str("path", seedPath))
+	}
+
+	return nil
+}
+
+// writeDefinition writes the cluster definition to the output dir.
+func writeDefinition(outputDir string, def cluster.Definition) error {
 	b, err := json.MarshalIndent(def, "", " ")
 	if err != nil {
 		return errors.Wrap(err, "marshal definition")
 	}
 
 	// Best effort creation of output dir, but error when writing the file.
-	_ = os.MkdirAll(conf.OutputDir, 0o755)
+	_ = os.MkdirAll(outputDir, 0o755)
 
 	//nolint:gosec // File needs to be read-only for everybody
-	if err := os.WriteFile(path.Join(conf.OutputDir, "cluster-definition.json"), b, 0o444); err != nil {
+	if err := os.WriteFile(path.Join(outputDir, "cluster-definition.json"), b, 0o444); err != nil {
 		return errors.Wrap(err, "write definition")
 	}
 
 	return nil
 }
 
-// validateWithdrawalAddrs returns an error if any of the provided withdrawal addresses is invalid.
-func validateWithdrawalAddrs(addrs []string, network string) error {
-	for _, addr := range addrs {
-		checksumAddr, err := eth2util.ChecksumAddress(addr)
-		if err != nil {
-			return errors.Wrap(err, "invalid withdrawal address", z.Str("addr", addr))
-		} else if checksumAddr != addr {
-			return errors.New("invalid checksummed address", z.Str("addr", addr))
-		}
+// writeProposerConfigSeed writes the proposer config seed file to the output dir.
+func writeProposerConfigSeed(outputDir string, seed proposerconfig.Seed) error {
+	b, err := proposerconfig.MarshalSeed(seed)
+	if err != nil {
+		return err
+	}
 
-		// We cannot allow a zero withdrawal address on mainnet or gnosis.
-		if isMainOrGnosis(network) && addr == zeroAddress {
-			return errors.New("zero address forbidden on this network", z.Str("network", network))
-		}
+	err = proposerconfig.WriteNewFile(path.Join(outputDir, proposerConfigSeedFileName), b)
+	if err != nil {
+		return errors.Wrap(err, "write proposer config seed file")
 	}
 
 	return nil
@@ -319,11 +362,6 @@ func validateDKGConfig(numOperators int, network string, testnet eth2util.Networ
 	}
 
 	return nil
-}
-
-// isMainOrGnosis returns true if the network is either mainnet or gnosis.
-func isMainOrGnosis(network string) bool {
-	return network == eth2util.Mainnet.Name || network == eth2util.Gnosis.Name
 }
 
 func generateLaunchpadLink(configHash []byte, network string) string {

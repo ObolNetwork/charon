@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -302,6 +303,11 @@ func NewConsensus(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func
 		return nil, errors.Wrap(err, "new slot offset func")
 	}
 
+	dutyStartFunc, err := core.NewDutyStartFunc(ctx, eth2Cl, forkSchedule)
+	if err != nil {
+		return nil, errors.Wrap(err, "new duty start func")
+	}
+
 	c := &Consensus{
 		p2pNode:             p2pNode,
 		sender:              sender,
@@ -313,13 +319,34 @@ func NewConsensus(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func
 		snifferFunc:         snifferFunc,
 		gaterFunc:           gaterFunc,
 		dropFilter:          log.Filter(),
-		timerFunc:           timer.GetRoundTimerFunc(genesisTime, slotDuration, slotsPerEpoch, slotOffsetFunc, forkSchedule),
+		proposerTimerFunc:   noProposerTimer,
 		metrics:             metrics.NewConsensusMetrics(protocols.QBFTv2ProtocolID),
 		compareAttestations: compareAttestations,
+		dutyStartFunc:       dutyStartFunc,
 	}
+	c.timerFunc = timer.GetRoundTimerFunc(genesisTime, slotDuration, slotsPerEpoch, slotOffsetFunc, forkSchedule, c.proposerTimer)
 	c.mutable.instances = make(map[core.Duty]*instance.IO[Msg])
 
 	return c, nil
+}
+
+// noProposerTimer never returns an agreed proposer timer, so the default applies, used until the
+// cluster agreement on it is registered.
+func noProposerTimer(uint64) string {
+	return ""
+}
+
+// RegisterProposerTimer registers a function returning the proposer timer the cluster agreed on as of
+// a slot, applied from gloas, or empty if none.
+// Note: This is not thread safe and should only be called *before* Start.
+func (c *Consensus) RegisterProposerTimer(fn func(slot uint64) string) {
+	c.proposerTimerFunc = fn
+}
+
+// proposerTimer returns the proposer timer agreed on as of the slot. The timer function calls it
+// rather than proposerTimerFunc directly, so a function registered after NewConsensus takes effect.
+func (c *Consensus) proposerTimer(slot uint64) string {
+	return c.proposerTimerFunc(slot)
 }
 
 // Consensus implements core.Consensus & priority.coreConsensus.
@@ -332,13 +359,16 @@ type Consensus struct {
 	pubkeys             map[int64]*k1.PublicKey
 	privkey             *k1.PrivateKey
 	subs                []subscriber
+	decidedSubs         []func(context.Context, core.Duty, int64, int64)
 	deadliner           core.Deadliner
 	snifferFunc         func(*pbv1.SniffedConsensusInstance)
 	gaterFunc           core.DutyGaterFunc
 	dropFilter          z.Field // Filter buffer overflow errors (possible DDoS)
 	timerFunc           timer.RoundTimerFunc
+	proposerTimerFunc   func(slot uint64) string
 	metrics             metrics.ConsensusMetrics
 	compareAttestations bool
+	dutyStartFunc       func(core.Duty) time.Time
 
 	// Mutable state
 	mutable struct {
@@ -369,6 +399,13 @@ func (c *Consensus) Subscribe(fn func(ctx context.Context, duty core.Duty, set c
 
 		return fn(ctx, duty, unsigned)
 	})
+}
+
+// SubscribeDecided registers a callback for the decided round and the round 1 leader's peer index
+// of each decided duty.
+// Note this function is not thread safe, it should be called *before* Start and Propose.
+func (c *Consensus) SubscribeDecided(fn func(ctx context.Context, duty core.Duty, round int64, firstLeader int64)) {
+	c.decidedSubs = append(c.decidedSubs, fn)
 }
 
 // subscribers returns the subscribers.
@@ -473,9 +510,8 @@ func (c *Consensus) propose(ctx context.Context, duty core.Duty, value proto.Mes
 	defer func() {
 		select {
 		case decidedAt := <-inst.DecidedAtCh:
-			timerType := c.timerFunc(duty).Type()
 			duration := decidedAt.Sub(proposedAt)
-			c.metrics.ObserveConsensusDuration(duty.Type.String(), string(timerType), duration.Seconds())
+			c.metrics.ObserveConsensusDuration(duty.Type.String(), inst.TimerType, duration.Seconds())
 		default:
 		}
 	}()
@@ -542,14 +578,23 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	log.Debug(ctx, "QBFT consensus instance starting",
+	fields := []z.Field{
 		z.Any("peer", p2p.PeerName(c.p2pNode.ID())),
 		z.Any("peers", c.peerLabels),
 		z.Any("timer", string(roundTimer.Type())),
 		z.Any("timer_extensions", roundTimer.Extensions()),
-	)
+	}
+
+	if duty.Type == core.DutyProposer {
+		// The proposer timer the cluster agreed on, applied from gloas: the timer in use shows whether
+		// this node honoured it or fell back to the default, not supporting it.
+		fields = append(fields, z.Str("agreed_proposer_timer", c.proposerTimerFunc(duty.Slot)))
+	}
+
+	log.Debug(ctx, "QBFT consensus instance starting", fields...)
 
 	inst := c.getInstanceIO(duty)
+	inst.TimerType = string(roundTimer.Type())
 
 	defer func() {
 		inst.ErrCh <- err // Send resulting error to errCh.
@@ -572,8 +617,12 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	}
 
 	var (
-		decided bool
-		nodes   = len(c.peers)
+		decided      bool
+		decidedRound int64
+		decidedAt    time.Time
+		nodes        = len(c.peers)
+		timerType    = string(roundTimer.Type())
+		instMetrics  = newInstanceMetrics(c.dutyStartFunc(duty))
 	)
 
 	defer func() {
@@ -589,8 +638,10 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 
 	decideCallback := func(round int64) {
 		decided = true
+		decidedRound = round
+		decidedAt = time.Now()
 
-		inst.DecidedAtCh <- time.Now()
+		inst.DecidedAtCh <- decidedAt
 
 		leaderIndex := leader(duty, round, nodes)
 		leaderName := c.peers[leaderIndex].Name
@@ -616,6 +667,13 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	// Create a new qbft definition for this instance.
 	def := newDefinition(len(c.peers), c.subscribers, roundTimer, decideCallback, c.compareAttestations)
 	origLogRoundChange := def.LogRoundChange
+	origLogUponRule := def.LogUponRule
+
+	def.LogUponRule = func(ctx context.Context, instance core.Duty, process, round int64, msg qbft.Msg[core.Duty, [32]byte, proto.Message], uponRule qbft.UponRule) {
+		origLogUponRule(ctx, instance, process, round, msg, uponRule)
+		// Note the message's round may be ahead of the instance's round.
+		instMetrics.uponRule(uponRule, msg.Round(), time.Now())
+	}
 
 	var hadInsufficientRoundChanges bool
 
@@ -627,7 +685,12 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 		span.AddEvent("Round Changed")
 		span.SetAttributes(attribute.Int64("new_round", newRound))
 
+		reached := instMetrics.roundChanged(newRound, uponRule, time.Now())
+
 		if uponRule == qbft.UponRoundTimeout {
+			roundLeader := strconv.FormatInt(leader(duty, round, nodes), 10)
+			c.metrics.IncRoundTimeout(duty.Type.String(), timerType, metrics.RoundLabel(round), roundLeader, reached)
+
 			quorum := qbft.Definition[core.Duty, [32]byte, proto.Message]{Nodes: nodes}.Quorum()
 
 			steps := groupRoundMessages(msgs, nodes, round, int(leader(duty, round, nodes)))
@@ -681,6 +744,13 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 		}
 
 		return errors.New("consensus timeout", z.Str("duty", duty.String()))
+	}
+
+	// Instrument and report the decision once the instance is done, not to delay it.
+	c.observeDecided(duty, timerType, decidedRound, instMetrics, decidedAt)
+
+	for _, sub := range c.decidedSubs {
+		sub(ctx, duty, decidedRound, leader(duty, 1, nodes))
 	}
 
 	return nil

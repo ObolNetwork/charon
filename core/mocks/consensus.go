@@ -82,6 +82,11 @@ func (_m *Consensus) Subscribe(_a0 func(context.Context, core.Duty, core.Unsigne
 	_m.Called(_a0)
 }
 
+// SubscribeDecided provides a mock function with given fields: _a0
+func (_m *Consensus) SubscribeDecided(_a0 func(context.Context, core.Duty, int64, int64)) {
+	_m.Called(_a0)
+}
+
 // NewConsensus creates a new instance of Consensus. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewConsensus(t interface {

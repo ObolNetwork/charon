@@ -6,7 +6,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 
 	libp2plog "github.com/ipfs/go-log/v2"
@@ -19,6 +18,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/cmd/relay"
 	"github.com/obolnetwork/charon/dkg"
 )
@@ -55,6 +55,17 @@ func New() *cobra.Command {
 				newAddOperatorsCmd(runAddOperators),
 				newRemoveOperatorsCmd(runRemoveOperators),
 				newReplaceOperatorCmd(runReplaceOperator),
+			),
+			newProposerCmd(runProposerStatus,
+				newProposerListCmd(runProposerList),
+				newProposerPrepareCmd(runProposerPrepare),
+				newProposerEditCmd(runProposerEdit),
+				newProposerPublishCmd(runProposerPublish),
+				newProposerFetchCmd(runProposerFetch),
+			),
+			newValidatorCmd(
+				newValidatorConfigCmd(runValidatorConfig),
+				newValidatorKeysCmd(runValidatorKeys),
 			),
 			newTestCmd(
 				newTestAllCmd(runTestAll),
@@ -236,7 +247,12 @@ func flagsToLogFields(flags *pflag.FlagSet) []z.Field {
 // redact returns a redacted version of the given flag value. It supports:
 //   - Full redaction of auth token flags (e.g., keymanager-auth-token)
 //   - Value redaction of header flags (e.g., beacon-node-headers, otlp-headers) keeping keys visible
-//   - Password redaction in URLs for address flags (e.g., loki-addresses)
+//   - Password and query value redaction in URLs for address flags (e.g., loki-addresses) and file flags taking a URL
+//     (e.g., definition-file)
+//   - Password, query value and path redaction in URLs for endpoint and URL flags (e.g., beacon-node-endpoints),
+//     since hosted beacon and execution providers put API keys in the path
+//   - Everything but the scheme and host of builder URLs (e.g., proposer-config-builder-urls), since builders
+//     also put credentials in the user info
 func redact(flag, val string) string {
 	if strings.Contains(flag, "auth-token") {
 		return "xxxxx"
@@ -246,16 +262,20 @@ func redact(flag, val string) string {
 		return redactHeaderValue(val)
 	}
 
-	if !strings.Contains(flag, "address") {
-		return val
+	if strings.Contains(flag, "builder-url") {
+		return proposerconfig.RedactURL(val)
 	}
 
-	u, err := url.ParseRequestURI(val)
-	if err != nil {
-		return val
+	if strings.Contains(flag, "endpoint") || strings.Contains(flag, "url") {
+		return log.RedactURL(val, true)
 	}
 
-	return u.Redacted()
+	// File flags taking a path or an HTTP URL (e.g., definition-file); RedactURL leaves paths as they are.
+	if strings.Contains(flag, "address") || strings.HasSuffix(flag, "-file") {
+		return log.RedactURL(val, false)
+	}
+
+	return val
 }
 
 // redactHeaderValue redacts the value portion of a "key=value" header string,

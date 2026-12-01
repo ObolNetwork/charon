@@ -25,6 +25,8 @@ import (
 	"github.com/obolnetwork/charon/app"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
+	"github.com/obolnetwork/charon/dkg"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
 	"github.com/obolnetwork/charon/eth2util/keystore"
@@ -337,7 +339,7 @@ func testCreateCluster(t *testing.T, conf clusterConfig, def cluster.Definition,
 
 	var buf bytes.Buffer
 
-	err := runCreateCluster(context.Background(), &buf, conf)
+	err := createClusterT(context.Background(), &buf, conf)
 	if err != nil {
 		log.Error(context.Background(), "runCreateCluster error in test", err)
 	}
@@ -472,13 +474,13 @@ func TestValidateDef(t *testing.T) {
 
 		def.ForkVersion = gnosis
 
-		err = validateDef(ctx, false, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Gnosis.Name, nil)
 		require.Error(t, err, "zero address")
 	})
 
 	t.Run("fork versions", func(t *testing.T) {
 		def := definition
-		err = validateDef(ctx, false, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
 		require.NoError(t, err)
 
 		mainnet, err := hex.DecodeString(strings.TrimPrefix(eth2util.Mainnet.GenesisForkVersionHex, "0x"))
@@ -486,7 +488,7 @@ func TestValidateDef(t *testing.T) {
 
 		def.ForkVersion = mainnet
 
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Mainnet.Name, nil)
 		require.Error(t, err, "zero address")
 	})
 
@@ -494,41 +496,35 @@ func TestValidateDef(t *testing.T) {
 		conf := conf
 		conf.KeymanagerAddrs = []string{"127.0.0.1:1234"}
 
-		err = validateDef(ctx, true, conf.KeymanagerAddrs, definition, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, definition, eth2util.Goerli.Name, nil)
 		require.Error(t, err)
-	})
-
-	t.Run("insecure keys", func(t *testing.T) {
-		conf := conf
-		err = validateDef(ctx, true, conf.KeymanagerAddrs, definition, nil) // Validate with insecure keys set to true
-		require.NoError(t, err)
 	})
 
 	t.Run("insufficient number of nodes", func(t *testing.T) {
 		def := definition
 		def.Operators = nil
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
 		require.ErrorContains(t, err, "insufficient number of nodes")
 	})
 
 	t.Run("name not provided", func(t *testing.T) {
 		def := definition
 		def.Name = ""
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
 		require.ErrorContains(t, err, "name not provided")
 	})
 
 	t.Run("zero validators provided", func(t *testing.T) {
 		def := definition
 		def.NumValidators = 0
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
 		require.ErrorContains(t, err, "--num-validators not set, specify at least one")
 	})
 
 	t.Run("invalid hash", func(t *testing.T) {
 		def := remoteDef
 		def.NumValidators = 3
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Sepolia.Name, nil)
 		require.ErrorContains(t, err, "invalid config hash")
 	})
 
@@ -537,16 +533,158 @@ func TestValidateDef(t *testing.T) {
 		def.NumValidators = 3
 		def, err = def.SetDefinitionHashes()
 		require.NoError(t, err)
-		err = validateDef(ctx, conf.InsecureKeys, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Sepolia.Name, nil)
 		require.ErrorContains(t, err, "invalid creator config signature")
 	})
 
 	t.Run("unsupported consensus protocol", func(t *testing.T) {
 		def := definition
 		def.ConsensusProtocol = "unreal"
-		err = validateDef(ctx, false, conf.KeymanagerAddrs, def, nil)
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
 		require.Error(t, err, "unsupported consensus protocol")
 	})
+}
+
+// TestNewDefFromConfigValidation verifies that creating a cluster from flags (no --definition-file)
+// applies the same address checks as a definition file.
+func TestNewDefFromConfigValidation(t *testing.T) {
+	ctx := t.Context()
+	badChecksum := "0xFB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
+
+	tests := []struct {
+		name         string
+		network      string
+		feeRecipient string
+		withdrawal   string
+		expectedErr  string
+	}{
+		{
+			name:         "mainnet valid",
+			network:      eth2util.Mainnet.Name,
+			feeRecipient: validEthAddr,
+			withdrawal:   validEthAddr,
+		},
+		{
+			name:         "mainnet lowercase normalised",
+			network:      eth2util.Mainnet.Name,
+			feeRecipient: strings.ToLower(validEthAddr),
+			withdrawal:   strings.ToLower(validEthAddr),
+		},
+		{
+			name:         "testnet zero addresses",
+			network:      eth2util.Hoodi.Name,
+			feeRecipient: zeroAddress,
+			withdrawal:   zeroAddress,
+		},
+		{
+			// Zero addresses only warn: split existing keys of active validators never use deposit data.
+			name:         "mainnet zero withdrawal",
+			network:      eth2util.Mainnet.Name,
+			feeRecipient: validEthAddr,
+			withdrawal:   zeroAddress,
+		},
+		{
+			name:         "mainnet zero fee recipient",
+			network:      eth2util.Mainnet.Name,
+			feeRecipient: zeroAddress,
+			withdrawal:   validEthAddr,
+		},
+		{
+			name:         "bad withdrawal checksum",
+			network:      eth2util.Hoodi.Name,
+			feeRecipient: validEthAddr,
+			withdrawal:   badChecksum,
+			expectedErr:  "invalid withdrawal address",
+		},
+		{
+			name:         "malformed fee recipient",
+			network:      eth2util.Hoodi.Name,
+			feeRecipient: "0xabc",
+			withdrawal:   validEthAddr,
+			expectedErr:  "invalid fee recipient address",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			conf := clusterConfig{
+				Name:              "test",
+				NumNodes:          4,
+				NumDVs:            2,
+				Threshold:         3,
+				TargetGasLimit:    30000000,
+				Network:           test.network,
+				FeeRecipientAddrs: []string{test.feeRecipient},
+				WithdrawalAddrs:   []string{test.withdrawal},
+			}
+
+			def, err := newDefFromConfig(ctx, conf)
+			if test.expectedErr != "" {
+				require.ErrorContains(t, err, test.expectedErr)
+				return
+			}
+
+			require.NoError(t, err)
+
+			wantFee, err := eth2util.ChecksumAddress(test.feeRecipient)
+			require.NoError(t, err)
+			wantWd, err := eth2util.ChecksumAddress(test.withdrawal)
+			require.NoError(t, err)
+
+			require.Equal(t, []string{wantFee, wantFee}, def.FeeRecipientAddresses())
+			require.Equal(t, []string{wantWd, wantWd}, def.WithdrawalAddresses())
+		})
+	}
+}
+
+// TestCreateClusterInsecureKeys verifies insecure keys are rejected on mainnet and gnosis before any keys are read.
+func TestCreateClusterInsecureKeys(t *testing.T) {
+	mainnetForkVersion, err := eth2util.NetworkToForkVersionBytes(eth2util.Mainnet.Name)
+	require.NoError(t, err)
+
+	lock, _, _ := cluster.NewForT(t, 1, 3, 4, 0, rand.New(rand.NewSource(0)), func(d *cluster.Definition) {
+		d.ForkVersion = mainnetForkVersion
+	})
+
+	defBytes, err := json.Marshal(lock.Definition)
+	require.NoError(t, err)
+
+	mainnetDefFile := filepath.Join(t.TempDir(), "cluster-definition.json")
+	require.NoError(t, os.WriteFile(mainnetDefFile, defBytes, 0o644))
+
+	tests := []struct {
+		name    string
+		network string
+		defFile string
+	}{
+		{name: "mainnet flag", network: eth2util.Mainnet.Name},
+		{name: "gnosis flag", network: eth2util.Gnosis.Name},
+		// The definition file's network takes precedence over the network flag.
+		{name: "mainnet definition file", network: eth2util.Hoodi.Name, defFile: mainnetDefFile},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			conf := clusterConfig{
+				Name:              t.Name(),
+				ClusterDir:        t.TempDir(),
+				DefFile:           test.defFile,
+				NumNodes:          4,
+				Threshold:         3,
+				Network:           test.network,
+				FeeRecipientAddrs: []string{validEthAddr},
+				WithdrawalAddrs:   []string{validEthAddr},
+				TargetGasLimit:    30000000,
+				InsecureKeys:      true,
+				// A missing keys dir proves the check runs before any keys are read.
+				SplitKeys:    true,
+				SplitKeysDir: filepath.Join(t.TempDir(), "missing"),
+			}
+
+			err := createClusterT(t.Context(), io.Discard, conf)
+			require.ErrorContains(t, err, "insecure keys not supported")
+		})
+	}
 }
 
 func TestSplitKeys(t *testing.T) {
@@ -618,7 +756,7 @@ func TestSplitKeys(t *testing.T) {
 
 			var buf bytes.Buffer
 
-			err = runCreateCluster(context.Background(), &buf, test.conf)
+			err = createClusterT(context.Background(), &buf, test.conf)
 			if test.expectedErrMsg != "" {
 				require.ErrorContains(t, err, test.expectedErrMsg)
 			} else {
@@ -651,7 +789,7 @@ func TestSplitKeys(t *testing.T) {
 
 func TestMultipleAddresses(t *testing.T) {
 	t.Run("insufficient fee recipient addresses", func(t *testing.T) {
-		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
+		err := createClusterT(context.Background(), io.Discard, clusterConfig{
 			NumDVs:            4,
 			NumNodes:          4,
 			Threshold:         3,
@@ -663,7 +801,7 @@ func TestMultipleAddresses(t *testing.T) {
 	})
 
 	t.Run("insufficient withdrawal addresses", func(t *testing.T) {
-		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
+		err := createClusterT(context.Background(), io.Discard, clusterConfig{
 			NumDVs:            1,
 			NumNodes:          4,
 			Threshold:         3,
@@ -693,7 +831,7 @@ func TestMultipleAddresses(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{DefFile: srv.URL, NumNodes: minNodes, NumDVs: 2, Network: defaultNetwork})
+		err := createClusterT(context.Background(), io.Discard, clusterConfig{DefFile: srv.URL, NumNodes: minNodes, NumDVs: 2, Network: defaultNetwork})
 		require.ErrorContains(t, err, "num_validators does not match validators length")
 	})
 }
@@ -733,7 +871,7 @@ func TestTargetGasLimit(t *testing.T) {
 				NumNodes:          4,
 				Threshold:         3,
 				NumDVs:            1,
-				Network:           defaultNetwork,
+				Network:           eth2util.Hoodi.Name,
 				WithdrawalAddrs:   []string{zeroAddress},
 				FeeRecipientAddrs: []string{zeroAddress},
 				InsecureKeys:      true,
@@ -749,7 +887,7 @@ func TestTargetGasLimit(t *testing.T) {
 				NumNodes:          4,
 				Threshold:         3,
 				NumDVs:            1,
-				Network:           defaultNetwork,
+				Network:           eth2util.Hoodi.Name,
 				WithdrawalAddrs:   []string{zeroAddress},
 				FeeRecipientAddrs: []string{zeroAddress},
 				InsecureKeys:      true,
@@ -762,7 +900,7 @@ func TestTargetGasLimit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var buf bytes.Buffer
 
-			err := runCreateCluster(context.Background(), &buf, test.conf)
+			err := createClusterT(context.Background(), &buf, test.conf)
 			if test.expectedErrMsg != "" {
 				require.ErrorContains(t, err, test.expectedErrMsg)
 			} else {
@@ -826,7 +964,7 @@ func TestDefinitionFileIsAuthoritative(t *testing.T) {
 		TargetGasLimit: 60000000,
 		Compounding:    false,
 	}
-	require.NoError(t, runCreateCluster(ctx, io.Discard, runConf))
+	require.NoError(t, createClusterT(ctx, io.Discard, runConf))
 
 	b, err := os.ReadFile(path.Join(nodeDir(clusterDir, 0), "cluster-lock.json"))
 	require.NoError(t, err)
@@ -927,7 +1065,7 @@ func TestKeymanager(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err = runCreateCluster(context.Background(), &buf, conf)
+		err = createClusterT(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestKeymanager/all_successful", err)
 		}
@@ -957,7 +1095,7 @@ func TestKeymanager(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err = runCreateCluster(context.Background(), &buf, conf)
+		err = createClusterT(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestKeymanager/some_unsuccessful", err)
 		}
@@ -972,7 +1110,7 @@ func TestKeymanager(t *testing.T) {
 		incorrectConf := conf
 		incorrectConf.KeymanagerAuthTokens = incorrectConf.KeymanagerAuthTokens[1:]
 
-		err = runCreateCluster(context.Background(), nil, incorrectConf)
+		err = createClusterT(context.Background(), nil, incorrectConf)
 		require.ErrorContains(t, err, "number of --keymanager-addresses does not match number of --keymanager-auth-tokens")
 	})
 }
@@ -981,7 +1119,7 @@ func TestKeymanager(t *testing.T) {
 func TestPublish(t *testing.T) {
 	ctx := t.Context()
 
-	result := make(chan struct{}, 1) // Buffered channel
+	result := make(chan string, 2) // The posted paths, buffered
 	defer close(result)
 
 	srv := httptest.NewServer(newObolAPIHandler(ctx, t, result))
@@ -1011,13 +1149,19 @@ func TestPublish(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err := runCreateCluster(context.Background(), &buf, conf)
+		err := createClusterT(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestPublish/upload_successful", err)
 		}
 
 		require.NoError(t, err)
-		require.Equal(t, <-result, struct{}{})
+
+		lock, err := dkg.LoadAndVerifyClusterLock(ctx, path.Join(nodeDir(conf.ClusterDir, 0), clusterLockFile), "", true)
+		require.NoError(t, err)
+
+		// The proposer config is published after the lock, which the Obol API verifies it against.
+		require.Equal(t, "/lock", <-result)
+		require.Equal(t, "/proposer_config/0x"+hex.EncodeToString(lock.LockHash), <-result)
 	})
 }
 
@@ -1106,7 +1250,7 @@ func TestZipped(t *testing.T) {
 	backupDir := t.TempDir()
 
 	var buf bytes.Buffer
-	require.NoError(t, runCreateCluster(ctx, &buf, conf))
+	require.NoError(t, createClusterT(ctx, &buf, conf))
 
 	// Backup cluster dir since bundleOutput is destructive
 	require.NoError(t, os.CopyFS(backupDir, os.DirFS(conf.ClusterDir)))
@@ -1114,13 +1258,13 @@ func TestZipped(t *testing.T) {
 	require.NoError(t, app.BundleOutput(conf.ClusterDir, "cluster.tar.gz"))
 
 	unzippedDir := t.TempDir()
-	require.NoError(t, app.ExtractArchive(filepath.Join(conf.ClusterDir, "cluster.tar.gz"), unzippedDir))
+	require.NoError(t, testutil.ExtractArchive(filepath.Join(conf.ClusterDir, "cluster.tar.gz"), unzippedDir))
 
 	err := os.RemoveAll(filepath.Join(conf.ClusterDir, "cluster.tar.gz"))
 	require.NoError(t, err)
 
 	// Compare directories using the shared function
-	err = app.CompareDirectories(backupDir, unzippedDir)
+	err = testutil.CompareDirectories(backupDir, unzippedDir)
 	require.NoError(t, err, "unzipped directory should match original directory structure")
 }
 
@@ -1187,7 +1331,8 @@ func newKeymanagerHandler(ctx context.Context, t *testing.T, id int, results cha
 }
 
 // newObolAPIHandler returns http handler for a test obol-api server.
-func newObolAPIHandler(ctx context.Context, t *testing.T, result chan<- struct{}) http.Handler {
+// newObolAPIHandler returns a handler accepting the lock and the proposer config, which sends the posted paths to result.
+func newObolAPIHandler(ctx context.Context, t *testing.T, result chan<- string) http.Handler {
 	t.Helper()
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1196,19 +1341,142 @@ func newObolAPIHandler(ctx context.Context, t *testing.T, result chan<- struct{}
 
 		defer r.Body.Close()
 
-		var req cluster.Lock
-		require.NoError(t, json.Unmarshal(data, &req))
+		if strings.HasPrefix(r.URL.Path, "/proposer_config/") {
+			doc, err := proposerconfig.Unmarshal(data)
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), doc.Revision)
+		} else {
+			var req cluster.Lock
+			require.NoError(t, json.Unmarshal(data, &req))
+		}
 
 		w.WriteHeader(http.StatusOK)
 
 		select {
 		case <-ctx.Done():
 			return
-		case result <- struct{}{}:
+		case result <- r.URL.Path:
 		}
 	})
 }
 
 func isAnyVersion(version string, versions ...string) bool {
 	return slices.Contains(versions, version)
+}
+
+// defaultSeed is the default proposer config seed of charon create cluster.
+var defaultSeed = proposerconfig.Seed{GasLimit: proposerconfig.DefaultGasLimit, BuilderBoostFactor: proposerconfig.DefaultBuilderBoostFactor}
+
+// createClusterT runs runCreateCluster with the CLI's default seed if conf has none.
+func createClusterT(ctx context.Context, w io.Writer, conf clusterConfig) error {
+	if conf.ProposerConfigSeed.GasLimit == 0 && conf.ProposerConfigSeed.BuilderBoostFactor == 0 {
+		conf.ProposerConfigSeed = defaultSeed
+	}
+
+	return runCreateCluster(ctx, w, conf)
+}
+
+func TestCreateClusterZeroSeed(t *testing.T) {
+	dir := t.TempDir()
+
+	err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
+		ClusterDir:        dir,
+		NumNodes:          4,
+		Threshold:         3,
+		NumDVs:            1,
+		TargetGasLimit:    60_000_000,
+		Network:           eth2util.Goerli.Name,
+		FeeRecipientAddrs: []string{feeRecipientAddr},
+		WithdrawalAddrs:   []string{feeRecipientAddr},
+	})
+	require.ErrorContains(t, err, "proposer-config-gas-limit must be greater than 0")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestCreateClusterProposerConfig(t *testing.T) {
+	seed := proposerconfig.Seed{
+		GasLimit:           60_000_000,
+		BuilderURLs:        []string{"https://builder.example.com"},
+		BuilderBoostFactor: 90,
+	}
+
+	const seedJSON = `{"version":"v1.0.0","default_config":{"gas_limit":"60000000","builder":{"min_bid":"0","builder_boost_factor":"90","max_execution_payment":"0",` +
+		`"builders":[{"url":"https://builder.example.com"}]}}}`
+
+	seedFile := filepath.Join(t.TempDir(), "seed.json")
+	require.NoError(t, os.WriteFile(seedFile, []byte(seedJSON), 0o600))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(seedJSON))
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name string
+		seed proposerconfig.Seed
+		file string
+	}{
+		{name: "flags", seed: seed},
+		{name: "seed file", file: seedFile},
+		{name: "seed file url", file: server.URL + "/seed.json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testCreateClusterProposerConfig(t, tt.seed, tt.file)
+		})
+	}
+}
+
+// testCreateClusterProposerConfig creates a cluster seeded by seed or the seed file and checks every node's signed proposer config.
+func testCreateClusterProposerConfig(t *testing.T, seed proposerconfig.Seed, seedFile string) {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
+		ClusterDir:         dir,
+		NumNodes:           4,
+		Threshold:          3,
+		NumDVs:             2,
+		TargetGasLimit:     60_000_000,
+		Network:            eth2util.Goerli.Name,
+		FeeRecipientAddrs:  []string{feeRecipientAddr},
+		WithdrawalAddrs:    []string{feeRecipientAddr},
+		ProposerConfigSeed: seed,
+
+		ProposerConfigSeedFile: seedFile,
+	})
+	require.NoError(t, err)
+
+	var lock cluster.Lock
+
+	b, err := os.ReadFile(nodeDir(dir, 0) + "/cluster-lock.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &lock))
+
+	var hashes [][32]byte
+
+	for i := range lock.Operators {
+		file := filepath.Join(nodeDir(dir, i), "vc-config", "proposer-config.json")
+		doc, err := proposerconfig.Load(file, lock, cluster.NodeIdx{PeerIdx: i, ShareIdx: i + 1})
+		require.NoError(t, err)
+		require.NoError(t, proposerconfig.Verify(doc, lock))
+		require.Equal(t, uint64(1), doc.Revision)
+		require.Len(t, doc.Signatures, len(lock.Operators))
+		require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)
+		require.Equal(t, "https://builder.example.com", doc.Config.DefaultConfig.Builder.Builders[0].URL)
+		require.Equal(t, "90", doc.Config.DefaultConfig.Builder.BuilderBoostFactor)
+
+		hash, err := doc.Hash()
+		require.NoError(t, err)
+
+		hashes = append(hashes, hash)
+	}
+
+	for _, h := range hashes {
+		require.Equal(t, hashes[0], h)
+	}
 }

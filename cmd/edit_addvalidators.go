@@ -17,6 +17,7 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg"
+	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
 	"github.com/obolnetwork/charon/eth2util/keystore"
 	"github.com/obolnetwork/charon/tbls"
@@ -39,6 +40,9 @@ type addValidatorsConfig struct {
 	DKG               dkg.Config
 	WithdrawalAddrs   []string
 	FeeRecipientAddrs []string
+
+	ProposerConfigFile string
+	OverridesFile      string
 }
 
 func newAddValidatorsCmd(runFunc func(context.Context, addValidatorsConfig) error) *cobra.Command {
@@ -66,6 +70,8 @@ func newAddValidatorsCmd(runFunc func(context.Context, addValidatorsConfig) erro
 	cmd.Flags().StringVar(&config.LockFilePath, "lock-file", ".charon/cluster-lock.json", "The path to the cluster lock file defining the distributed validator cluster.")
 	cmd.Flags().StringVar(&config.ValidatorKeysDir, "validator-keys-dir", ".charon/validator_keys", "Path to the directory containing the validator private key share files and passwords.")
 	cmd.Flags().StringVar(&config.OutputDir, "output-dir", "distributed_validator", "The destination folder for the new (combined) cluster data. Must be empty.")
+	cmd.Flags().StringVar(&config.ProposerConfigFile, "proposer-config-file", ".charon/vc-config/proposer-config.json", "The path to the current proposer config file, its content is carried over into the new cluster's signed one.")
+	cmd.Flags().StringVar(&config.OverridesFile, "overrides-file", ".charon/builder_registrations_overrides.json", "The path to the builder registration overrides file, used for the fee recipients if the proposer config file is absent.")
 	cmd.Flags().BoolVar(&config.Unverified, "unverified", false,
 		"If charon has no access to the existing validator keys, this flag allows the addition to proceed, but skips hashing and signing the new cluster lock data. Requires the --keymanager-address flag to import the new validator key shares. charon run must be started with --no-verify flag.")
 
@@ -81,7 +87,8 @@ func newAddValidatorsCmd(runFunc func(context.Context, addValidatorsConfig) erro
 
 	// Bind `create dkg` flags.
 	cmd.Flags().StringSliceVar(&config.FeeRecipientAddrs, "fee-recipient-addresses", nil,
-		"Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator.")
+		"Comma separated list of Ethereum addresses of the fee recipient for each validator. Either provide a single fee recipient address or fee recipient addresses for each validator. "+
+			"Used for the new validators' builder registrations before the gloas fork, and as their fee recipients in the proposer config, which apply from gloas.")
 	cmd.Flags().StringSliceVar(&config.WithdrawalAddrs, "withdrawal-addresses", nil,
 		"Comma separated list of Ethereum addresses to receive the returned stake and accrued rewards for each validator. Either provide a single withdrawal address or withdrawal addresses for each validator.")
 
@@ -99,6 +106,16 @@ func runAddValidators(ctx context.Context, conf addValidatorsConfig) error {
 
 	// Loading the existing cluster lock file.
 	lock, err := dkg.LoadAndVerifyClusterLock(ctx, conf.LockFilePath, conf.DKG.ExecutionEngineAddr, conf.DKG.NoVerify)
+	if err != nil {
+		return err
+	}
+
+	// Unknown (custom testnet) fork versions resolve to an empty network, which is never mainnet or gnosis.
+	network, _ := eth2util.ForkVersionToNetwork(lock.ForkVersion)
+
+	// Validate and normalise new addresses to their EIP-55 checksummed form, so that all operators
+	// produce the same cluster lock regardless of the address case they provided.
+	conf.FeeRecipientAddrs, conf.WithdrawalAddrs, err = checksumValidatorAddrs(ctx, conf.FeeRecipientAddrs, conf.WithdrawalAddrs, network, false)
 	if err != nil {
 		return err
 	}
@@ -162,6 +179,8 @@ func runAddValidators(ctx context.Context, conf addValidatorsConfig) error {
 		Unverified:         conf.Unverified,
 		ValidatorAddresses: valAddresses,
 		DepositData:        depositData,
+		ProposerConfigFile: conf.ProposerConfigFile,
+		OverridesFile:      conf.OverridesFile,
 	}
 
 	if err := dkg.Run(ctx, dkgConfig); err != nil {
@@ -172,6 +191,7 @@ func runAddValidators(ctx context.Context, conf addValidatorsConfig) error {
 
 	log.Info(ctx, "IMPORTANT:")
 	log.Info(ctx, "You need to shut down your node (charon and VC) and restart it with the new data directory: "+conf.OutputDir)
+	logProposerConfigOutput(ctx, conf.OutputDir)
 
 	if conf.Unverified {
 		log.Info(ctx, "Because you used --unverified flag, the new cluster cannot pass signatures verification.")

@@ -22,46 +22,22 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth1wrap"
 	"github.com/obolnetwork/charon/app/k1util"
+	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/tbls"
 )
 
 const (
-	// maxDefinitionSize is the maximum allowed size for a cluster definition file (16MB).
+	// maxDefinitionSize is the maximum allowed size for a fetched file, such as a cluster definition (16MB).
 	maxDefinitionSize = 16 * 1024 * 1024
 )
 
 // FetchDefinition fetches cluster definition file from a remote URI.
 func FetchDefinition(ctx context.Context, url string) (Definition, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second*10)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	buf, err := FetchFile(ctx, url)
 	if err != nil {
-		return Definition{}, errors.Wrap(err, "create http request")
-	}
-
-	resp, err := new(http.Client).Do(req)
-	if err != nil {
-		return Definition{}, errors.Wrap(err, "fetch file")
-	}
-
-	if resp.StatusCode/100 != 2 {
-		return Definition{}, errors.New("http error", z.Int("status_code", resp.StatusCode))
-	}
-
-	defer resp.Body.Close()
-
-	limitedReader := io.LimitReader(resp.Body, maxDefinitionSize+1)
-
-	buf, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return Definition{}, errors.Wrap(err, "read response body")
-	}
-
-	if len(buf) > maxDefinitionSize {
-		return Definition{}, errors.New("definition file too large", z.Int("max_bytes", maxDefinitionSize))
+		return Definition{}, err
 	}
 
 	var res Definition
@@ -70,6 +46,41 @@ func FetchDefinition(ctx context.Context, url string) (Definition, error) {
 	}
 
 	return res, nil
+}
+
+// FetchFile fetches a file of at most 16MB from a remote URI.
+func FetchFile(ctx context.Context, url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second*10)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, errors.Wrap(err, "create http request")
+	}
+
+	resp, err := new(http.Client).Do(req)
+	if err != nil {
+		// The URL may carry credentials.
+		return nil, errors.Wrap(log.RedactURLError(err), "fetch file")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode/100 != 2 {
+		return nil, errors.New("http error", z.Int("status_code", resp.StatusCode), z.Str("url", log.RedactURL(url, false)))
+	}
+
+	limitedReader := io.LimitReader(resp.Body, maxDefinitionSize+1)
+
+	buf, err := io.ReadAll(limitedReader)
+	if err != nil {
+		return nil, errors.Wrap(err, "read response body")
+	}
+
+	if len(buf) > maxDefinitionSize {
+		return nil, errors.New("file too large", z.Int("max_bytes", maxDefinitionSize))
+	}
+
+	return buf, nil
 }
 
 // CreateValidatorKeysDir creates a new directory for validator keys.
@@ -277,13 +288,43 @@ func putK1SigList(h sszutils.HashWalker, sig []byte, maxAmountSigs int, field st
 	return nil
 }
 
+// checkBytesN returns an error if b is neither empty nor exactly n bytes long.
+// Empty is allowed since absent values (e.g. unsigned operators, missing deposit data or
+// builder registrations) are hashed as zeros. Any other length is rejected since ssz
+// would otherwise pad it, resulting in the same hash as a different (padded) value.
+func checkBytesN(b []byte, n int, field string) error {
+	if len(b) != 0 && len(b) != n {
+		return errors.New("invalid fixed size bytes length",
+			z.Str("field", field),
+			z.Int("expect", n),
+			z.Int("actual", len(b)),
+		)
+	}
+
+	return nil
+}
+
 // putBytesN appends b as a ssz fixed size byte array of length n.
-func putBytesN(h sszutils.HashWalker, b []byte, n int) error {
-	if len(b) > n {
-		return errors.New("bytes too long", z.Int("n", n), z.Int("l", len(b)))
+// b must be either empty (hashed as zeros) or exactly n bytes long.
+func putBytesN(h sszutils.HashWalker, b []byte, n int, field string) error {
+	if err := checkBytesN(b, n, field); err != nil {
+		return err
 	}
 
 	h.PutBytes(leftPad(b, n))
+
+	return nil
+}
+
+// putBytesRaw appends b as is (not padded) after checking it is either empty or exactly n bytes long.
+// It is used by older hashing versions that appended fixed size fields without padding,
+// where an empty value must still append nothing for backwards compatible hashes.
+func putBytesRaw(h sszutils.HashWalker, b []byte, n int, field string) error {
+	if err := checkBytesN(b, n, field); err != nil {
+		return err
+	}
+
+	h.PutBytes(b)
 
 	return nil
 }
@@ -328,7 +369,7 @@ func from0xHex(s string, length int) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "decode hex")
 	} else if len(b) != length {
-		return nil, errors.Wrap(err, "invalid hex length", z.Int("expect", length), z.Int("actual", len(b)))
+		return nil, errors.New("invalid hex length", z.Int("expect", length), z.Int("actual", len(b)))
 	}
 
 	return b, nil
