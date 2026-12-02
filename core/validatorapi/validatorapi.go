@@ -1522,9 +1522,9 @@ func (c Component) SubmitBuilderPreferences(ctx context.Context, opts *eth2api.S
 	// List[BuilderPreferencesEntry, MAX_BUILDER_ENTRIES * (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH].
 	// Enforce the list limit before any signature verification to bound memory and CPU.
 	limit := maxBuilderEntries * (minSeedLookahead + 1) * slotsPerEpoch
-	if uint64(len(opts.Preferences)) > limit {
+	if uint64(len(opts.Entries)) > limit {
 		return badRequestError("too many builder preferences",
-			errors.New("too many builder preferences", z.Int("count", len(opts.Preferences)), z.U64("limit", limit)))
+			errors.New("too many builder preferences", z.Int("count", len(opts.Entries)), z.U64("limit", limit)))
 	}
 
 	// Auths are only valid for future proposal slots within the proposer lookahead.
@@ -1542,7 +1542,7 @@ func (c Component) SubmitBuilderPreferences(ctx context.Context, opts *eth2api.S
 
 	// Faulty entries are skipped with a warning instead of failing the whole batch: entries
 	// target independent proposal slots and builders, and the list limit bounds the work.
-	for _, entry := range opts.Preferences {
+	for _, entry := range opts.Entries {
 		if entry == nil || entry.Auth == nil || entry.Auth.Message == nil {
 			log.Warn(ctx, "Skipping builder preferences without request auth", nil)
 			continue

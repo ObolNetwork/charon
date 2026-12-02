@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -694,4 +696,65 @@ func TestLazyDomain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDutiesTimeout tests that duties requests outlast the timeout of other requests.
+func TestDutiesTimeout(t *testing.T) {
+	const (
+		timeout = 500 * time.Millisecond
+		delay   = 3 * timeout
+	)
+
+	bmock, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	target, err := url.Parse(bmock.Address())
+	require.NoError(t, err)
+
+	// Proxy the beacon mock, delaying block root requests and serving duties requests itself, delayed.
+	proxy := httputil.NewSingleHostReverseProxy(target)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/validator/duties/"):
+			time.Sleep(delay)
+
+			_, _ = fmt.Fprintf(w, `{"dependent_root":"0x%064x","execution_optimistic":false,"data":[]}`, 0)
+		case strings.Contains(r.URL.Path, "/beacon/blocks/"):
+			time.Sleep(delay)
+			proxy.ServeHTTP(w, r)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	eth2Cl, err := eth2wrap.NewMultiHTTP(t.Context(), timeout, [4]byte{}, nil, []string{srv.URL}, nil)
+	require.NoError(t, err)
+
+	ctx := t.Context()
+
+	_, err = eth2Cl.BeaconBlockRoot(ctx, &eth2api.BeaconBlockRootOpts{Block: "head"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// Nil options are left to the client to reject.
+	_, err = eth2Cl.ProposerDuties(ctx, nil)
+	require.ErrorIs(t, err, eth2client.ErrNoOptions)
+
+	indices := []eth2p0.ValidatorIndex{0}
+
+	_, err = eth2Cl.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Indices: indices})
+	require.NoError(t, err)
+
+	_, err = eth2Cl.SyncCommitteeDuties(ctx, &eth2api.SyncCommitteeDutiesOpts{Indices: indices})
+	require.NoError(t, err)
+
+	_, err = eth2Cl.ProposerDuties(ctx, &eth2api.ProposerDutiesOpts{})
+	require.NoError(t, err)
+
+	_, err = eth2Cl.ProposerDutiesV2(ctx, &eth2api.ProposerDutiesOpts{})
+	require.NoError(t, err)
+
+	_, err = eth2Cl.PTCDuties(ctx, &eth2api.PTCDutiesOpts{Indices: indices})
+	require.NoError(t, err)
 }
