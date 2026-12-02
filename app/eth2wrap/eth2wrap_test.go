@@ -737,6 +737,10 @@ func TestDutiesTimeout(t *testing.T) {
 	_, err = eth2Cl.BeaconBlockRoot(ctx, &eth2api.BeaconBlockRootOpts{Block: "head"})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
+	// Nil options are left to the client to reject.
+	_, err = eth2Cl.ProposerDuties(ctx, nil)
+	require.ErrorIs(t, err, eth2client.ErrNoOptions)
+
 	indices := []eth2p0.ValidatorIndex{0}
 
 	_, err = eth2Cl.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Indices: indices})

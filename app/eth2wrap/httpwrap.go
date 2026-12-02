@@ -196,42 +196,72 @@ func (h *httpAdapter) Validators(ctx context.Context, opts *api.ValidatorsOpts) 
 
 // AttesterDuties returns the attester duties as requested in opts, see dutiesTimeout.
 func (h *httpAdapter) AttesterDuties(ctx context.Context, opts *api.AttesterDutiesOpts) (*api.Response[[]*apiv1.AttesterDuty], error) {
-	dutiesOpts := *opts
-	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+	var dutiesOpts *api.AttesterDutiesOpts
+	if opts == nil {
+		dutiesOpts = nil
+	} else {
+		withTimeout := *opts
+		withTimeout.Common.Timeout = max(h.timeout, dutiesTimeout)
+		dutiesOpts = &withTimeout
+	}
 
-	return h.Service.AttesterDuties(ctx, &dutiesOpts)
+	return h.Service.AttesterDuties(ctx, dutiesOpts)
 }
 
 // SyncCommitteeDuties returns the sync committee duties as requested in opts, see dutiesTimeout.
 func (h *httpAdapter) SyncCommitteeDuties(ctx context.Context, opts *api.SyncCommitteeDutiesOpts) (*api.Response[[]*apiv1.SyncCommitteeDuty], error) {
-	dutiesOpts := *opts
-	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+	var dutiesOpts *api.SyncCommitteeDutiesOpts
+	if opts == nil {
+		dutiesOpts = nil
+	} else {
+		withTimeout := *opts
+		withTimeout.Common.Timeout = max(h.timeout, dutiesTimeout)
+		dutiesOpts = &withTimeout
+	}
 
-	return h.Service.SyncCommitteeDuties(ctx, &dutiesOpts)
+	return h.Service.SyncCommitteeDuties(ctx, dutiesOpts)
 }
 
 // ProposerDuties returns the proposer duties as requested in opts, see dutiesTimeout.
 func (h *httpAdapter) ProposerDuties(ctx context.Context, opts *api.ProposerDutiesOpts) (*api.Response[[]*apiv1.ProposerDuty], error) {
-	dutiesOpts := *opts
-	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+	var dutiesOpts *api.ProposerDutiesOpts
+	if opts == nil {
+		dutiesOpts = nil
+	} else {
+		withTimeout := *opts
+		withTimeout.Common.Timeout = max(h.timeout, dutiesTimeout)
+		dutiesOpts = &withTimeout
+	}
 
-	return h.Service.ProposerDuties(ctx, &dutiesOpts)
+	return h.Service.ProposerDuties(ctx, dutiesOpts)
 }
 
 // ProposerDutiesV2 returns the v2 proposer duties as requested in opts, see dutiesTimeout.
 func (h *httpAdapter) ProposerDutiesV2(ctx context.Context, opts *api.ProposerDutiesOpts) (*api.Response[[]*apiv1.ProposerDuty], error) {
-	dutiesOpts := *opts
-	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+	var dutiesOpts *api.ProposerDutiesOpts
+	if opts == nil {
+		dutiesOpts = nil
+	} else {
+		withTimeout := *opts
+		withTimeout.Common.Timeout = max(h.timeout, dutiesTimeout)
+		dutiesOpts = &withTimeout
+	}
 
-	return h.Service.ProposerDutiesV2(ctx, &dutiesOpts)
+	return h.Service.ProposerDutiesV2(ctx, dutiesOpts)
 }
 
 // PTCDuties returns the PTC duties as requested in opts, see dutiesTimeout.
 func (h *httpAdapter) PTCDuties(ctx context.Context, opts *api.PTCDutiesOpts) (*api.Response[[]*apiv1.PTCDuty], error) {
-	dutiesOpts := *opts
-	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+	var dutiesOpts *api.PTCDutiesOpts
+	if opts == nil {
+		dutiesOpts = nil
+	} else {
+		withTimeout := *opts
+		withTimeout.Common.Timeout = max(h.timeout, dutiesTimeout)
+		dutiesOpts = &withTimeout
+	}
 
-	return h.Service.PTCDuties(ctx, &dutiesOpts)
+	return h.Service.PTCDuties(ctx, dutiesOpts)
 }
 
 // Domain returns the signing domain for a given domain type.
