@@ -1107,3 +1107,191 @@ func TestSchedulerGloasAttesterNotDelayed(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveNextEpochOnce tests that the next epoch's duties are resolved once in the last slot of an epoch,
+// whether or not that slot has duties.
+func TestResolveNextEpochOnce(t *testing.T) {
+	tests := []struct {
+		name          string
+		slotsPerEpoch int
+	}{
+		{name: "duties in last slot", slotsPerEpoch: 2},
+		{name: "no duties in last slot", slotsPerEpoch: 4},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var t0 time.Time
+
+			eth2Cl, err := beaconmock.New(
+				t.Context(),
+				beaconmock.WithValidatorSet(beaconmock.ValidatorSetA),
+				beaconmock.WithGenesisTime(t0),
+				beaconmock.WithDeterministicAttesterDuties(1),
+				beaconmock.WithSlotsPerEpoch(test.slotsPerEpoch),
+			)
+			require.NoError(t, err)
+
+			var (
+				mu       sync.Mutex
+				resolved = make(map[eth2p0.Epoch]int)
+			)
+
+			cachedAttDuties := eth2Cl.CachedAttesterDutiesFunc
+			eth2Cl.CachedAttesterDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, vidxs []eth2p0.ValidatorIndex) (eth2wrap.AttesterDutyWithMeta, error) {
+				mu.Lock()
+				resolved[epoch]++
+				mu.Unlock()
+
+				return cachedAttDuties(ctx, epoch, vidxs)
+			}
+
+			var (
+				sched *scheduler.Scheduler
+				got   int
+			)
+
+			// Count when the first slot of epoch 1 is scheduled, before it resolves any duties itself.
+			schedSlotFunc := func(_ context.Context, slot core.Slot) {
+				if slot.Slot != uint64(test.slotsPerEpoch) {
+					return
+				}
+
+				mu.Lock()
+				got = resolved[1]
+				mu.Unlock()
+
+				sched.Stop()
+			}
+			sched = scheduler.NewForT(t, newTestClock(t0), new(delayer).delay, &stubRegProvider{regs: beaconmock.BuilderRegistrationSetA}, eth2Cl, schedSlotFunc, false)
+
+			require.NoError(t, sched.Run())
+			require.Equal(t, 1, got)
+		})
+	}
+}
+
+// TestResolveDutiesInParallel tests that duties are requested from the beacon node in parallel,
+// each request only returns once all of them are in flight.
+func TestResolveDutiesInParallel(t *testing.T) {
+	var t0 time.Time
+
+	eth2Cl, err := beaconmock.New(
+		t.Context(),
+		beaconmock.WithValidatorSet(beaconmock.ValidatorSetA),
+		beaconmock.WithGenesisTime(t0),
+		beaconmock.WithDeterministicAttesterDuties(1),
+		beaconmock.WithSlotsPerEpoch(4),
+	)
+	require.NoError(t, err)
+
+	const requests = 3
+
+	var inFlight sync.WaitGroup
+
+	inFlight.Add(requests)
+
+	allInFlight := make(chan struct{})
+
+	go func() {
+		inFlight.Wait()
+		close(allInFlight)
+	}()
+
+	var once [requests]sync.Once
+
+	await := func(ctx context.Context, request int) error {
+		once[request].Do(inFlight.Done)
+
+		select {
+		case <-allInFlight:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+			return errors.New("duties not requested in parallel")
+		}
+	}
+
+	cachedAttDuties := eth2Cl.CachedAttesterDutiesFunc
+	eth2Cl.CachedAttesterDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, vidxs []eth2p0.ValidatorIndex) (eth2wrap.AttesterDutyWithMeta, error) {
+		if err := await(ctx, 0); err != nil {
+			return eth2wrap.AttesterDutyWithMeta{}, err
+		}
+
+		return cachedAttDuties(ctx, epoch, vidxs)
+	}
+
+	cachedProDuties := eth2Cl.CachedProposerDutiesFunc
+	eth2Cl.CachedProposerDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, vidxs []eth2p0.ValidatorIndex) (eth2wrap.ProposerDutyWithMeta, error) {
+		if err := await(ctx, 1); err != nil {
+			return eth2wrap.ProposerDutyWithMeta{}, err
+		}
+
+		return cachedProDuties(ctx, epoch, vidxs)
+	}
+
+	cachedSyncDuties := eth2Cl.CachedSyncCommDutiesFunc
+	eth2Cl.CachedSyncCommDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, vidxs []eth2p0.ValidatorIndex) (eth2wrap.SyncDutyWithMeta, error) {
+		if err := await(ctx, 2); err != nil {
+			return eth2wrap.SyncDutyWithMeta{}, err
+		}
+
+		return cachedSyncDuties(ctx, epoch, vidxs)
+	}
+
+	var sched *scheduler.Scheduler
+
+	// Stop at the second slot, the first slot has resolved the epoch's duties by then.
+	schedSlotFunc := func(_ context.Context, slot core.Slot) {
+		if slot.Slot == 1 {
+			sched.Stop()
+		}
+	}
+	sched = scheduler.NewForT(t, newTestClock(t0), new(delayer).delay, &stubRegProvider{regs: beaconmock.BuilderRegistrationSetA}, eth2Cl, schedSlotFunc, false)
+
+	require.NoError(t, sched.Run())
+
+	_, err = sched.GetDutyDefinition(t.Context(), core.NewAttesterDuty(0))
+	require.NoError(t, err)
+}
+
+// TestResolveDutiesBoundedBySlot tests that a hanging duties request is abandoned after a slot's duration,
+// so that it doesn't hold up the following slots.
+func TestResolveDutiesBoundedBySlot(t *testing.T) {
+	var t0 time.Time
+
+	eth2Cl, err := beaconmock.New(
+		t.Context(),
+		beaconmock.WithValidatorSet(beaconmock.ValidatorSetA),
+		beaconmock.WithGenesisTime(t0),
+		beaconmock.WithDeterministicAttesterDuties(1),
+		beaconmock.WithSlotDuration(time.Second),
+	)
+	require.NoError(t, err)
+
+	var bounded atomic.Bool
+
+	// Sync committee duties hang until the request is abandoned.
+	eth2Cl.CachedSyncCommDutiesFunc = func(ctx context.Context, _ eth2p0.Epoch, _ []eth2p0.ValidatorIndex) (eth2wrap.SyncDutyWithMeta, error) {
+		select {
+		case <-ctx.Done():
+			bounded.Store(true)
+			return eth2wrap.SyncDutyWithMeta{}, ctx.Err()
+		case <-time.After(10 * time.Second):
+			return eth2wrap.SyncDutyWithMeta{}, errors.New("duties request not abandoned")
+		}
+	}
+
+	var sched *scheduler.Scheduler
+
+	schedSlotFunc := func(_ context.Context, slot core.Slot) {
+		if slot.Slot == 1 {
+			sched.Stop()
+		}
+	}
+	sched = scheduler.NewForT(t, newTestClock(t0), new(delayer).delay, &stubRegProvider{regs: beaconmock.BuilderRegistrationSetA}, eth2Cl, schedSlotFunc, false)
+
+	require.NoError(t, sched.Run())
+	require.True(t, bounded.Load())
+}

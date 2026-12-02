@@ -67,7 +67,7 @@ func TestBuilderPreferences(t *testing.T) {
 		var submitted []*gloas.BuilderPreferencesEntry
 
 		bmock.SubmitBuilderPreferencesFunc = func(_ context.Context, opts *eth2api.SubmitBuilderPreferencesOpts) error {
-			submitted = opts.Preferences
+			submitted = opts.Entries
 			return nil
 		}
 

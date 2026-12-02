@@ -2212,7 +2212,7 @@ func submitBuilderPreferences(h Handler) handlerFunc {
 			return nil, nil, errors.Wrap(err, "unmarshal builder preferences")
 		}
 
-		err = h.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Preferences: entries})
+		err = h.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Entries: entries})
 		if err != nil {
 			return nil, nil, err
 		}
