@@ -1131,9 +1131,24 @@ func TestVersionedProposalValues(t *testing.T) {
 			require.ErrorContains(t, err, "proposal value out of range")
 		}
 
-		// A JSON value that is not a uint256.
 		p := testutil.RandomGloasCoreVersionedEPBSProposal()
 		p.EPBS.ExecutionValue = executionValue
+
+		b, err := p.MarshalSSZ()
+		require.NoError(t, err)
+
+		// Shorter than the fixed part with the values.
+		require.ErrorContains(t, new(core.VersionedProposal).UnmarshalSSZ(b[:144]), "versioned object too short")
+
+		// The encoding without the values, as of v2.0.0-rc4.
+		const valuesSize = 64
+
+		old := slices.Concat(b[:81], b[145:])
+		binary.LittleEndian.PutUint32(old[73:77], 81)
+		binary.LittleEndian.PutUint32(old[77:81], binary.LittleEndian.Uint32(b[77:81])-valuesSize)
+		require.ErrorContains(t, new(core.VersionedProposal).UnmarshalSSZ(old), "incorrect offset")
+
+		// A JSON value that is not a uint256.
 
 		j, err := p.MarshalJSON()
 		require.NoError(t, err)

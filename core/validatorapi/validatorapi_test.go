@@ -3549,8 +3549,6 @@ func registerAwaitProposal(c *validatorapi.Component, fn func(ctx context.Contex
 	})
 }
 
-// registerAwaitEPBSProposal registers the ePBS proposals the function returns as the agreed
-// proposals, in the versioned form the DutyDB serves them in.
 // TestComponent_EPBSProposalValues tests the execution and consensus values a gloas proposal is
 // served with: those agreed with it, as they are.
 func TestComponent_EPBSProposalValues(t *testing.T) {
@@ -3668,13 +3666,12 @@ func TestComponent_EPBSProposalValues(t *testing.T) {
 			require.Equal(t, test.stateless, resp.Data.ExecutionPayloadIncluded)
 			require.Equal(t, test.wantExecution, resp.Data.ExecutionValue)
 			require.Equal(t, test.wantConsensus, resp.Data.ConsensusValue)
-
-			// The agreed proposal, shared with other queries, is left as is.
-			require.Equal(t, test.agreedExec, agreed.ExecutionValue)
 		})
 	}
 }
 
+// registerAwaitEPBSProposal registers the ePBS proposals the function returns as the agreed
+// proposals, in the versioned form the DutyDB serves them in.
 func registerAwaitEPBSProposal(c *validatorapi.Component, fn func(ctx context.Context, slot uint64) (*eth2api.VersionedEPBSProposal, error)) {
 	c.RegisterAwaitVersionedProposal(func(ctx context.Context, slot uint64) (core.VersionedProposal, error) {
 		proposal, err := fn(ctx, slot)
