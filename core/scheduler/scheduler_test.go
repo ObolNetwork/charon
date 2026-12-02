@@ -1255,3 +1255,43 @@ func TestResolveDutiesInParallel(t *testing.T) {
 	_, err = sched.GetDutyDefinition(t.Context(), core.NewAttesterDuty(0))
 	require.NoError(t, err)
 }
+
+// TestResolveDutiesBoundedBySlot tests that a hanging duties request is abandoned after a slot's duration,
+// so that it doesn't hold up the following slots.
+func TestResolveDutiesBoundedBySlot(t *testing.T) {
+	var t0 time.Time
+
+	eth2Cl, err := beaconmock.New(
+		t.Context(),
+		beaconmock.WithValidatorSet(beaconmock.ValidatorSetA),
+		beaconmock.WithGenesisTime(t0),
+		beaconmock.WithDeterministicAttesterDuties(1),
+		beaconmock.WithSlotDuration(time.Second),
+	)
+	require.NoError(t, err)
+
+	var bounded atomic.Bool
+
+	// Sync committee duties hang until the request is abandoned.
+	eth2Cl.CachedSyncCommDutiesFunc = func(ctx context.Context, _ eth2p0.Epoch, _ []eth2p0.ValidatorIndex) (eth2wrap.SyncDutyWithMeta, error) {
+		select {
+		case <-ctx.Done():
+			bounded.Store(true)
+			return eth2wrap.SyncDutyWithMeta{}, ctx.Err()
+		case <-time.After(10 * time.Second):
+			return eth2wrap.SyncDutyWithMeta{}, errors.New("duties request not abandoned")
+		}
+	}
+
+	var sched *scheduler.Scheduler
+
+	schedSlotFunc := func(_ context.Context, slot core.Slot) {
+		if slot.Slot == 1 {
+			sched.Stop()
+		}
+	}
+	sched = scheduler.NewForT(t, newTestClock(t0), new(delayer).delay, &stubRegProvider{regs: beaconmock.BuilderRegistrationSetA}, eth2Cl, schedSlotFunc, false)
+
+	require.NoError(t, sched.Run())
+	require.True(t, bounded.Load())
+}

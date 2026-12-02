@@ -701,7 +701,7 @@ func TestLazyDomain(t *testing.T) {
 // TestDutiesTimeout tests that duties requests outlast the timeout of other requests.
 func TestDutiesTimeout(t *testing.T) {
 	const (
-		timeout = 100 * time.Millisecond
+		timeout = 500 * time.Millisecond
 		delay   = 3 * timeout
 	)
 

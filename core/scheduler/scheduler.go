@@ -344,10 +344,14 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 		s.schedSlotFunc(ctx, slot)
 	}
 
+	// Resolving duties is given a slot's duration, so that a hanging beacon node doesn't hold up the following slots.
+	resolveCtx, cancel := context.WithTimeout(ctx, slot.SlotDuration)
+	defer cancel()
+
 	if s.getResolvedEpoch() != slot.Epoch() {
 		log.Debug(ctx, "Resolving duties for slot", z.U64("slot", slot.Slot), z.U64("epoch", slot.Epoch()))
 
-		if err := s.resolveDuties(ctx, slot); err != nil {
+		if err := s.resolveDuties(resolveCtx, slot); err != nil {
 			log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
 		}
 	}
@@ -415,7 +419,7 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 	}
 
 	if slot.LastInEpoch() {
-		err := s.resolveDuties(ctx, slot.Next())
+		err := s.resolveDuties(resolveCtx, slot.Next())
 		if err != nil {
 			log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
 		}
@@ -502,7 +506,7 @@ func (s *Scheduler) resolveDuties(ctx context.Context, slot core.Slot) error {
 		return nil
 	}
 
-	// Resolve in parallel, so that a slow beacon node holds up the scheduler for one request timeout, not one per request.
+	// Resolve in parallel, so that a slow beacon node doesn't hold up the scheduler for a timeout per request.
 	var eg errgroup.Group
 
 	// Attestation and proposal duties only apply to active validators, so skip them when the
