@@ -668,6 +668,9 @@ type versionedRawBlockJSON struct {
 	PayloadContentsRoots *payloadContentsRootsJSON `json:"payload_contents_roots,omitempty"`
 	// BuilderURL is the direct builder of a gloas proposal, see VersionedProposal. Gloas only.
 	BuilderURL string `json:"builder_url,omitempty"`
+	// ExecutionValue and ConsensusValue are the values of a gloas proposal in Wei, empty when unknown. Gloas only.
+	ExecutionValue string `json:"execution_value,omitempty"`
+	ConsensusValue string `json:"consensus_value,omitempty"`
 }
 
 // payloadContentsRootsJSON is the JSON form of PayloadContentsRoots.

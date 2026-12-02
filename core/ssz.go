@@ -4,6 +4,8 @@ package core
 
 import (
 	"encoding/binary"
+	"math/big"
+	"slices"
 	"testing"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
@@ -263,8 +265,7 @@ func (p VersionedProposal) MarshalSSZTo(buf []byte) ([]byte, error) {
 		return marshalSSZVersionedWithFlagTo(buf, version, payloadless, p.sszValFromVersion)
 	}
 
-	// From the gloas fork the framing carries the payload contents roots and the builder URL.
-	return marshalSSZVersionedGloasProposalTo(buf, version, payloadless, p.PayloadContentsRoots, p.BuilderURL, p.sszValFromVersion)
+	return p.marshalSSZGloasTo(buf, version, payloadless)
 }
 
 // payloadless returns the container discriminator bit: the pre-gloas blinded flag, or
@@ -306,16 +307,10 @@ func (p *VersionedProposal) UnmarshalSSZ(buf []byte) error {
 		return nil
 	}
 
-	// From the gloas fork the container bit carries !ExecutionPayloadIncluded, already captured
-	// in the EPBS field, and the framing carries the payload contents roots and the builder URL.
-	version, _, roots, builderURL, err := unmarshalSSZVersionedGloasProposal(buf, p.sszValFromVersion)
+	err = p.unmarshalSSZGloas(buf)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal VersionedProposal")
 	}
-
-	p.Version = version.ToETH2()
-	p.PayloadContentsRoots = roots
-	p.BuilderURL = builderURL
 
 	return nil
 }
@@ -459,6 +454,111 @@ func (p *VersionedProposal) sszValFromVersion(version eth2util.DataVersion, blin
 	default:
 		return nil, errors.New("invalid version")
 	}
+}
+
+// marshalSSZGloasTo marshals a proposal from the gloas fork onwards: a versioned object with a
+// bool flag, see marshalSSZVersionedWithFlagTo, that also carries the payload contents roots,
+// the builder URL and the beacon node's execution and consensus values of the proposal.
+func (p VersionedProposal) marshalSSZGloasTo(dst []byte, version eth2util.DataVersion, flag bool) ([]byte, error) {
+	if len(p.BuilderURL) > MaxBuilderURLSize {
+		return nil, errors.New("builder url too long", z.Int("size", len(p.BuilderURL)))
+	}
+
+	val, err := p.sszValFromVersion(version, flag)
+	if err != nil {
+		return nil, errors.Wrap(err, "sszValFromVersion from version")
+	}
+
+	// Field (0) 'Version'
+	dst = sszMarshalUint64(dst, version.ToUint64())
+
+	// Field (1) 'Flag'
+	dst = sszMarshalBool(dst, flag)
+
+	// Field (2) 'EnvelopeRoot'
+	dst = append(dst, p.PayloadContentsRoots.Envelope[:]...)
+
+	// Field (3) 'BlobsRoot'
+	dst = append(dst, p.PayloadContentsRoots.Blobs[:]...)
+
+	// Offset (4) 'Value'
+	dst = sszWriteOffset(dst, versionedGloasProposalOffset)
+
+	// Offset (5) 'BuilderURL'
+	dst = sszWriteOffset(dst, versionedGloasProposalOffset+val.SizeSSZ())
+
+	// Field (6) 'ExecutionValue'
+	if dst, err = sszMarshalProposalValue(dst, p.EPBS.ExecutionValue); err != nil {
+		return nil, err
+	}
+
+	// Field (7) 'ConsensusValue'
+	if dst, err = sszMarshalProposalValue(dst, p.EPBS.ConsensusValue); err != nil {
+		return nil, err
+	}
+
+	// Field (4) 'Value'
+	if dst, err = val.MarshalSSZTo(dst); err != nil {
+		return nil, errors.Wrap(err, "marshal sszValFromVersion")
+	}
+
+	// Field (5) 'BuilderURL'
+	dst = append(dst, p.BuilderURL...)
+
+	return dst, nil
+}
+
+// unmarshalSSZGloas unmarshals a proposal from the gloas fork onwards, see marshalSSZGloasTo.
+func (p *VersionedProposal) unmarshalSSZGloas(buf []byte) error {
+	if len(buf) < versionedGloasProposalOffset {
+		return errors.Wrap(errSSZSize, "versioned object too short")
+	}
+
+	// Field (0) 'Version'
+	version, err := eth2util.DataVersionFromUint64(sszUnmarshalUint64(buf[0:8]))
+	if err != nil {
+		return errors.Wrap(err, "unmarshal sszValFromVersion version")
+	}
+
+	// Field (1) 'Flag'
+	flag := sszUnmarshalBool(buf[8:9])
+
+	// Offset (4) 'Value' and Offset (5) 'BuilderURL'
+	o4 := sszReadOffset(buf[73:77])
+	o5 := sszReadOffset(buf[77:81])
+
+	if o4 != versionedGloasProposalOffset || o4 > o5 || o5 > uint64(len(buf)) {
+		return errors.Wrap(errSSZOffset, "sszValFromVersion offset", z.Any("version", version), z.Bool("flag", flag))
+	}
+
+	if uint64(len(buf))-o5 > MaxBuilderURLSize {
+		return errors.Wrap(errSSZSize, "builder url too long", z.Any("version", version))
+	}
+
+	// Field (4) 'Value', the flag is captured in its EPBS field.
+	val, err := p.sszValFromVersion(version, flag)
+	if err != nil {
+		return errors.Wrap(err, "sszValFromVersion from version", z.Any("version", version), z.Bool("flag", flag))
+	}
+
+	if err = val.UnmarshalSSZ(buf[o4:o5]); err != nil {
+		return errors.Wrap(err, "unmarshal sszValFromVersion", z.Any("version", version), z.Bool("flag", flag))
+	}
+
+	p.Version = version.ToETH2()
+
+	// Field (2) 'EnvelopeRoot' and Field (3) 'BlobsRoot'
+	copy(p.PayloadContentsRoots.Envelope[:], buf[9:41])
+	copy(p.PayloadContentsRoots.Blobs[:], buf[41:73])
+
+	// Field (5) 'BuilderURL'
+	p.BuilderURL = string(buf[o5:])
+
+	// Field (6) 'ExecutionValue' and Field (7) 'ConsensusValue'
+	p.EPBS.ExecutionValue = sszUnmarshalProposalValue(buf[81:113])
+	p.EPBS.ConsensusValue = sszUnmarshalProposalValue(buf[113:145])
+
+	return nil
 }
 
 // ================== VersionedAttestation ===================
@@ -940,8 +1040,8 @@ const (
 	// versionedWithFlagOffset is the offset of a versioned ssz encoded object with a bool flag.
 	versionedWithFlagOffset = 8 + 1 + 4 // version (uint64) + flag (uint8) + offset (uint32)
 	// versionedGloasProposalOffset is the offset of the first variable field of a proposal from the
-	// gloas fork onwards: a versioned object with a bool flag, two roots and a builder URL.
-	versionedGloasProposalOffset = 8 + 1 + 32 + 32 + 4 + 4 // version (uint64) + flag (uint8) + 2 roots (bytes32) + 2 offsets (uint32)
+	// gloas fork onwards: a versioned object with a bool flag, two roots, a builder URL and two values.
+	versionedGloasProposalOffset = 8 + 1 + 32 + 32 + 4 + 4 + 32 + 32 // version (uint64) + flag (uint8) + 2 roots (bytes32) + 2 offsets (uint32) + 2 values (uint256)
 	// versionedOffset is the offset of a versioned ssz encoded object.
 	versionedOffset = 8 + 4 // version (uint64) + offset (uint32)
 	// versionedValIdxOffset is the offset of a versioned attestation ssz encoded object.
@@ -1125,93 +1225,33 @@ func unmarshalSSZVersioned(buf []byte, valFunc func(eth2util.DataVersion) (sszTy
 	return version, nil
 }
 
-// marshalSSZVersionedGloasProposalTo marshals a gloas proposal: a versioned object with a bool
-// flag, the payload contents roots and the builder URL, see marshalSSZVersionedWithFlagTo.
-func marshalSSZVersionedGloasProposalTo(dst []byte, version eth2util.DataVersion, flag bool, roots PayloadContentsRoots,
-	builderURL string, valFunc func(eth2util.DataVersion, bool) (sszType, error),
-) ([]byte, error) {
-	if len(builderURL) > MaxBuilderURLSize {
-		return nil, errors.New("builder url too long", z.Int("size", len(builderURL)))
+// sszMarshalProposalValue marshals a proposal value as an ssz uint256, an unknown one as zero.
+func sszMarshalProposalValue(dst []byte, value *big.Int) ([]byte, error) {
+	if value == nil {
+		return append(dst, make([]byte, proposalValueSize)...), nil
 	}
 
-	val, err := valFunc(version, flag)
-	if err != nil {
-		return nil, errors.Wrap(err, "sszValFromVersion from version")
+	if err := validateProposalValue(value); err != nil {
+		return nil, err
 	}
 
-	// Field (0) 'Version'
-	dst = sszMarshalUint64(dst, version.ToUint64())
+	b := value.FillBytes(make([]byte, proposalValueSize))
+	slices.Reverse(b) // ssz integers are little-endian.
 
-	// Field (1) 'Flag'
-	dst = sszMarshalBool(dst, flag)
-
-	// Field (2) 'EnvelopeRoot'
-	dst = append(dst, roots.Envelope[:]...)
-
-	// Field (3) 'BlobsRoot'
-	dst = append(dst, roots.Blobs[:]...)
-
-	// Offset (4) 'Value'
-	dst = sszWriteOffset(dst, versionedGloasProposalOffset)
-
-	// Offset (5) 'BuilderURL'
-	dst = sszWriteOffset(dst, versionedGloasProposalOffset+val.SizeSSZ())
-
-	// Field (4) 'Value'
-	if dst, err = val.MarshalSSZTo(dst); err != nil {
-		return nil, errors.Wrap(err, "marshal sszValFromVersion")
-	}
-
-	// Field (5) 'BuilderURL'
-	dst = append(dst, builderURL...)
-
-	return dst, nil
+	return append(dst, b...), nil
 }
 
-// unmarshalSSZVersionedGloasProposal unmarshals a gloas proposal, see
-// marshalSSZVersionedGloasProposalTo.
-func unmarshalSSZVersionedGloasProposal(buf []byte, valFunc func(eth2util.DataVersion, bool) (sszType, error)) (eth2util.DataVersion, bool, PayloadContentsRoots, string, error) {
-	if len(buf) < versionedGloasProposalOffset {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(errSSZSize, "versioned object too short")
+// sszUnmarshalProposalValue unmarshals a proposal value from an ssz uint256, zero as an unknown one.
+func sszUnmarshalProposalValue(buf []byte) *big.Int {
+	b := slices.Clone(buf)
+	slices.Reverse(b)
+
+	value := new(big.Int).SetBytes(b)
+	if value.Sign() == 0 {
+		return nil
 	}
 
-	// Field (0) 'Version'
-	version, err := eth2util.DataVersionFromUint64(sszUnmarshalUint64(buf[0:8]))
-	if err != nil {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(err, "unmarshal sszValFromVersion version")
-	}
-
-	// Field (1) 'Flag'
-	flag := sszUnmarshalBool(buf[8:9])
-
-	// Field (2) 'EnvelopeRoot' and Field (3) 'BlobsRoot'
-	var roots PayloadContentsRoots
-
-	copy(roots.Envelope[:], buf[9:41])
-	copy(roots.Blobs[:], buf[41:73])
-
-	// Offset (4) 'Value' and Offset (5) 'BuilderURL'
-	o4 := sszReadOffset(buf[73:77])
-	o5 := sszReadOffset(buf[77:81])
-
-	if o4 != versionedGloasProposalOffset || o4 > o5 || o5 > uint64(len(buf)) {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(errSSZOffset, "sszValFromVersion offset", z.Any("version", version), z.Bool("flag", flag))
-	}
-
-	if uint64(len(buf))-o5 > MaxBuilderURLSize {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(errSSZSize, "builder url too long", z.Any("version", version))
-	}
-
-	val, err := valFunc(version, flag)
-	if err != nil {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(err, "sszValFromVersion from version", z.Any("version", version), z.Bool("flag", flag))
-	}
-
-	if err = val.UnmarshalSSZ(buf[o4:o5]); err != nil {
-		return "", false, PayloadContentsRoots{}, "", errors.Wrap(err, "unmarshal sszValFromVersion", z.Any("version", version), z.Bool("flag", flag))
-	}
-
-	return version, flag, roots, string(buf[o5:]), nil
+	return value
 }
 
 // sizeSSZVersionedWithFlag returns the ssz encoded size in bytes for a given versioned object with a bool flag.
