@@ -7,7 +7,7 @@ toolchain go1.27.3
 require (
 	github.com/OffchainLabs/go-bitfield v0.0.0-20251031151322-f427d04d8506
 	github.com/attestantio/go-builder-client v0.9.1
-	github.com/attestantio/go-eth2-client v0.30.2
+	github.com/attestantio/go-eth2-client v0.30.3
 	github.com/coinbase/kryptology v1.5.6-0.20220316191335-269410e1b06b
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/drand/kyber v1.3.3
@@ -292,7 +292,7 @@ require (
 replace github.com/coinbase/kryptology => github.com/ObolNetwork/kryptology v0.1.0
 
 // We're replacing go-eth2-client with a branch off our fork. The branch is kept up to date with the latest attestantio versions.
-replace github.com/attestantio/go-eth2-client => github.com/ObolNetwork/go-eth2-client v0.30.1-obol.2-gloas //nolint
+replace github.com/attestantio/go-eth2-client => github.com/ObolNetwork/go-eth2-client v0.30.3-0.20261202101423-9212504e3504 //nolint
 
 tool (
 	github.com/bufbuild/buf/cmd/buf

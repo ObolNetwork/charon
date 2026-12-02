@@ -21,6 +21,10 @@ import (
 	"github.com/obolnetwork/charon/eth2util"
 )
 
+// dutiesTimeout is the minimum timeout of duties requests. Beacon nodes can take seconds to
+// compute the duties of an epoch they have not served yet, notably the next epoch's at an epoch start.
+const dutiesTimeout = 6 * time.Second
+
 // NewHTTPAdapterForT returns a http adapter for testing non-eth2service methods as it is nil.
 func NewHTTPAdapterForT(_ *testing.T, address string, headers map[string]string, timeout time.Duration) Client {
 	return newHTTPAdapter(nil, address, headers, timeout)
@@ -188,6 +192,46 @@ func (h *httpAdapter) Validators(ctx context.Context, opts *api.ValidatorsOpts) 
 	}
 
 	return h.Service.Validators(reqCtx, opts)
+}
+
+// AttesterDuties returns the attester duties as requested in opts, see dutiesTimeout.
+func (h *httpAdapter) AttesterDuties(ctx context.Context, opts *api.AttesterDutiesOpts) (*api.Response[[]*apiv1.AttesterDuty], error) {
+	dutiesOpts := *opts
+	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+
+	return h.Service.AttesterDuties(ctx, &dutiesOpts)
+}
+
+// SyncCommitteeDuties returns the sync committee duties as requested in opts, see dutiesTimeout.
+func (h *httpAdapter) SyncCommitteeDuties(ctx context.Context, opts *api.SyncCommitteeDutiesOpts) (*api.Response[[]*apiv1.SyncCommitteeDuty], error) {
+	dutiesOpts := *opts
+	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+
+	return h.Service.SyncCommitteeDuties(ctx, &dutiesOpts)
+}
+
+// ProposerDuties returns the proposer duties as requested in opts, see dutiesTimeout.
+func (h *httpAdapter) ProposerDuties(ctx context.Context, opts *api.ProposerDutiesOpts) (*api.Response[[]*apiv1.ProposerDuty], error) {
+	dutiesOpts := *opts
+	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+
+	return h.Service.ProposerDuties(ctx, &dutiesOpts)
+}
+
+// ProposerDutiesV2 returns the v2 proposer duties as requested in opts, see dutiesTimeout.
+func (h *httpAdapter) ProposerDutiesV2(ctx context.Context, opts *api.ProposerDutiesOpts) (*api.Response[[]*apiv1.ProposerDuty], error) {
+	dutiesOpts := *opts
+	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+
+	return h.Service.ProposerDutiesV2(ctx, &dutiesOpts)
+}
+
+// PTCDuties returns the PTC duties as requested in opts, see dutiesTimeout.
+func (h *httpAdapter) PTCDuties(ctx context.Context, opts *api.PTCDutiesOpts) (*api.Response[[]*apiv1.PTCDuty], error) {
+	dutiesOpts := *opts
+	dutiesOpts.Common.Timeout = max(h.timeout, dutiesTimeout)
+
+	return h.Service.PTCDuties(ctx, &dutiesOpts)
 }
 
 // Domain returns the signing domain for a given domain type.

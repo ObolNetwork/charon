@@ -1107,3 +1107,66 @@ func TestSchedulerGloasAttesterNotDelayed(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveNextEpochOnce tests that the next epoch's duties are resolved once in the last slot of an epoch,
+// whether or not that slot has duties.
+func TestResolveNextEpochOnce(t *testing.T) {
+	tests := []struct {
+		name          string
+		slotsPerEpoch int
+	}{
+		{name: "duties in last slot", slotsPerEpoch: 2},
+		{name: "no duties in last slot", slotsPerEpoch: 4},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var t0 time.Time
+
+			eth2Cl, err := beaconmock.New(
+				t.Context(),
+				beaconmock.WithValidatorSet(beaconmock.ValidatorSetA),
+				beaconmock.WithGenesisTime(t0),
+				beaconmock.WithDeterministicAttesterDuties(1),
+				beaconmock.WithSlotsPerEpoch(test.slotsPerEpoch),
+			)
+			require.NoError(t, err)
+
+			var (
+				mu       sync.Mutex
+				resolved = make(map[eth2p0.Epoch]int)
+			)
+
+			cachedAttDuties := eth2Cl.CachedAttesterDutiesFunc
+			eth2Cl.CachedAttesterDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, vidxs []eth2p0.ValidatorIndex) (eth2wrap.AttesterDutyWithMeta, error) {
+				mu.Lock()
+				resolved[epoch]++
+				mu.Unlock()
+
+				return cachedAttDuties(ctx, epoch, vidxs)
+			}
+
+			var (
+				sched *scheduler.Scheduler
+				got   int
+			)
+
+			// Count when the first slot of epoch 1 is scheduled, before it resolves any duties itself.
+			schedSlotFunc := func(_ context.Context, slot core.Slot) {
+				if slot.Slot != uint64(test.slotsPerEpoch) {
+					return
+				}
+
+				mu.Lock()
+				got = resolved[1]
+				mu.Unlock()
+
+				sched.Stop()
+			}
+			sched = scheduler.NewForT(t, newTestClock(t0), new(delayer).delay, &stubRegProvider{regs: beaconmock.BuilderRegistrationSetA}, eth2Cl, schedSlotFunc, false)
+
+			require.NoError(t, sched.Run())
+			require.Equal(t, 1, got)
+		})
+	}
+}

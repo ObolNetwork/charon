@@ -411,12 +411,12 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 				}
 			}
 		}(duty, defSet)
+	}
 
-		if slot.LastInEpoch() {
-			err := s.resolveDuties(ctx, slot.Next())
-			if err != nil {
-				log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
-			}
+	if slot.LastInEpoch() {
+		err := s.resolveDuties(ctx, slot.Next())
+		if err != nil {
+			log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
 		}
 	}
 }
