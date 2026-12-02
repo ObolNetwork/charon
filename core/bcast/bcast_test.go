@@ -447,7 +447,7 @@ func TestBroadcastBuilderPreferences(t *testing.T) {
 			var submitted []*gloas.BuilderPreferencesEntry
 
 			mock.SubmitBuilderPreferencesFunc = func(_ context.Context, opts *eth2api.SubmitBuilderPreferencesOpts) error {
-				submitted = append(submitted, opts.Preferences...)
+				submitted = append(submitted, opts.Entries...)
 
 				return test.submitErr
 			}
@@ -546,7 +546,7 @@ func TestBuilderPreferencesReload(t *testing.T) {
 	var submitted []string
 
 	mock.SubmitBuilderPreferencesFunc = func(_ context.Context, opts *eth2api.SubmitBuilderPreferencesOpts) error {
-		for _, entry := range opts.Preferences {
+		for _, entry := range opts.Entries {
 			submitted = append(submitted, string(entry.URL))
 		}
 

@@ -3621,7 +3621,7 @@ func TestComponent_SubmitBuilderPreferences(t *testing.T) {
 	})
 
 	submit := func(entries ...*gloas.BuilderPreferencesEntry) error {
-		return vapi.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Preferences: entries})
+		return vapi.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Entries: entries})
 	}
 
 	// Each builder's auth is forwarded on its own, keyed by the proposal slot.
