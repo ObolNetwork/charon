@@ -2604,7 +2604,7 @@ func (h testHandler) SubmitProposerPreferences(ctx context.Context, opts *eth2ap
 }
 
 func (h testHandler) SubmitBuilderPreferences(ctx context.Context, opts *eth2api.SubmitBuilderPreferencesOpts) error {
-	return h.SubmitBuilderPreferencesFunc(ctx, opts.Preferences)
+	return h.SubmitBuilderPreferencesFunc(ctx, opts.Entries)
 }
 
 func (h testHandler) SubmitExecutionPayloadEnvelope(ctx context.Context, opts *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {

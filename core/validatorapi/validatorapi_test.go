@@ -3549,6 +3549,127 @@ func registerAwaitProposal(c *validatorapi.Component, fn func(ctx context.Contex
 	})
 }
 
+// TestComponent_EPBSProposalValues tests the execution and consensus values a gloas proposal is
+// served with: those agreed with it, as they are.
+func TestComponent_EPBSProposalValues(t *testing.T) {
+	const slot = 123
+
+	bidWei, ok := new(big.Int).SetString("170090526000000000", 10)
+	require.True(t, ok)
+
+	tests := []struct {
+		name          string
+		builderIndex  gloas.BuilderIndex
+		bidValue      eth2p0.Gwei
+		agreedExec    *big.Int
+		agreedCons    *big.Int
+		stateless     bool
+		wantExecution *big.Int
+		wantConsensus *big.Int
+	}{
+		{
+			name:          "builder bid, agreed values",
+			builderIndex:  7,
+			bidValue:      170_090_526,
+			agreedExec:    new(big.Int).Add(bidWei, big.NewInt(1)),
+			agreedCons:    big.NewInt(42),
+			wantExecution: new(big.Int).Add(bidWei, big.NewInt(1)),
+			wantConsensus: big.NewInt(42),
+		},
+		{
+			name:          "builder bid, unknown execution value",
+			builderIndex:  7,
+			bidValue:      170_090_526,
+			agreedCons:    big.NewInt(42),
+			wantConsensus: big.NewInt(42),
+		},
+		{
+			name:          "self-built, agreed values",
+			builderIndex:  core.BuilderIndexSelfBuild,
+			agreedExec:    big.NewInt(1234),
+			agreedCons:    big.NewInt(42),
+			wantExecution: big.NewInt(1234),
+			wantConsensus: big.NewInt(42),
+		},
+		{
+			name:         "self-built, unknown values",
+			builderIndex: core.BuilderIndexSelfBuild,
+		},
+		{
+			name:          "stateless, agreed values",
+			builderIndex:  core.BuilderIndexSelfBuild,
+			agreedExec:    big.NewInt(1234),
+			agreedCons:    big.NewInt(42),
+			stateless:     true,
+			wantExecution: big.NewInt(1234),
+			wantConsensus: big.NewInt(42),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			eth2Cl, err := beaconmock.New(t.Context())
+			require.NoError(t, err)
+
+			component, err := validatorapi.NewComponentInsecure(t, eth2Cl, 1)
+			require.NoError(t, err)
+
+			secret, err := tbls.GenerateSecretKey()
+			require.NoError(t, err)
+
+			pk, err := tbls.SecretToPublicKey(secret)
+			require.NoError(t, err)
+
+			sig, err := tbls.Sign(secret, []byte("randao reveal"))
+			require.NoError(t, err)
+
+			pubkey, err := core.PubKeyFromBytes(pk[:])
+			require.NoError(t, err)
+
+			component.RegisterGetDutyDefinition(func(context.Context, core.Duty) (core.DutyDefinitionSet, error) {
+				return core.DutyDefinitionSet{pubkey: nil}, nil
+			})
+
+			contents := testutil.RandomGloasBlockContents()
+			contents.Block.Slot = slot
+			contents.Block.Body.SignedExecutionPayloadBid.Message.BuilderIndex = test.builderIndex
+			contents.Block.Body.SignedExecutionPayloadBid.Message.Value = test.bidValue
+
+			agreed := &eth2api.VersionedEPBSProposal{
+				Version:        eth2spec.DataVersionGloas,
+				Gloas:          contents.Block,
+				ExecutionValue: test.agreedExec,
+				ConsensusValue: test.agreedCons,
+			}
+
+			registerAwaitEPBSProposal(component, func(context.Context, uint64) (*eth2api.VersionedEPBSProposal, error) {
+				return agreed, nil
+			})
+
+			// The shared contents are only verified against the agreed roots, so their values are not served.
+			component.RegisterAwaitPayloadContents(func(context.Context, uint64, eth2p0.Root) (*eth2api.VersionedEPBSProposal, error) {
+				return &eth2api.VersionedEPBSProposal{
+					Version:                  eth2spec.DataVersionGloas,
+					ExecutionPayloadIncluded: true,
+					GloasContents:            contents,
+					ExecutionValue:           big.NewInt(666),
+					ConsensusValue:           big.NewInt(666),
+				}, nil
+			})
+
+			resp, err := component.EPBSProposal(t.Context(), &eth2api.EPBSProposalOpts{
+				Slot:           slot,
+				RandaoReveal:   eth2p0.BLSSignature(sig),
+				IncludePayload: &test.stateless,
+			})
+			require.NoError(t, err)
+			require.Equal(t, test.stateless, resp.Data.ExecutionPayloadIncluded)
+			require.Equal(t, test.wantExecution, resp.Data.ExecutionValue)
+			require.Equal(t, test.wantConsensus, resp.Data.ConsensusValue)
+		})
+	}
+}
+
 // registerAwaitEPBSProposal registers the ePBS proposals the function returns as the agreed
 // proposals, in the versioned form the DutyDB serves them in.
 func registerAwaitEPBSProposal(c *validatorapi.Component, fn func(ctx context.Context, slot uint64) (*eth2api.VersionedEPBSProposal, error)) {
@@ -3621,7 +3742,7 @@ func TestComponent_SubmitBuilderPreferences(t *testing.T) {
 	})
 
 	submit := func(entries ...*gloas.BuilderPreferencesEntry) error {
-		return vapi.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Preferences: entries})
+		return vapi.SubmitBuilderPreferences(ctx, &eth2api.SubmitBuilderPreferencesOpts{Entries: entries})
 	}
 
 	// Each builder's auth is forwarded on its own, keyed by the proposal slot.

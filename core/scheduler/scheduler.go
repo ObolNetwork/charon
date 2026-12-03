@@ -18,6 +18,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
@@ -343,10 +344,14 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 		s.schedSlotFunc(ctx, slot)
 	}
 
+	// Resolving duties is given a slot's duration, so that a hanging beacon node doesn't hold up the following slots.
+	resolveCtx, cancel := context.WithTimeout(ctx, slot.SlotDuration)
+	defer cancel()
+
 	if s.getResolvedEpoch() != slot.Epoch() {
 		log.Debug(ctx, "Resolving duties for slot", z.U64("slot", slot.Slot), z.U64("epoch", slot.Epoch()))
 
-		if err := s.resolveDuties(ctx, slot); err != nil {
+		if err := s.resolveDuties(resolveCtx, slot); err != nil {
 			log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
 		}
 	}
@@ -411,12 +416,12 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 				}
 			}
 		}(duty, defSet)
+	}
 
-		if slot.LastInEpoch() {
-			err := s.resolveDuties(ctx, slot.Next())
-			if err != nil {
-				log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
-			}
+	if slot.LastInEpoch() {
+		err := s.resolveDuties(resolveCtx, slot.Next())
+		if err != nil {
+			log.Warn(ctx, "Resolving duties error (retrying next slot)", err, z.U64("slot", slot.Slot))
 		}
 	}
 }
@@ -501,31 +506,25 @@ func (s *Scheduler) resolveDuties(ctx context.Context, slot core.Slot) error {
 		return nil
 	}
 
+	// Resolve in parallel, so that a slow beacon node doesn't hold up the scheduler for a timeout per request.
+	var eg errgroup.Group
+
 	// Attestation and proposal duties only apply to active validators, so skip them when the
 	// cluster has no active validators this epoch (e.g. all have exited but still owe sync duties).
 	if len(vals) > 0 {
-		err = s.resolveAttDuties(ctx, slot, vals)
-		if err != nil {
-			return err
-		}
-
-		err = s.resolveProDuties(ctx, slot, vals)
-		if err != nil {
-			return err
-		}
+		eg.Go(func() error { return s.resolveAttDuties(ctx, slot, vals) })
+		eg.Go(func() error { return s.resolveProDuties(ctx, slot, vals) })
 	}
 
 	// Resolve sync committee duties for the sync set (active plus recently-exited validators that
 	// may still be committee members); the beacon node returns duties only for the current period's
 	// actual members.
-	err = s.resolveSyncCommDuties(ctx, slot, syncVals)
-	if err != nil {
-		return err
-	}
+	eg.Go(func() error { return s.resolveSyncCommDuties(ctx, slot, syncVals) })
+	eg.Go(func() error { return s.resolvePTCDuties(ctx, slot, vals) })
 
-	err = s.resolvePTCDuties(ctx, slot, vals)
+	err = eg.Wait()
 	if err != nil {
-		return err
+		return errors.Wrap(err, "resolve duties")
 	}
 
 	s.setResolvedEpoch(slot.Epoch())
