@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -999,7 +1000,7 @@ func TestVersionedProposalBuilderURL(t *testing.T) {
 
 		// URL offset pointing before the block offset.
 		bad := slices.Clone(b)
-		binary.LittleEndian.PutUint32(bad[77:81], 80)
+		binary.LittleEndian.PutUint32(bad[77:81], 144)
 		require.ErrorContains(t, new(core.VersionedProposal).UnmarshalSSZ(bad), "incorrect offset")
 
 		// URL offset pointing past the end.
@@ -1024,4 +1025,139 @@ func TestBuilderSource(t *testing.T) {
 	require.Equal(t, core.BuilderSourceLocal, core.BuilderSource(core.BuilderIndexSelfBuild, "https://x"))
 	require.Equal(t, core.BuilderSourceP2P, core.BuilderSource(7, ""))
 	require.Equal(t, core.BuilderSourceDirect, core.BuilderSource(7, "https://x"))
+}
+
+// TestVersionedProposalValues tests that the execution and consensus values of a gloas proposal
+// are carried by its encodings, for the nodes that didn't fetch it to serve them.
+func TestVersionedProposalValues(t *testing.T) {
+	executionValue, ok := new(big.Int).SetString("170090526000000000", 10)
+	require.True(t, ok)
+
+	maxValue := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+
+	proposals := map[string]func() core.VersionedProposal{
+		"bare":         testutil.RandomGloasCoreVersionedEPBSProposal,
+		"with payload": testutil.RandomGloasCoreVersionedEPBSProposalWithPayload,
+	}
+
+	for name, random := range proposals {
+		t.Run("round trip "+name, func(t *testing.T) {
+			for _, consensusValue := range []*big.Int{big.NewInt(42), maxValue} {
+				p := random()
+				p.EPBS.ExecutionValue = executionValue
+				p.EPBS.ConsensusValue = consensusValue
+
+				b, err := p.MarshalSSZ()
+				require.NoError(t, err)
+				require.Len(t, b, p.SizeSSZ())
+
+				var fromSSZ core.VersionedProposal
+
+				require.NoError(t, fromSSZ.UnmarshalSSZ(b))
+				require.Equal(t, p, fromSSZ)
+
+				j, err := p.MarshalJSON()
+				require.NoError(t, err)
+				require.Contains(t, string(j), `"execution_value":"170090526000000000"`)
+
+				var fromJSON core.VersionedProposal
+
+				require.NoError(t, fromJSON.UnmarshalJSON(j))
+				require.Equal(t, p, fromJSON)
+
+				clone, err := p.Clone()
+				require.NoError(t, err)
+				require.Equal(t, p, clone)
+			}
+		})
+	}
+
+	t.Run("unknown and zero are the same", func(t *testing.T) {
+		p := testutil.RandomGloasCoreVersionedEPBSProposal()
+
+		unknownSSZ, err := p.MarshalSSZ()
+		require.NoError(t, err)
+		unknownJSON, err := p.MarshalJSON()
+		require.NoError(t, err)
+		require.NotContains(t, string(unknownJSON), "execution_value")
+		require.NotContains(t, string(unknownJSON), "consensus_value")
+
+		p.EPBS.ExecutionValue = big.NewInt(0)
+		p.EPBS.ConsensusValue = big.NewInt(0)
+
+		zeroSSZ, err := p.MarshalSSZ()
+		require.NoError(t, err)
+		zeroJSON, err := p.MarshalJSON()
+		require.NoError(t, err)
+		require.Equal(t, unknownSSZ, zeroSSZ)
+		require.JSONEq(t, string(unknownJSON), string(zeroJSON))
+
+		var fromSSZ, fromJSON core.VersionedProposal
+
+		require.NoError(t, fromSSZ.UnmarshalSSZ(zeroSSZ))
+		require.Nil(t, fromSSZ.EPBS.ExecutionValue)
+		require.Nil(t, fromSSZ.EPBS.ConsensusValue)
+		require.NoError(t, fromJSON.UnmarshalJSON(zeroJSON))
+		require.Nil(t, fromJSON.EPBS.ExecutionValue)
+		require.Nil(t, fromJSON.EPBS.ConsensusValue)
+	})
+
+	t.Run("survives WithoutPayloadContents", func(t *testing.T) {
+		full := testutil.RandomGloasCoreVersionedEPBSProposalWithPayload()
+		full.EPBS.ExecutionValue = executionValue
+		full.EPBS.ConsensusValue = big.NewInt(42)
+
+		bare, err := core.WithoutPayloadContents(full)
+		require.NoError(t, err)
+		require.Equal(t, executionValue, bare.EPBS.ExecutionValue)
+		require.Equal(t, big.NewInt(42), bare.EPBS.ConsensusValue)
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		for _, value := range []*big.Int{big.NewInt(-1), new(big.Int).Add(maxValue, big.NewInt(1))} {
+			p := testutil.RandomGloasCoreVersionedEPBSProposal()
+			p.EPBS.ExecutionValue = value
+
+			_, err := p.MarshalSSZ()
+			require.ErrorContains(t, err, "proposal value out of range")
+
+			_, err = p.MarshalJSON()
+			require.ErrorContains(t, err, "proposal value out of range")
+
+			p.EPBS.ExecutionValue = nil
+			p.EPBS.ConsensusValue = value
+
+			_, err = p.MarshalSSZ()
+			require.ErrorContains(t, err, "proposal value out of range")
+		}
+
+		p := testutil.RandomGloasCoreVersionedEPBSProposal()
+		p.EPBS.ExecutionValue = executionValue
+
+		b, err := p.MarshalSSZ()
+		require.NoError(t, err)
+
+		// Shorter than the fixed part with the values.
+		require.ErrorContains(t, new(core.VersionedProposal).UnmarshalSSZ(b[:144]), "versioned object too short")
+
+		// The encoding without the values, as of v2.0.0-rc4.
+		const valuesSize = 64
+
+		old := slices.Concat(b[:81], b[145:])
+		binary.LittleEndian.PutUint32(old[73:77], 81)
+		binary.LittleEndian.PutUint32(old[77:81], binary.LittleEndian.Uint32(b[77:81])-valuesSize)
+		require.ErrorContains(t, new(core.VersionedProposal).UnmarshalSSZ(old), "incorrect offset")
+
+		// A JSON value that is not a uint256.
+
+		j, err := p.MarshalJSON()
+		require.NoError(t, err)
+
+		for _, bad := range []string{"-1", "abc", new(big.Int).Add(maxValue, big.NewInt(1)).String()} {
+			var fromJSON core.VersionedProposal
+
+			err = fromJSON.UnmarshalJSON([]byte(strings.Replace(string(j), `"execution_value":"170090526000000000"`, `"execution_value":"`+bad+`"`, 1)))
+			require.ErrorContains(t, err, "proposal value")
+		}
+	})
 }
