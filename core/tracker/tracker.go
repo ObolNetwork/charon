@@ -430,8 +430,6 @@ func analyseFetcherFailed(duty core.Duty, allEvents map[core.Duty][]event, fetch
 	var eth2Error eth2api.Error
 	if errors.As(fetchErr, &eth2Error) {
 		failedReason = reasonFetchBNError
-	} else if !errors.Is(fetchErr, context.Canceled) && !errors.Is(fetchErr, context.DeadlineExceeded) {
-		failedReason = reasonBugFetchError
 	}
 
 	// Proposer duties depend on randao duty, so check if that was why it failed.
@@ -456,6 +454,11 @@ func analyseFetcherFailed(duty core.Duty, allEvents map[core.Duty][]event, fetch
 // be due to randao duty failed.
 func analyseFetcherFailedProposer(duty core.Duty, allEvents map[core.Duty][]event, fetchErr error) (bool, step, reason, error) {
 	reason := reasonBugFetchError
+	// Check for beacon api errors.
+	var eth2Error eth2api.Error
+	if errors.As(fetchErr, &eth2Error) {
+		reason = reasonFetchBNError
+	}
 
 	// Proposer duties will fail if core.DutyRandao fails.
 	// Ignoring error as it will be handled in DutyRandao analysis.
@@ -480,6 +483,11 @@ func analyseFetcherFailedProposer(duty core.Duty, allEvents map[core.Duty][]even
 // be due to prepare aggregator duty or attester duty failed.
 func analyseFetcherFailedAggregator(duty core.Duty, allEvents map[core.Duty][]event, fetchErr error) (bool, step, reason, error) {
 	failedReason := reasonBugFetchError
+	// Check for beacon api errors.
+	var eth2Error eth2api.Error
+	if errors.As(fetchErr, &eth2Error) {
+		failedReason = reasonFetchBNError
+	}
 
 	// No aggregators present for this slot.
 	if fetchErr == nil {
@@ -518,6 +526,11 @@ func analyseFetcherFailedAggregator(duty core.Duty, allEvents map[core.Duty][]ev
 // be due to prepare sync contribution duty or sync message duty failed.
 func analyseFetcherFailedSyncContribution(duty core.Duty, allEvents map[core.Duty][]event, fetchErr error) (bool, step, reason, error) {
 	failReason := reasonBugFetchError
+	// Check for beacon api errors.
+	var eth2Error eth2api.Error
+	if errors.As(fetchErr, &eth2Error) {
+		failReason = reasonFetchBNError
+	}
 
 	// No sync committee aggregators present for this slot.
 	if fetchErr == nil {
