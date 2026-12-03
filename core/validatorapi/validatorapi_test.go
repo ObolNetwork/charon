@@ -2601,8 +2601,11 @@ func TestComponent_ValidatorCache(t *testing.T) {
 
 	var valEndpointInvocations int
 
+	var valEndpointState string
+
 	bmock.ValidatorsFunc = func(ctx context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
 		valEndpointInvocations += len(opts.PubKeys) + len(opts.Indices)
+		valEndpointState = opts.State
 
 		ret := make(map[eth2p0.ValidatorIndex]*eth2v1.Validator)
 
@@ -2668,6 +2671,31 @@ func TestComponent_ValidatorCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, valEndpointInvocations)
 	require.Len(t, ret.Data, len(pubshares))
+
+	// request validators of a state other than head, which the cache doesn't serve
+	for _, state := range []string{"finalized", "justified", "322", "0x0000000000000000000000000000000000000000000000000000000000000000"} {
+		valEndpointInvocations = 0
+
+		ret, err = vapi.Validators(context.Background(), &eth2api.ValidatorsOpts{
+			State:   state,
+			PubKeys: pubshares,
+		})
+		require.NoError(t, err)
+		require.Equal(t, len(pubshares), valEndpointInvocations)
+		require.Equal(t, state, valEndpointState)
+		require.Len(t, ret.Data, len(pubshares))
+	}
+
+	// request validators of a state other than head by index
+	valEndpointInvocations = 0
+
+	_, err = vapi.Validators(context.Background(), &eth2api.ValidatorsOpts{
+		State:   "finalized",
+		Indices: []eth2p0.ValidatorIndex{singleVal.Index},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, valEndpointInvocations)
+	require.Equal(t, "finalized", valEndpointState)
 }
 
 func TestComponent_GetAllValidators(t *testing.T) {

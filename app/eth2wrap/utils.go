@@ -276,6 +276,29 @@ func FetchSyncCommitteePeriod(ctx context.Context, client eth2client.SpecProvide
 	return period, nil
 }
 
+// FetchMaxSeedLookahead returns the MAX_SEED_LOOKAHEAD of the network spec.
+func FetchMaxSeedLookahead(ctx context.Context, client eth2client.SpecProvider) (uint64, error) {
+	spec, err := client.Spec(ctx, &api.SpecOpts{})
+	if err != nil {
+		return 0, errors.Wrap(errFetchNetworkSpec, "fetch max seed lookahead")
+	}
+
+	if spec == nil {
+		return 0, errors.Wrap(errMissingNetworkSpec, "fetch max seed lookahead")
+	}
+
+	lookahead, ok := spec.Data["MAX_SEED_LOOKAHEAD"].(uint64)
+	if !ok {
+		return 0, errors.New("missing MAX_SEED_LOOKAHEAD in network spec")
+	}
+
+	if lookahead == 0 {
+		return 0, errors.New("zero max seed lookahead in network spec")
+	}
+
+	return lookahead, nil
+}
+
 func FetchForkConfig(ctx context.Context, client eth2client.SpecProvider) (fork ForkForkSchedule, err error) {
 	spec, err := client.Spec(ctx, &api.SpecOpts{})
 	if err != nil {
