@@ -19,6 +19,7 @@ import (
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/jonboulle/clockwork"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
@@ -940,52 +941,109 @@ func (f *Fetcher) fetchContributionData(ctx context.Context, slot uint64, defSet
 
 	// A sync committee contribution is identified by its subcommittee and beacon block
 	// root, not by validator, so all aggregators sharing both contribute the same one.
-	// Cache it for the duration of this fetch to query the beacon node once per distinct
+	// Keep it for the duration of this fetch to query the beacon node once per distinct
 	// contribution instead of once per aggregating validator.
-	contribByKey := make(map[syncContribKey]core.SyncContribution)
+	fetched := &syncContribs{byKey: make(map[syncContribKey]core.SyncContribution)}
 
+	var (
+		eg      errgroup.Group
+		mu      sync.Mutex // Protects resp, pt and leftOut.
+		leftOut bool
+	)
+
+	// The validators are fetched concurrently, so that one waiting for its aggregated selection
+	// or sync message doesn't hold up the contributions of the others.
 	for pubkey, def := range defSet {
-		// A validator can occupy multiple sync subcommittees in the same slot,
-		// producing a distinct contribution for each it aggregates.
-		subcommIdxs, err := syncSubcommittees(def, subcommSize)
-		if err != nil {
-			return core.UnsignedDataSet{}, err
-		}
-
-		var contribs core.SyncContributions
-
-		for _, subcommIdx := range subcommIdxs {
-			contrib, ok, err := f.fetchSubcommContribution(ctx, slot, pubkey, subcommIdx, contribByKey)
+		eg.Go(func() error {
+			// A validator can occupy multiple sync subcommittees in the same slot,
+			// producing a distinct contribution for each it aggregates.
+			subcommIdxs, err := syncSubcommittees(def, subcommSize)
 			if err != nil {
-				return core.UnsignedDataSet{}, err
-			} else if !ok {
-				continue // Validator is not an aggregator for this subcommittee.
+				return err
 			}
 
-			contribs = append(contribs, contrib)
+			var (
+				contribs core.SyncContributions
+				late     bool
+			)
 
-			if !syncContribV2 {
-				// Backwards-compatible mode: a single contribution per validator
-				// (the lowest aggregated subcommittee, subcommIdxs is sorted).
-				break
+			for _, subcommIdx := range subcommIdxs {
+				contrib, ok, err := f.fetchSubcommContribution(ctx, slot, pubkey, subcommIdx, fetched)
+				if errors.Is(err, errNotAggregated) {
+					log.Warn(ctx, "Sync contribution input not aggregated in time", err, z.U64("slot", slot), z.Any("pubkey", pubkey))
+
+					late = true
+
+					continue
+				} else if err != nil {
+					return err
+				} else if !ok {
+					continue // Validator is not an aggregator for this subcommittee.
+				}
+
+				contribs = append(contribs, contrib)
+
+				if !syncContribV2 {
+					// Backwards-compatible mode: a single contribution per validator
+					// (the lowest aggregated subcommittee, subcommIdxs is sorted).
+					break
+				}
 			}
-		}
 
-		if len(contribs) == 0 {
-			pt.addNotSelected(pubkey.String())
-			continue
-		}
+			mu.Lock()
+			defer mu.Unlock()
 
-		pt.addResolved(pubkey.String())
+			if len(contribs) == 0 && late {
+				leftOut = true
+				return nil
+			} else if len(contribs) == 0 {
+				pt.addNotSelected(pubkey.String())
+				return nil
+			}
 
-		if syncContribV2 {
-			resp[pubkey] = contribs
-		} else {
-			resp[pubkey] = contribs[0] // Single SyncContribution (old wire format).
-		}
+			pt.addResolved(pubkey.String())
+
+			if syncContribV2 {
+				resp[pubkey] = contribs
+			} else {
+				resp[pubkey] = contribs[0] // Single SyncContribution (old wire format).
+			}
+
+			return nil
+		})
+	}
+
+	err = eg.Wait()
+	if err != nil {
+		return core.UnsignedDataSet{}, errors.Wrap(err, "fetch contributions")
+	}
+
+	if leftOut && len(resp) == 0 {
+		return core.UnsignedDataSet{}, errors.Wrap(errNotAggregated, "no sync contributions", z.U64("slot", slot))
 	}
 
 	return resp, nil
+}
+
+// syncContribTimeout bounds how long a sync contribution waits for a validator's aggregated
+// selection or sync message. Validator clients sign them earlier in the slot, so they are usually
+// aggregated already.
+const syncContribTimeout = 500 * time.Millisecond
+
+var errNotAggregated = errors.NewSentinel("not aggregated in time (retryable)")
+
+// awaitSyncContribInput returns the validator's aggregated selection or sync message, or
+// errNotAggregated if it isn't aggregated within syncContribTimeout.
+func (f *Fetcher) awaitSyncContribInput(ctx context.Context, duty core.Duty, pubkey core.PubKey, opts core.AwaitOpts) (core.SignedData, error) {
+	awaitCtx, cancel := context.WithTimeout(ctx, syncContribTimeout)
+	defer cancel()
+
+	data, err := f.aggSigDBFunc(awaitCtx, duty, pubkey, opts)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, errors.Wrap(errNotAggregated, "await aggregated signature", z.Any("duty", duty))
+	}
+
+	return data, err
 }
 
 // syncContribKey identifies a sync committee contribution within a slot.
@@ -994,13 +1052,20 @@ type syncContribKey struct {
 	BlockRoot  eth2p0.Root
 }
 
+// syncContribs are the contributions fetched so far for a slot. Its lock is held while fetching
+// one, so that concurrent aggregators of the same contribution query the beacon node once.
+type syncContribs struct {
+	mu    sync.Mutex
+	byKey map[syncContribKey]core.SyncContribution
+}
+
 // fetchSubcommContribution fetches the sync committee contribution for a single
 // validator and subcommittee, reusing any contribution already fetched for the same
 // subcommittee and beacon block root. It returns ok=false if the validator is not an
 // aggregator for the subcommittee.
-func (f *Fetcher) fetchSubcommContribution(ctx context.Context, slot uint64, pubkey core.PubKey, subcommIdx core.SubcommitteeIndex, contribByKey map[syncContribKey]core.SyncContribution) (core.SyncContribution, bool, error) {
+func (f *Fetcher) fetchSubcommContribution(ctx context.Context, slot uint64, pubkey core.PubKey, subcommIdx core.SubcommitteeIndex, fetched *syncContribs) (core.SyncContribution, bool, error) {
 	// Query AggSigDB for DutyPrepareSyncContribution to get the sync committee selection.
-	selectionData, err := f.aggSigDBFunc(ctx, core.NewPrepareSyncContributionDuty(slot), pubkey, core.AwaitOpts{SubcommIdx: subcommIdx})
+	selectionData, err := f.awaitSyncContribInput(ctx, core.NewPrepareSyncContributionDuty(slot), pubkey, core.AwaitOpts{SubcommIdx: subcommIdx})
 	if err != nil {
 		return core.SyncContribution{}, false, err
 	}
@@ -1019,7 +1084,7 @@ func (f *Fetcher) fetchSubcommContribution(ctx context.Context, slot uint64, pub
 	}
 
 	// Query AggSigDB for DutySyncMessage to get the beacon block root.
-	syncMsgData, err := f.aggSigDBFunc(ctx, core.NewSyncMessageDuty(slot), pubkey, core.AwaitOpts{})
+	syncMsgData, err := f.awaitSyncContribInput(ctx, core.NewSyncMessageDuty(slot), pubkey, core.AwaitOpts{})
 	if err != nil {
 		return core.SyncContribution{}, false, err
 	}
@@ -1038,7 +1103,10 @@ func (f *Fetcher) fetchSubcommContribution(ctx context.Context, slot uint64, pub
 	// the value between validators here is safe.
 	key := syncContribKey{SubcommIdx: subcommIdx, BlockRoot: blockRoot}
 
-	contrib, ok := contribByKey[key]
+	fetched.mu.Lock()
+	defer fetched.mu.Unlock()
+
+	contrib, ok := fetched.byKey[key]
 	if !ok {
 		// Query BN for the sync committee contribution.
 		opts := &eth2api.SyncCommitteeContributionOpts{
@@ -1060,7 +1128,7 @@ func (f *Fetcher) fetchSubcommContribution(ctx context.Context, slot uint64, pub
 		}
 
 		contrib = core.SyncContribution{SyncCommitteeContribution: *contribution}
-		contribByKey[key] = contrib
+		fetched.byKey[key] = contrib
 	}
 
 	return contrib, true, nil
