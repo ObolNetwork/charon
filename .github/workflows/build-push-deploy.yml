@@ -43,8 +43,8 @@ jobs:
           # Tag "next" on git-push-to-main-branch events
           type=raw,value=next,event=branch,enable={{is_default_branch}}
 
-          # Tag "latest" on git-tag events
-          type=raw,value=latest,event=tag,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+          # Tag "latest" on release git-tag events, not on pre-releases (e.g. v2.0.0-rc1)
+          type=raw,value=latest,event=tag,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
 
           # Tag "electra" only when pushing to the "electra" branch
           type=raw,value=electra,event=branch,enable=${{ github.ref == 'refs/heads/electra' }}
