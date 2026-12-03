@@ -962,18 +962,19 @@ func (f *Fetcher) fetchContributionData(ctx context.Context, slot uint64, defSet
 				return err
 			}
 
-			var contribs core.SyncContributions
+			var (
+				contribs core.SyncContributions
+				late     bool
+			)
 
 			for _, subcommIdx := range subcommIdxs {
 				contrib, ok, err := f.fetchSubcommContribution(ctx, slot, pubkey, subcommIdx, fetched)
 				if errors.Is(err, errNotAggregated) {
-					log.Warn(ctx, "Fetching sync contributions without aggregator", err, z.U64("slot", slot), z.Any("pubkey", pubkey))
+					log.Warn(ctx, "Sync contribution input not aggregated in time", err, z.U64("slot", slot), z.Any("pubkey", pubkey))
 
-					mu.Lock()
-					leftOut = true
-					mu.Unlock()
+					late = true
 
-					return nil
+					continue
 				} else if err != nil {
 					return err
 				} else if !ok {
@@ -992,7 +993,10 @@ func (f *Fetcher) fetchContributionData(ctx context.Context, slot uint64, defSet
 			mu.Lock()
 			defer mu.Unlock()
 
-			if len(contribs) == 0 {
+			if len(contribs) == 0 && late {
+				leftOut = true
+				return nil
+			} else if len(contribs) == 0 {
 				pt.addNotSelected(pubkey.String())
 				return nil
 			}
@@ -1015,7 +1019,7 @@ func (f *Fetcher) fetchContributionData(ctx context.Context, slot uint64, defSet
 	}
 
 	if leftOut && len(resp) == 0 {
-		return core.UnsignedDataSet{}, errNotAggregated
+		return core.UnsignedDataSet{}, errors.Wrap(errNotAggregated, "no sync contributions", z.U64("slot", slot))
 	}
 
 	return resp, nil
