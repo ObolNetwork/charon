@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"math/big"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
@@ -724,14 +725,26 @@ func (p VersionedProposal) MarshalJSON() ([]byte, error) {
 	// From the gloas fork onwards proposals are discriminated by execution payload
 	// inclusion, the pre-gloas blinded flag does not apply to them.
 	var (
-		included      *bool
-		contentsRoots *payloadContentsRootsJSON
-		builderURL    string
+		included       *bool
+		contentsRoots  *payloadContentsRootsJSON
+		builderURL     string
+		executionValue string
+		consensusValue string
 	)
 
 	if p.Version >= eth2spec.DataVersionGloas {
 		included = &p.EPBS.ExecutionPayloadIncluded
 		builderURL = p.BuilderURL
+
+		executionValue, err = proposalValueToString(p.EPBS.ExecutionValue)
+		if err != nil {
+			return nil, err
+		}
+
+		consensusValue, err = proposalValueToString(p.EPBS.ConsensusValue)
+		if err != nil {
+			return nil, err
+		}
 
 		if p.PayloadContentsRoots != (PayloadContentsRoots{}) {
 			contentsRoots = &payloadContentsRootsJSON{
@@ -748,6 +761,8 @@ func (p VersionedProposal) MarshalJSON() ([]byte, error) {
 		ExecutionPayloadIncluded: included,
 		PayloadContentsRoots:     contentsRoots,
 		BuilderURL:               builderURL,
+		ExecutionValue:           executionValue,
+		ConsensusValue:           consensusValue,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "marshal wrapper")
@@ -878,9 +893,21 @@ func (p *VersionedProposal) UnmarshalJSON(input []byte) error {
 			return errors.New("no execution_payload_included in gloas proposal")
 		}
 
+		executionValue, err := proposalValueFromString(raw.ExecutionValue)
+		if err != nil {
+			return err
+		}
+
+		consensusValue, err := proposalValueFromString(raw.ConsensusValue)
+		if err != nil {
+			return err
+		}
+
 		epbs = &eth2api.VersionedEPBSProposal{
 			Version:                  eth2spec.DataVersionGloas,
 			ExecutionPayloadIncluded: *raw.ExecutionPayloadIncluded,
+			ExecutionValue:           executionValue,
+			ConsensusValue:           consensusValue,
 		}
 
 		if epbs.ExecutionPayloadIncluded {
@@ -922,6 +949,53 @@ func (p *VersionedProposal) UnmarshalJSON(input []byte) error {
 	*p = VersionedProposal{VersionedProposal: resp, EPBS: epbs, PayloadContentsRoots: contentsRoots, BuilderURL: builderURL}
 
 	return nil
+}
+
+// proposalValueSize is the size in bytes of a proposal value, a uint256 in Wei.
+const proposalValueSize = 32
+
+// validateProposalValue returns an error if the proposal value is not a uint256.
+func validateProposalValue(value *big.Int) error {
+	if value.Sign() < 0 || value.BitLen() > proposalValueSize*8 {
+		return errors.New("proposal value out of range")
+	}
+
+	return nil
+}
+
+// proposalValueToString returns the proposal value as a decimal string, empty if unknown or zero.
+func proposalValueToString(value *big.Int) (string, error) {
+	if value == nil || value.Sign() == 0 {
+		return "", nil
+	}
+
+	if err := validateProposalValue(value); err != nil {
+		return "", err
+	}
+
+	return value.String(), nil
+}
+
+// proposalValueFromString returns the proposal value of a decimal string, nil if empty or zero.
+func proposalValueFromString(s string) (*big.Int, error) {
+	if s == "" {
+		return nil, nil //nolint:nilnil // An unknown value is nil.
+	}
+
+	value, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return nil, errors.New("invalid proposal value")
+	}
+
+	if err := validateProposalValue(value); err != nil {
+		return nil, err
+	}
+
+	if value.Sign() == 0 {
+		return nil, nil //nolint:nilnil // An unknown value is nil.
+	}
+
+	return value, nil
 }
 
 // NewSyncContribution returns a new SyncContribution.

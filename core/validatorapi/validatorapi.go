@@ -1091,7 +1091,12 @@ func (c Component) awaitAgreedPayloadContents(ctx context.Context, slot uint64) 
 		return nil, errors.Wrap(err, "could not fetch execution payload contents from dutydb")
 	}
 
-	return prop, nil
+	// The contents are verified against the agreed roots, their values are not, so serve the agreed ones.
+	resp := *prop
+	resp.ExecutionValue = agreed.ExecutionValue
+	resp.ConsensusValue = agreed.ConsensusValue
+
+	return &resp, nil
 }
 
 func (Component) SubmitValidatorRegistrations(ctx context.Context, _ []*eth2api.VersionedSignedValidatorRegistration) error {

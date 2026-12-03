@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/OffchainLabs/go-bitfield"
@@ -1645,6 +1646,63 @@ func TestFetchEPBSProposerBuilderConfigReload(t *testing.T) {
 	require.EqualValues(t, 1, requested[0].MinBid)
 	require.EqualValues(t, 2, requested[1].MinBid)
 	require.EqualValues(t, 150, requested[1].BuilderBoostFactor)
+}
+
+// TestFetchEPBSProposerValues verifies that the execution and consensus values of a fetched proposal
+// reach the nodes that didn't fetch it, which decode it from the wire.
+func TestFetchEPBSProposerValues(t *testing.T) {
+	const slot = 1
+
+	pubkey := testutil.RandomCorePubKey(t)
+	defSet := core.DutyDefinitionSet{
+		pubkey: core.NewProposerDefinition(&eth2v1.ProposerDuty{Slot: slot, ValidatorIndex: 2}),
+	}
+
+	bmock, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	bmock.EPBSProposalFunc = func(_ context.Context, opts *eth2api.EPBSProposalOpts) (*eth2api.VersionedEPBSProposal, error) {
+		block := testutil.RandomGloasBeaconBlock()
+		block.Slot = opts.Slot
+		block.Body.RANDAOReveal = opts.RandaoReveal
+
+		return &eth2api.VersionedEPBSProposal{
+			Version:        eth2spec.DataVersionGloas,
+			Gloas:          block,
+			ExecutionValue: big.NewInt(1234),
+			ConsensusValue: big.NewInt(42),
+		}, nil
+	}
+
+	fetch, err := fetcher.New(t.Context(), bmock, zeroFeeRecipient, false, &fetcher.GraffitiBuilder{},
+		func() eth2wrap.ForkForkSchedule { return eth2wrap.ForkForkSchedule{eth2wrap.Gloas: {Epoch: 0}} }, 1,
+		func() *gloas.BuilderConfig { return &gloas.BuilderConfig{} }, zeroFeeRecipient, false)
+	require.NoError(t, err)
+
+	fetch.RegisterAggSigDB(func(context.Context, core.Duty, core.PubKey, core.AwaitOpts) (core.SignedData, error) {
+		return testutil.RandomCoreSignature(), nil
+	})
+
+	var fetched core.UnsignedDataSet
+
+	fetch.Subscribe(func(_ context.Context, _ core.Duty, set core.UnsignedDataSet) error {
+		fetched = set
+
+		return nil
+	})
+
+	require.NoError(t, fetch.Fetch(t.Context(), core.NewProposerDuty(slot), defSet))
+
+	wire, err := core.UnsignedDataSetToProto(fetched)
+	require.NoError(t, err)
+
+	decoded, err := core.UnsignedDataSetFromProto(core.DutyProposer, wire)
+	require.NoError(t, err)
+
+	proposal, ok := decoded[pubkey].(core.VersionedProposal)
+	require.True(t, ok)
+	require.Equal(t, big.NewInt(1234), proposal.EPBS.ExecutionValue)
+	require.Equal(t, big.NewInt(42), proposal.EPBS.ConsensusValue)
 }
 
 // TestFetchFeeRecipientSplit verifies that the pre-gloas proposal path consults the registration fee
