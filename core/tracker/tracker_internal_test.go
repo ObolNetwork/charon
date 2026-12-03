@@ -905,6 +905,14 @@ func TestAnalyseFetcherFailed(t *testing.T) {
 	dutySyncCon := core.NewSyncContributionDuty(slot)
 	dutySyncMsg := core.NewSyncMessageDuty(slot)
 	dutyPrepSyncCon := core.NewPrepareSyncContributionDuty(slot)
+	dutyProp := core.NewProposerDuty(slot)
+	dutyRandao := core.NewRandaoDuty(slot)
+
+	bnErr := errors.Wrap(eth2api.Error{
+		Method:     http.MethodGet,
+		Endpoint:   "/eth/v1/validator/aggregate_attestation",
+		StatusCode: 404,
+	}, "beacon api error")
 
 	tests := []struct {
 		name   string
@@ -1158,6 +1166,41 @@ func TestAnalyseFetcherFailed(t *testing.T) {
 			},
 			failed: false,
 			err:    "",
+		},
+		{
+			name: "eth2 error fetching aggregate",
+			duty: dutyAgg,
+			events: map[core.Duty][]event{
+				dutyAgg:     {event{duty: dutyAgg, step: fetcher, stepErr: bnErr}},
+				dutyPrepAgg: {event{duty: dutyPrepAgg, step: lastStep(dutyPrepAgg.Type)}},
+				dutyAtt:     {event{duty: dutyAtt, step: lastStep(dutyAtt.Type)}},
+			},
+			reason: reasonFetchBNError,
+			failed: true,
+			err:    bnErr.Error(),
+		},
+		{
+			name: "eth2 error fetching proposal",
+			duty: dutyProp,
+			events: map[core.Duty][]event{
+				dutyProp:   {event{duty: dutyProp, step: fetcher, stepErr: bnErr}},
+				dutyRandao: {event{duty: dutyRandao, step: lastStep(dutyRandao.Type)}},
+			},
+			reason: reasonFetchBNError,
+			failed: true,
+			err:    bnErr.Error(),
+		},
+		{
+			name: "eth2 error fetching sync contribution",
+			duty: dutySyncCon,
+			events: map[core.Duty][]event{
+				dutySyncCon:     {event{duty: dutySyncCon, step: fetcher, stepErr: bnErr}},
+				dutyPrepSyncCon: {event{duty: dutyPrepSyncCon, step: lastStep(dutyPrepSyncCon.Type)}},
+				dutySyncMsg:     {event{duty: dutySyncMsg, step: lastStep(dutySyncMsg.Type)}},
+			},
+			reason: reasonFetchBNError,
+			failed: true,
+			err:    bnErr.Error(),
 		},
 		{
 			name: "unexpected error",
