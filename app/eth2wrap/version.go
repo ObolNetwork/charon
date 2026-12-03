@@ -52,7 +52,7 @@ var (
 	// minimumBeaconNodeVersionByFork defines the minimum beacon node versions per fork.
 	minimumBeaconNodeVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
-			clientLighthouse: mustParseForkVersion("v8.3.0-rc.0"),
+			clientLighthouse: mustParseForkVersion("v8.4.0-rc.1"),
 			clientTeku:       mustParseForkVersion("v26.11.1"),
 			clientLodestar:   mustParseForkVersion("v2.0.0"),
 			clientNimbus:     mustParseForkVersion("v26.11.2"),
@@ -63,7 +63,7 @@ var (
 	// minimumValidatorClientVersionByFork defines the minimum validator client versions per fork.
 	minimumValidatorClientVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
-			clientLighthouse: mustParseForkVersion("v8.3.0-rc.0"),
+			clientLighthouse: mustParseForkVersion("v8.4.0-rc.1"),
 			clientTeku:       mustParseForkVersion("v26.11.1"),
 			clientLodestar:   mustParseForkVersion("v2.0.0"),
 			clientNimbus:     mustParseForkVersion("v26.11.2"),
@@ -76,9 +76,9 @@ var (
 	minimumExecutionEngineVersionByFork = map[Fork]map[string]forkVersion{
 		Gloas: {
 			"besu":        mustParseForkVersion("v26.11.3"),
-			"go-ethereum": mustParseForkVersion("v1.17.7"),
-			"erigon":      mustParseForkVersion("v3.7.0"),
-			"nethermind":  mustParseForkVersion("v2.1.0"),
+			"go-ethereum": mustParseForkVersion("v1.17.11"),
+			"erigon":      mustParseForkVersion("v3.8.3"),
+			"nethermind":  mustParseForkVersion("v2.3.0"),
 			"reth":        mustParseForkVersion("v2.7.0"),
 			"nimbus":      mustParseForkVersion("v0.4.5"),
 			"ethrex":      mustParseForkVersion("v33.0.0"),
