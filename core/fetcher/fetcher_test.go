@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OffchainLabs/go-bitfield"
 	eth2client "github.com/attestantio/go-eth2-client"
@@ -738,6 +740,261 @@ func TestFetchSyncContribution(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("aggregator without sync message", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		bmock.SyncCommitteeContributionFunc = func(_ context.Context, _ eth2p0.Slot, subcommitteeIndex uint64, beaconBlockRoot eth2p0.Root) (*altair.SyncCommitteeContribution, error) {
+			return &altair.SyncCommitteeContribution{
+				Slot:              slot,
+				BeaconBlockRoot:   beaconBlockRoot,
+				SubcommitteeIndex: subcommitteeIndex,
+				AggregationBits:   testutil.RandomBitVec128(),
+				Signature:         testutil.RandomEth2Signature(),
+			}, nil
+		}
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterSyncContributionV2(func(uint64) bool { return true })
+		// The sync message of validator B is never aggregated.
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[key], nil
+			}
+
+			if key == pubkeysByIdx[vIdxB] {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			return syncMsgsByPubkey[key], nil
+		})
+
+		var fetched core.UnsignedDataSet
+
+		fetch.Subscribe(func(_ context.Context, _ core.Duty, resDataSet core.UnsignedDataSet) error {
+			fetched = resDataSet
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		// Validator A's contribution isn't held up by validator B's missing sync message.
+		require.NoError(t, fetch.Fetch(ctx, duty, defSet))
+		require.Len(t, fetched, 1)
+		require.Contains(t, fetched, pubkeysByIdx[vIdxA])
+	})
+
+	t.Run("aggregator without selection", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		bmock.SyncCommitteeContributionFunc = func(_ context.Context, _ eth2p0.Slot, subcommitteeIndex uint64, beaconBlockRoot eth2p0.Root) (*altair.SyncCommitteeContribution, error) {
+			return &altair.SyncCommitteeContribution{
+				Slot:              slot,
+				BeaconBlockRoot:   beaconBlockRoot,
+				SubcommitteeIndex: subcommitteeIndex,
+				AggregationBits:   testutil.RandomBitVec128(),
+				Signature:         testutil.RandomEth2Signature(),
+			}, nil
+		}
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterSyncContributionV2(func(uint64) bool { return true })
+		// The selection of validator B is never aggregated.
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutySyncMessage {
+				return syncMsgsByPubkey[key], nil
+			}
+
+			if key == pubkeysByIdx[vIdxB] {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			return commSelectionsByPubkey[key], nil
+		})
+
+		var fetched core.UnsignedDataSet
+
+		fetch.Subscribe(func(_ context.Context, _ core.Duty, resDataSet core.UnsignedDataSet) error {
+			fetched = resDataSet
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		require.NoError(t, fetch.Fetch(ctx, duty, defSet))
+		require.Len(t, fetched, 1)
+		require.Contains(t, fetched, pubkeysByIdx[vIdxA])
+	})
+
+	t.Run("sync message error", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		fetch := mustCreateFetcher(t, bmock)
+		// An error other than the sync message not being aggregated in time fails the fetch.
+		fetch.RegisterAggSigDB(func(_ context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[key], nil
+			}
+
+			return nil, errors.New("aggsigdb stopped")
+		})
+
+		require.ErrorContains(t, fetch.Fetch(ctx, duty, defSet), "aggsigdb stopped")
+	})
+
+	t.Run("aggregator without sync message, single contribution", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		bmock.SyncCommitteeContributionFunc = func(_ context.Context, _ eth2p0.Slot, subcommitteeIndex uint64, beaconBlockRoot eth2p0.Root) (*altair.SyncCommitteeContribution, error) {
+			return &altair.SyncCommitteeContribution{
+				Slot:              slot,
+				BeaconBlockRoot:   beaconBlockRoot,
+				SubcommitteeIndex: subcommitteeIndex,
+				AggregationBits:   testutil.RandomBitVec128(),
+				Signature:         testutil.RandomEth2Signature(),
+			}, nil
+		}
+
+		// No RegisterSyncContributionV2 -> single SyncContribution per validator.
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[key], nil
+			}
+
+			if key == pubkeysByIdx[vIdxB] {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			return syncMsgsByPubkey[key], nil
+		})
+
+		var fetched core.UnsignedDataSet
+
+		fetch.Subscribe(func(_ context.Context, _ core.Duty, resDataSet core.UnsignedDataSet) error {
+			fetched = resDataSet
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		require.NoError(t, fetch.Fetch(ctx, duty, defSet))
+		require.Len(t, fetched, 1)
+
+		_, ok := fetched[pubkeysByIdx[vIdxA]].(core.SyncContribution)
+		require.True(t, ok)
+	})
+
+	t.Run("shared contribution fetched once", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		var queries atomic.Int32
+
+		bmock.SyncCommitteeContributionFunc = func(_ context.Context, _ eth2p0.Slot, subcommitteeIndex uint64, beaconBlockRoot eth2p0.Root) (*altair.SyncCommitteeContribution, error) {
+			queries.Add(1)
+
+			return &altair.SyncCommitteeContribution{
+				Slot:              slot,
+				BeaconBlockRoot:   beaconBlockRoot,
+				SubcommitteeIndex: subcommitteeIndex,
+				AggregationBits:   testutil.RandomBitVec128(),
+				Signature:         testutil.RandomEth2Signature(),
+			}, nil
+		}
+
+		// Both validators aggregate subcommittee A for the same beacon block root.
+		dutyB := testutil.RandomSyncCommitteeDuty(t)
+		dutyB.ValidatorIndex = vIdxB
+		dutyB.ValidatorSyncCommitteeIndices = []eth2p0.CommitteeIndex{eth2p0.CommitteeIndex(subCommIdxA*subcommitteeSize + 1)}
+
+		sameSubcomm := map[core.PubKey]core.DutyDefinition{
+			pubkeysByIdx[vIdxA]: core.NewSyncCommitteeDefinition(dutyA),
+			pubkeysByIdx[vIdxB]: core.NewSyncCommitteeDefinition(dutyB),
+		}
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterSyncContributionV2(func(uint64) bool { return true })
+		fetch.RegisterAggSigDB(func(_ context.Context, duty core.Duty, _ core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[pubkeysByIdx[vIdxA]], nil
+			}
+
+			return syncMsgsByPubkey[pubkeysByIdx[vIdxA]], nil
+		})
+
+		var fetched core.UnsignedDataSet
+
+		fetch.Subscribe(func(_ context.Context, _ core.Duty, resDataSet core.UnsignedDataSet) error {
+			fetched = resDataSet
+			return nil
+		})
+
+		require.NoError(t, fetch.Fetch(ctx, duty, sameSubcomm))
+		require.Len(t, fetched, 2)
+		require.Equal(t, fetched[pubkeysByIdx[vIdxA]], fetched[pubkeysByIdx[vIdxB]])
+		require.EqualValues(t, 1, queries.Load())
+	})
+
+	t.Run("duty expires", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[key], nil
+			}
+
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		// The duty expiring while waiting isn't reported as a sync message not aggregated in time.
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+
+		err = fetch.Fetch(ctx, duty, defSet)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotContains(t, err.Error(), "not aggregated in time")
+	})
+
+	t.Run("no sync messages", func(t *testing.T) {
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, key core.PubKey, _ core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutyPrepareSyncContribution {
+				return commSelectionsByPubkey[key], nil
+			}
+
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		fetch.Subscribe(func(context.Context, core.Duty, core.UnsignedDataSet) error {
+			require.Fail(t, "unexpected fetched data")
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		require.ErrorContains(t, fetch.Fetch(ctx, duty, defSet), "not aggregated in time")
+	})
+
 	t.Run("backwards compatible single contribution", func(t *testing.T) {
 		bmock, err := beaconmock.New(t.Context())
 		require.NoError(t, err)
@@ -848,6 +1105,68 @@ func TestFetchSyncContribution(t *testing.T) {
 
 		err = fetch.Fetch(ctx, duty, multiDefSet)
 		require.NoError(t, err)
+	})
+
+	t.Run("aggregator in multiple subcommittees, one without selection", func(t *testing.T) {
+		pubkey := pubkeysByIdx[vIdxA]
+
+		multiDuty := testutil.RandomSyncCommitteeDuty(t)
+		multiDuty.ValidatorIndex = vIdxA
+		multiDuty.ValidatorSyncCommitteeIndices = []eth2p0.CommitteeIndex{
+			eth2p0.CommitteeIndex(subCommIdxA * subcommitteeSize), // subcommittee 0
+			eth2p0.CommitteeIndex(subCommIdxB * subcommitteeSize), // subcommittee 1
+		}
+		multiDefSet := map[core.PubKey]core.DutyDefinition{
+			pubkey: core.NewSyncCommitteeDefinition(multiDuty),
+		}
+
+		bmock, err := beaconmock.New(t.Context())
+		require.NoError(t, err)
+
+		bmock.SyncCommitteeContributionFunc = func(_ context.Context, _ eth2p0.Slot, subcommitteeIndex uint64, beaconBlockRoot eth2p0.Root) (*altair.SyncCommitteeContribution, error) {
+			return &altair.SyncCommitteeContribution{
+				Slot:              slot,
+				BeaconBlockRoot:   beaconBlockRoot,
+				SubcommitteeIndex: subcommitteeIndex,
+				AggregationBits:   testutil.RandomBitVec128(),
+				Signature:         testutil.RandomEth2Signature(),
+			}, nil
+		}
+
+		fetch := mustCreateFetcher(t, bmock)
+		fetch.RegisterSyncContributionV2(func(uint64) bool { return true })
+		// The selection for subcommittee 1 is never aggregated.
+		fetch.RegisterAggSigDB(func(ctx context.Context, duty core.Duty, _ core.PubKey, awaitOpts core.AwaitOpts) (core.SignedData, error) {
+			if duty.Type == core.DutySyncMessage {
+				return syncMsgsByPubkey[pubkey], nil
+			}
+
+			if awaitOpts.SubcommIdx == subCommIdxB {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			return commSelectionsByPubkey[pubkey], nil
+		})
+
+		var fetched core.UnsignedDataSet
+
+		fetch.Subscribe(func(_ context.Context, _ core.Duty, resDataSet core.UnsignedDataSet) error {
+			fetched = resDataSet
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		// The contribution for subcommittee 0 is kept.
+		require.NoError(t, fetch.Fetch(ctx, duty, multiDefSet))
+		require.Len(t, fetched, 1)
+
+		contribs, ok := fetched[pubkey].(core.SyncContributions)
+		require.True(t, ok)
+		require.Len(t, contribs, 1)
+		require.EqualValues(t, subCommIdxA, contribs[0].SubcommitteeIndex)
 	})
 
 	t.Run("not contribution aggregator", func(t *testing.T) {
