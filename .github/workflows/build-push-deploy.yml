@@ -29,6 +29,13 @@ jobs:
       if: github.ref_type == 'branch'
       run: echo "APP_VERSION=$(grep 'var version' app/version/version.go | cut -d'"' -f2)" >> $GITHUB_ENV
 
+    - name: Check if git tag is a stable release vX.Y.Z
+      if: github.ref_type == 'tag'
+      run: |
+        if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "IS_RELEASE=true" >> $GITHUB_ENV
+        fi
+
     - name: Define docker image meta data tags
       id: meta
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -43,8 +50,8 @@ jobs:
           # Tag "next" on git-push-to-main-branch events
           type=raw,value=next,event=branch,enable={{is_default_branch}}
 
-          # Tag "latest" on git-tag events
-          type=raw,value=latest,event=tag,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+          # Tag "latest" only on release vX.Y.Z git-tag events
+          type=raw,value=latest,event=tag,enable=${{ env.IS_RELEASE == 'true' }}
 
           # Tag "electra" only when pushing to the "electra" branch
           type=raw,value=electra,event=branch,enable=${{ github.ref == 'refs/heads/electra' }}
