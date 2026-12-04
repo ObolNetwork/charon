@@ -182,8 +182,6 @@ func (c *ValidatorCache) Get(ctx context.Context) (ActiveValidators, CompleteVal
 // Refresh fetches the validators from the head state and caches them. Cached validators are
 // served while it fetches.
 func (c *ValidatorCache) Refresh(ctx context.Context) error {
-	missedCacheCount.WithLabelValues("validators").Inc()
-
 	epoch := c.currentEpoch()
 
 	fetched, err := c.fetch(ctx)
