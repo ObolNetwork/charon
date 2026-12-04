@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
@@ -976,10 +975,17 @@ func valCacheRefresher(refresh func(context.Context) error) func(context.Context
 func dutiesCacheUpdater(trim func(eth2p0.Epoch), update func([]eth2p0.ValidatorIndex),
 	validators func(context.Context) (eth2wrap.ActiveValidators, eth2wrap.CompleteValidators, error),
 ) func(context.Context, core.Slot) error {
-	var updated atomic.Bool
+	var (
+		mu      sync.Mutex
+		updated bool
+	)
 
 	return func(ctx context.Context, slot core.Slot) error {
-		if !slot.FirstInEpoch() && updated.Load() {
+		// Slots are handled concurrently, an update must not be overtaken by the next one.
+		mu.Lock()
+		defer mu.Unlock()
+
+		if !slot.FirstInEpoch() && updated {
 			return nil
 		}
 
@@ -987,12 +993,13 @@ func dutiesCacheUpdater(trim func(eth2p0.Epoch), update func([]eth2p0.ValidatorI
 
 		active, _, err := validators(ctx)
 		if err != nil {
-			updated.Store(false)
+			updated = false
 			return errors.Wrap(err, "update duties cache")
 		}
 
 		update(active.Indices())
-		updated.Store(true)
+
+		updated = true
 
 		return nil
 	}

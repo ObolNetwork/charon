@@ -18,12 +18,15 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -403,5 +406,57 @@ func TestDutiesCacheUpdater(t *testing.T) {
 		require.NoError(t, tick(354))
 		require.NoError(t, tick(355))
 		require.Len(t, updated, 1)
+	})
+
+	t.Run("overlapping updates", func(t *testing.T) {
+		var (
+			calls   atomic.Int64
+			entered = make(chan struct{})
+			release = make(chan struct{})
+			last    atomic.Int64
+		)
+
+		// The first call reads validator 7, then stalls before updating.
+		update := dutiesCacheUpdater(
+			func(eth2p0.Epoch) {},
+			func(vidxs []eth2p0.ValidatorIndex) { last.Store(int64(vidxs[0])) },
+			func(context.Context) (eth2wrap.ActiveValidators, eth2wrap.CompleteValidators, error) {
+				if calls.Add(1) > 1 {
+					return eth2wrap.ActiveValidators{8: {}}, eth2wrap.CompleteValidators{}, nil
+				}
+
+				close(entered)
+				<-release
+
+				return eth2wrap.ActiveValidators{7: {}}, eth2wrap.CompleteValidators{}, nil
+			},
+		)
+
+		var wg sync.WaitGroup
+
+		wg.Go(func() {
+			assert.NoError(t, update(t.Context(), core.Slot{Slot: 383, SlotsPerEpoch: slotsPerEpoch}))
+		})
+
+		<-entered
+
+		next := make(chan struct{})
+
+		wg.Go(func() {
+			defer close(next)
+
+			assert.NoError(t, update(t.Context(), core.Slot{Slot: 384, SlotsPerEpoch: slotsPerEpoch}))
+		})
+
+		// The next epoch's update must not overtake the stalled one.
+		select {
+		case <-next:
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(release)
+		wg.Wait()
+
+		require.EqualValues(t, 8, last.Load())
 	})
 }
