@@ -2230,9 +2230,16 @@ func (c Component) Validators(ctx context.Context, opts *eth2api.ValidatorsOpts)
 		return wrapResponse(convertedVals), nil
 	}
 
-	cachedValidators, err := c.eth2Cl.CompleteValidators(ctx)
-	if err != nil {
-		return nil, errors.Wrap(err, "can't fetch complete validators cache")
+	// The cache holds the validators of the head state, those of other states are fetched from the beacon node.
+	var cachedValidators eth2wrap.CompleteValidators
+
+	if opts.State == "head" {
+		var err error
+
+		cachedValidators, err = c.eth2Cl.CompleteValidators(ctx)
+		if err != nil {
+			return nil, errors.Wrap(err, "can't fetch complete validators cache")
+		}
 	}
 
 	// Match pubshares to the associated full validator public key

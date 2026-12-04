@@ -4,8 +4,8 @@ package eth2wrap
 
 import (
 	"context"
+	"math"
 	"slices"
-	"strconv"
 	"sync"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
@@ -55,68 +55,148 @@ type CachedValidatorsProvider interface {
 	CompleteValidators(context.Context) (CompleteValidators, error)
 }
 
-// NewValidatorCache creates a new validator cache.
-func NewValidatorCache(eth2Cl Client, pubkeys []eth2p0.BLSPubKey) *ValidatorCache {
+// farFutureEpoch is the FAR_FUTURE_EPOCH constant.
+const farFutureEpoch = eth2p0.Epoch(math.MaxUint64)
+
+// NewValidatorCache creates a new validator cache. The currentEpoch function returns the current
+// epoch per the wall clock and maxSeedLookahead is the MAX_SEED_LOOKAHEAD of the network spec.
+func NewValidatorCache(eth2Cl Client, pubkeys []eth2p0.BLSPubKey, currentEpoch func() eth2p0.Epoch, maxSeedLookahead uint64) *ValidatorCache {
 	return &ValidatorCache{
-		eth2Cl:  eth2Cl,
-		pubkeys: pubkeys,
+		eth2Cl:           eth2Cl,
+		pubkeys:          pubkeys,
+		currentEpoch:     currentEpoch,
+		maxSeedLookahead: eth2p0.Epoch(maxSeedLookahead),
 	}
 }
 
-// ValidatorCache caches active validators.
+// ValidatorCache caches the validators fetched from the beacon node and derives the active
+// validators and validator statuses of the current epoch from them.
 type ValidatorCache struct {
 	sync.RWMutex
 
-	eth2Cl  Client
-	pubkeys []eth2p0.BLSPubKey
+	eth2Cl       Client
+	pubkeys      []eth2p0.BLSPubKey
+	currentEpoch func() eth2p0.Epoch
 
-	active   ActiveValidators
-	complete CompleteValidators
+	// maxSeedLookahead is the MAX_SEED_LOOKAHEAD of the network spec. Activation and exit epochs
+	// are assigned at least an epoch more than it ahead, so the validators of a state in an epoch
+	// tell which of them are active in each of the following maxSeedLookahead epochs.
+	maxSeedLookahead eth2p0.Epoch
+
+	// complete are the validators fetched from the beacon node, with their status as of epoch,
+	// and active those of them active in it. Their activation and exit epochs tell which of them
+	// are active up to and including the validThrough epoch.
+	epoch        eth2p0.Epoch
+	active       ActiveValidators
+	complete     CompleteValidators
+	validThrough eth2p0.Epoch
 }
 
-// Trim trims the cache.
-// This should be called on epoch boundary.
-func (c *ValidatorCache) Trim() {
+// cached returns the cached active and complete validators and true if they are derived for the epoch.
+func (c *ValidatorCache) cached(epoch eth2p0.Epoch) (ActiveValidators, CompleteValidators, bool) {
+	c.RLock()
+	defer c.RUnlock()
+
+	if c.complete == nil || c.epoch != epoch || epoch > c.validThrough {
+		return nil, nil, false
+	}
+
+	return c.active, c.complete, true
+}
+
+// derive sets the active and complete validators of the epoch from the provided validators.
+func (c *ValidatorCache) derive(vals CompleteValidators, epoch eth2p0.Epoch) {
+	active := make(ActiveValidators)
+	complete := make(CompleteValidators, len(vals))
+
+	for idx, val := range vals {
+		derived := *val // Copy, since earlier responses are still referenced by their callers.
+		derived.Status = eth2v1.ValidatorToState(val.Validator, &derived.Balance, epoch, farFutureEpoch)
+		complete[idx] = &derived
+
+		if derived.Status.IsActive() {
+			active[idx] = val.Validator.PublicKey
+		}
+	}
+
+	c.epoch = epoch
+	c.active = active
+	c.complete = complete
+}
+
+// store caches the validators fetched from the head state in the epoch and derives those of it.
+func (c *ValidatorCache) store(fetched CompleteValidators, epoch eth2p0.Epoch) error {
+	for _, val := range fetched {
+		if val == nil || val.Validator == nil {
+			return errors.New("validator data is nil")
+		}
+	}
+
+	// The head state may still be in the previous epoch.
+	c.validThrough = epoch + c.maxSeedLookahead - 1
+
+	c.derive(fetched, epoch)
+
+	return nil
+}
+
+// Get returns the active and complete validators of the current epoch. They are derived from the
+// cached validators, which are fetched from the head state if they don't cover the epoch.
+func (c *ValidatorCache) Get(ctx context.Context) (ActiveValidators, CompleteValidators, error) {
+	epoch := c.currentEpoch()
+
+	active, complete, ok := c.cached(epoch)
+	if ok {
+		usedCacheCount.WithLabelValues("validators").Inc()
+		return active, complete, nil
+	}
+
 	c.Lock()
 	defer c.Unlock()
 
-	c.active = nil
-	c.complete = nil
-}
-
-// activeCached returns the cached active validators and true if they are available.
-func (c *ValidatorCache) activeCached() (ActiveValidators, bool) {
-	c.RLock()
-	defer c.RUnlock()
-
-	return c.active, c.active != nil
-}
-
-// cached returns the cached complete validators and true if they are available.
-func (c *ValidatorCache) cached() (CompleteValidators, bool) {
-	c.RLock()
-	defer c.RUnlock()
-
-	return c.complete, c.complete != nil
-}
-
-// GetByHead returns the cached active validators, cached complete Validators response, or fetches them if not available populating the cache.
-func (c *ValidatorCache) GetByHead(ctx context.Context) (ActiveValidators, CompleteValidators, error) {
-	completeCached, completeOk := c.cached()
-	activeCached, activeOk := c.activeCached()
-
-	if completeOk && activeOk {
+	if c.complete != nil && epoch <= c.validThrough {
 		usedCacheCount.WithLabelValues("validators").Inc()
-		return activeCached, completeCached, nil
+
+		if c.epoch != epoch {
+			c.derive(c.complete, epoch)
+		}
+
+		return c.active, c.complete, nil
 	}
 
 	missedCacheCount.WithLabelValues("validators").Inc()
 
-	// This code is only ever invoked by scheduler's slot ticking method.
-	// It's fine locking this way.
+	fetched, err := c.fetch(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = c.store(fetched, epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return c.active, c.complete, nil
+}
+
+// Refresh fetches the validators from the head state and caches them. Cached validators are
+// served while it fetches.
+func (c *ValidatorCache) Refresh(ctx context.Context) error {
+	epoch := c.currentEpoch()
+
+	fetched, err := c.fetch(ctx)
+	if err != nil {
+		return err
+	}
+
 	c.Lock()
 	defer c.Unlock()
 
+	return c.store(fetched, epoch)
+}
+
+// fetch returns the validators of the head state.
+func (c *ValidatorCache) fetch(ctx context.Context) (CompleteValidators, error) {
 	opts := &eth2api.ValidatorsOpts{
 		State:   "head",
 		PubKeys: c.pubkeys,
@@ -124,78 +204,33 @@ func (c *ValidatorCache) GetByHead(ctx context.Context) (ActiveValidators, Compl
 
 	eth2Resp, err := c.eth2Cl.Validators(ctx, opts)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	vals := eth2Resp.Data
-
-	resp := make(ActiveValidators)
-
-	for _, val := range vals {
-		if val == nil || val.Validator == nil {
-			return nil, nil, errors.New("validator data is nil")
-		}
-
-		if !val.Status.IsActive() {
-			continue
-		}
-
-		resp[val.Index] = val.Validator.PublicKey
-	}
-
-	c.active = resp
-	c.complete = eth2Resp.Data
-
-	return resp, eth2Resp.Data, nil
+	return eth2Resp.Data, nil
 }
 
-// GetBySlot fetches active and complete validator by slot populating the cache.
-// If it fails to fetch by slot, it falls back to head state and retries to fetch by slot next slot.
-func (c *ValidatorCache) GetBySlot(ctx context.Context, slot uint64) (ActiveValidators, CompleteValidators, bool, error) {
+// InvalidateCache handles a chain reorg back to the provided epoch. A reorg through an epoch
+// boundary may change the activation and exit epochs assigned at it, which take effect later than
+// MAX_SEED_LOOKAHEAD epochs after the provided one, so the cached validators hold until then at most.
+func (c *ValidatorCache) InvalidateCache(ctx context.Context, epoch eth2p0.Epoch) {
 	c.Lock()
 	defer c.Unlock()
 
-	missedCacheCount.WithLabelValues("validators").Inc()
-
-	refreshedBySlot := true
-
-	opts := &eth2api.ValidatorsOpts{
-		State:   strconv.FormatUint(slot, 10),
-		PubKeys: c.pubkeys,
+	bound := epoch + c.maxSeedLookahead
+	if c.complete == nil || bound >= c.validThrough {
+		return
 	}
 
-	eth2Resp, err := c.eth2Cl.Validators(ctx, opts)
-	if err != nil {
-		// Failed to fetch by slot, fall back to head state
-		refreshedBySlot = false
-		opts.State = "head"
+	c.validThrough = bound
 
-		eth2Resp, err = c.eth2Cl.Validators(ctx, opts)
-		if err != nil {
-			return nil, nil, refreshedBySlot, err
-		}
+	if bound < c.epoch {
+		c.active, c.complete = nil, nil
 	}
 
-	complete := eth2Resp.Data
-
-	active := make(ActiveValidators)
-
-	for _, val := range complete {
-		if val == nil || val.Validator == nil {
-			return nil, nil, refreshedBySlot, errors.New("validator data is nil")
-		}
-
-		if !val.Status.IsActive() {
-			continue
-		}
-
-		active[val.Index] = val.Validator.PublicKey
-	}
-
-	c.active = active
-	c.complete = complete
-
-	return active, complete, refreshedBySlot, nil
+	log.Debug(ctx, "Reorg occurred through epoch transition, limiting validators cache",
+		z.U64("reorged_back_to_epoch", uint64(epoch)), z.U64("valid_through_epoch", uint64(bound)))
+	invalidatedCacheDueReorgCount.WithLabelValues("validators").Inc()
 }
 
 // ProposerDuties is a map of proposer duties per epoch.
