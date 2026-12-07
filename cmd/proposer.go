@@ -105,7 +105,7 @@ func runProposerStatus(ctx context.Context, w io.Writer, config proposerViewConf
 
 	switch {
 	case errors.Is(err, proposerconfig.ErrNotFound):
-		_, _ = fmt.Fprintf(w, "No proposer config file at %s: charon run writes it from the cluster lock when it starts.\n", config.ProposerConfigFile)
+		_, _ = fmt.Fprintf(w, "No proposer config file at %s: charon run writes it from the cluster lock on start, given proposer-config-builder-urls or proposer-config-no-builders.\n", config.ProposerConfigFile)
 		return nil
 	case err != nil:
 		return err

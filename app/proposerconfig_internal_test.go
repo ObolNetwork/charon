@@ -148,6 +148,7 @@ func requireFile(t *testing.T, path string, want []byte) {
 
 func TestNewProposerConfigServiceInitial(t *testing.T) {
 	f := newPCFixture(t)
+	f.conf.ProposerConfigSeed.NoBuilders = true
 	require.EqualValues(t, 30_000_000, f.lock.TargetGasLimit)
 
 	overridePubkey, err := core.PubKeyFromBytes(f.lock.Validators[0].PubKey)
@@ -193,6 +194,37 @@ func TestNewProposerConfigServiceInitial(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, f.logs.String(), editCmd)
 	})
+}
+
+func TestNewProposerConfigServiceRequiresBuilderChoice(t *testing.T) {
+	f := newPCFixture(t)
+
+	_, err := f.load(t, false)
+	require.ErrorContains(t, err, "set proposer-config-builder-urls or proposer-config-no-builders")
+	require.NoFileExists(t, f.path)
+
+	t.Run("builder urls write the file", func(t *testing.T) {
+		f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://a.example.com"}
+
+		doc, err := f.load(t, false)
+		require.NoError(t, err)
+		require.Equal(t, f.conf.ProposerConfigSeed.Builder(), doc.Config.DefaultConfig.Builder)
+		require.FileExists(t, f.path)
+	})
+
+	// A node upgraded with a file in place starts without a choice, whatever the file holds.
+	for name, signers := range map[string][]int{"unsigned": nil, "signed": {0, 1, 2}} {
+		t.Run("existing "+name+" file without builders needs no choice", func(t *testing.T) {
+			f := newPCFixture(t)
+			want := f.doc(t, uint64(min(len(signers), 1)), proposerconfig.DefaultGasLimit, nil, signers...)
+			written := f.write(t, want)
+
+			doc, err := f.load(t, false)
+			require.NoError(t, err)
+			require.Equal(t, want.Config, doc.Config)
+			requireFile(t, f.path, written)
+		})
+	}
 }
 
 func TestNewProposerConfigServiceRevision0Drift(t *testing.T) {
@@ -293,6 +325,18 @@ func TestNewProposerConfigServiceSigned(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, f.logs.String(), "level=warn")
 	})
+
+	t.Run("no builders with signed builders warns", func(t *testing.T) {
+		builder := proposerconfig.Seed{BuilderURLs: []string{"https://c.example.com"}, BuilderBoostFactor: 100}.Builder()
+		f.write(t, f.doc(t, 1, 60_000_000, builder, 0, 1, 3))
+		f.conf.ProposerConfigSeed.NoBuilders = true
+		f.conf.ProposerConfigSeed.NonDefault = nil
+		f.logs.Reset()
+
+		_, err := f.load(t, true)
+		require.NoError(t, err)
+		require.Contains(t, f.logs.String(), `flags="proposer-config-no-builders: file https://c.example.com, flag true"`)
+	})
 }
 
 func TestNewProposerConfigServiceInvalidSigned(t *testing.T) {
@@ -371,9 +415,10 @@ func TestNewProposerConfigServiceInitialFailure(t *testing.T) {
 
 	t.Run("no file", func(t *testing.T) {
 		f := newPCFixture(t)
+		f.conf.ProposerConfigSeed.NoBuilders = true
 
 		_, err := f.loadBadInitial(t)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "initial proposer config")
 
 		_, err = os.Stat(f.path)
 		require.ErrorIs(t, err, os.ErrNotExist)
@@ -395,6 +440,7 @@ func TestNewProposerConfigServiceWriteFailure(t *testing.T) {
 	}
 
 	f := newPCFixture(t)
+	f.conf.ProposerConfigSeed.NoBuilders = true
 	dir := filepath.Dir(f.path)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.Chmod(dir, 0o555))
@@ -501,6 +547,7 @@ func TestNewProposerConfigServiceUndecodable(t *testing.T) {
 
 func TestNewProposerConfigServiceLockWithoutFeeRecipients(t *testing.T) {
 	f := newPCFixture(t)
+	f.conf.ProposerConfigSeed.NoBuilders = true
 
 	// v1.0 and v1.1 locks may have no fee recipients.
 	f.lock.ValidatorAddresses = slices.Clone(f.lock.ValidatorAddresses)

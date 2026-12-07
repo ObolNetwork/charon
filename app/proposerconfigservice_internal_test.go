@@ -286,7 +286,7 @@ func TestProposerConfigServiceGetters(t *testing.T) {
 
 	// No builder block.
 	f = newPCFixture(t)
-	f.conf.ProposerConfigSeed = proposerconfig.Seed{GasLimit: 1}
+	f.conf.ProposerConfigSeed = proposerconfig.Seed{GasLimit: 1, NoBuilders: true}
 
 	s, err = f.service(t, false)
 	require.NoError(t, err)

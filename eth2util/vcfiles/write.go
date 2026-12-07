@@ -151,7 +151,7 @@ const (
 func loadProposerConfig(path string) (proposerconfig.Config, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return proposerconfig.Config{}, errors.New("proposer config file not found, charon run writes it on start", z.Str("path", path))
+		return proposerconfig.Config{}, errors.New("proposer config file not found, charon run writes it on start, given proposer-config-builder-urls or proposer-config-no-builders", z.Str("path", path))
 	} else if err != nil {
 		return proposerconfig.Config{}, errors.Wrap(err, "read proposer config file", z.Str("path", path))
 	}

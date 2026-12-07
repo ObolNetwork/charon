@@ -277,6 +277,19 @@ func TestProposerConfigSeedFlags(t *testing.T) {
 		_, err := execute(t, "--proposer-config-gas-limit=0")
 		require.ErrorContains(t, err, "proposer-config-gas-limit must be greater than 0")
 	})
+
+	t.Run("no builders", func(t *testing.T) {
+		conf, err := execute(t, "--proposer-config-no-builders")
+		require.NoError(t, err)
+		require.True(t, conf.ProposerConfigSeed.NoBuilders)
+	})
+
+	for _, flag := range []string{"builder-urls=https://a.example.com", "builder-min-bid=1", "builder-boost-factor=100", "builder-max-execution-payment=1"} {
+		t.Run("no builders with "+flag, func(t *testing.T) {
+			_, err := execute(t, "--proposer-config-no-builders", "--proposer-config-"+flag)
+			require.ErrorContains(t, err, "proposer-config-no-builders excludes the proposer-config-builder-* flags")
+		})
+	}
 }
 
 func TestDKGProposerConfigSeedFlags(t *testing.T) {

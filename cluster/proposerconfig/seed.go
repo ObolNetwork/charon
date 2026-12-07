@@ -24,6 +24,8 @@ type Seed struct {
 	BuilderMinBid              uint64
 	BuilderBoostFactor         uint64
 	BuilderMaxExecutionPayment uint64
+	// NoBuilders chooses no builders explicitly, required instead of BuilderURLs when charon run writes the file.
+	NoBuilders bool
 	// NonDefault names the seed flags set explicitly rather than left at their defaults.
 	NonDefault []string
 }
@@ -211,6 +213,10 @@ func (s Seed) Validate() error {
 	}
 
 	boostFactorSet := s.BuilderBoostFactor != DefaultBuilderBoostFactor || slices.Contains(s.NonDefault, "proposer-config-builder-boost-factor")
+	if s.NoBuilders && (len(s.BuilderURLs) > 0 || s.BuilderMinBid != 0 || boostFactorSet || s.BuilderMaxExecutionPayment != 0) {
+		return errors.New("proposer-config-no-builders excludes the proposer-config-builder-* flags")
+	}
+
 	if len(s.BuilderURLs) == 0 && (s.BuilderMinBid != 0 || boostFactorSet || s.BuilderMaxExecutionPayment != 0) {
 		return errors.New("proposer-config-builder-min-bid, proposer-config-builder-boost-factor and " +
 			"proposer-config-builder-max-execution-payment require proposer-config-builder-urls")

@@ -97,6 +97,11 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 	if errors.Is(err, proposerconfig.ErrLockHashMismatch) {
 		return nil, errors.Wrap(err, "proposer config file belongs to another cluster (after a lock-changing edit, use vc-config/ from its output directory)")
 	} else if errors.Is(err, proposerconfig.ErrNotFound) {
+		// The builders are chosen explicitly, so that a node doesn't silently propose without them.
+		if len(conf.ProposerConfigSeed.BuilderURLs) == 0 && !conf.ProposerConfigSeed.NoBuilders {
+			return nil, errors.New("no proposer config file, set proposer-config-builder-urls or proposer-config-no-builders to write it", z.Str("path", path))
+		}
+
 		doc, err := writeInitialProposerConfig(ctx, path, lock, nodeIdx, initial, gloasActive)
 		if err != nil {
 			return nil, err
@@ -279,6 +284,10 @@ func warnSignedProposerConfigOverridesFlags(ctx context.Context, doc proposercon
 	}
 
 	var ignored []string
+
+	if seed.NoBuilders && doc.Config.DefaultConfig.Builder != nil {
+		ignored = append(ignored, "proposer-config-no-builders: file "+show("proposer-config-builder-urls", fileVals["proposer-config-builder-urls"])+", flag true")
+	}
 
 	for _, flag := range seed.NonDefault {
 		if !slices.Equal(fileVals[flag], flagVals[flag]) {
