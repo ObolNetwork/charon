@@ -212,17 +212,29 @@ func (s Seed) Validate() error {
 		return errors.New("proposer-config-builder-boost-factor must be greater than 0")
 	}
 
-	boostFactorSet := s.BuilderBoostFactor != DefaultBuilderBoostFactor || slices.Contains(s.NonDefault, "proposer-config-builder-boost-factor")
-	if s.NoBuilders && (len(s.BuilderURLs) > 0 || s.BuilderMinBid != 0 || boostFactorSet || s.BuilderMaxExecutionPayment != 0) {
+	settingsSet := s.builderSettingsSet()
+	if s.NoBuilders && (len(s.BuilderURLs) > 0 || slices.Contains(s.NonDefault, "proposer-config-builder-urls") || settingsSet) {
 		return errors.New("proposer-config-no-builders excludes the proposer-config-builder-* flags")
 	}
 
-	if len(s.BuilderURLs) == 0 && (s.BuilderMinBid != 0 || boostFactorSet || s.BuilderMaxExecutionPayment != 0) {
+	if len(s.BuilderURLs) == 0 && settingsSet {
 		return errors.New("proposer-config-builder-min-bid, proposer-config-builder-boost-factor and " +
 			"proposer-config-builder-max-execution-payment require proposer-config-builder-urls")
 	}
 
 	return nil
+}
+
+// builderSettingsSet returns whether a builder flag other than the URLs is set explicitly or to a non-default value.
+func (s Seed) builderSettingsSet() bool {
+	if s.BuilderMinBid != 0 || s.BuilderBoostFactor != DefaultBuilderBoostFactor || s.BuilderMaxExecutionPayment != 0 {
+		return true
+	}
+
+	return slices.ContainsFunc(s.NonDefault, func(flag string) bool {
+		return flag == "proposer-config-builder-min-bid" || flag == "proposer-config-builder-boost-factor" ||
+			flag == "proposer-config-builder-max-execution-payment"
+	})
 }
 
 // validateBuilderURLs checks there are at most 32 builder URLs, each a unique http(s) URL with a host that fits a

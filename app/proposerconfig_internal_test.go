@@ -523,7 +523,7 @@ func TestNewProposerConfigServiceUndecodable(t *testing.T) {
 			require.Empty(t, doc.Signatures)
 			require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)
 			require.Contains(t, f.logs.String(), "level=error")
-			require.Contains(t, f.logs.String(), "delete it to regenerate")
+			require.Contains(t, f.logs.String(), "delete it to regenerate given proposer-config-builder-urls or proposer-config-no-builders")
 			requireFile(t, f.path, before)
 			requireGauges(t, 0, 1)
 		})

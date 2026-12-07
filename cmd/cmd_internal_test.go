@@ -268,10 +268,12 @@ func TestProposerConfigSeedFlags(t *testing.T) {
 		require.ErrorContains(t, err, "require proposer-config-builder-urls")
 	})
 
-	t.Run("boost factor without urls", func(t *testing.T) {
-		_, err := execute(t, "--proposer-config-builder-boost-factor=100")
-		require.ErrorContains(t, err, "require proposer-config-builder-urls")
-	})
+	for _, flag := range []string{"builder-min-bid=0", "builder-boost-factor=100", "builder-max-execution-payment=0"} {
+		t.Run("default "+flag+" without urls", func(t *testing.T) {
+			_, err := execute(t, "--proposer-config-"+flag)
+			require.ErrorContains(t, err, "require proposer-config-builder-urls")
+		})
+	}
 
 	t.Run("zero gas limit", func(t *testing.T) {
 		_, err := execute(t, "--proposer-config-gas-limit=0")
@@ -284,7 +286,11 @@ func TestProposerConfigSeedFlags(t *testing.T) {
 		require.True(t, conf.ProposerConfigSeed.NoBuilders)
 	})
 
-	for _, flag := range []string{"builder-urls=https://a.example.com", "builder-min-bid=1", "builder-boost-factor=100", "builder-max-execution-payment=1"} {
+	// Builder flags set to their defaults are excluded too.
+	for _, flag := range []string{
+		"builder-urls=https://a.example.com", "builder-urls=", "builder-min-bid=1", "builder-min-bid=0",
+		"builder-boost-factor=100", "builder-max-execution-payment=1", "builder-max-execution-payment=0",
+	} {
 		t.Run("no builders with "+flag, func(t *testing.T) {
 			_, err := execute(t, "--proposer-config-no-builders", "--proposer-config-"+flag)
 			require.ErrorContains(t, err, "proposer-config-no-builders excludes the proposer-config-builder-* flags")

@@ -142,7 +142,7 @@ From the gloas fork onwards charon and the validator client take their fee recip
 settings from `vc-config/proposer-config.json` (default `.charon/vc-config/proposer-config.json`, `--proposer-config-file`).
 The file is a revisioned document, signed by the cluster operators:
 
-- **Revision 0** is unsigned. With no file, `charon run` writes revision 0 from the cluster lock, the builder registration
+- **Revision 0** is unsigned. With no file, `charon run` requires `--proposer-config-builder-urls` or `--proposer-config-no-builders` and writes revision 0 from the cluster lock, the builder registration
   overrides file (`--overrides-file`) for the fee recipients, falling back to the lock's,
   and the `--proposer-config-*` seeding flags for the gas limit and builders. At revision 0 the file wins: seeding flags that differ
   from it only produce a warning naming `charon alpha proposer edit`. After the gloas fork charon also warns that an unsigned file is in use.
@@ -178,7 +178,7 @@ when there are no builders:
 On start, a file whose `lock_hash` belongs to another cluster stops charon. A file with invalid revision or signatures is logged as an error,
 raises `app_proposer_config_invalid` to 1 and is still used (the validator client reads it regardless). A file that cannot be loaded
 at all, or holds values charon cannot parse (e.g. a non-numeric gas limit), is left untouched, logged as an error with `app_proposer_config_invalid` at 1,
-and charon uses the content derived from the lock and flags in memory meanwhile; delete it to have charon regenerate revision 0 on the next start.
+and charon uses the content derived from the lock and flags in memory meanwhile; delete it to have charon regenerate revision 0 on the next start, given `--proposer-config-builder-urls` or `--proposer-config-no-builders`.
 This includes a file with `"version": 1` written by a v2.0.0 release candidate. Charon reloads the file at runtime when it is replaced,
 for example by an edit ceremony; the validator client only picks the new file up once its settings are rendered again and it is restarted, see below.
 

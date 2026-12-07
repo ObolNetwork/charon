@@ -81,7 +81,7 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 
 	// unusable leaves the file untouched for the operator to inspect, charon uses the initial config meanwhile.
 	unusable := func(err error) (*proposerConfigService, error) {
-		log.Error(ctx, "Failed loading proposer config file, using one derived from the lock and flags; fix it or delete it to regenerate", err)
+		log.Error(ctx, "Failed loading proposer config file, using one derived from the lock and flags; fix it, or delete it to regenerate given proposer-config-builder-urls or proposer-config-no-builders", err)
 
 		doc, err := initial()
 		if err != nil {
@@ -97,12 +97,7 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 	if errors.Is(err, proposerconfig.ErrLockHashMismatch) {
 		return nil, errors.Wrap(err, "proposer config file belongs to another cluster (after a lock-changing edit, use vc-config/ from its output directory)")
 	} else if errors.Is(err, proposerconfig.ErrNotFound) {
-		// The builders are chosen explicitly, so that a node doesn't silently propose without them.
-		if len(conf.ProposerConfigSeed.BuilderURLs) == 0 && !conf.ProposerConfigSeed.NoBuilders {
-			return nil, errors.New("no proposer config file, set proposer-config-builder-urls or proposer-config-no-builders to write it", z.Str("path", path))
-		}
-
-		doc, err := writeInitialProposerConfig(ctx, path, lock, nodeIdx, initial, gloasActive)
+		doc, err := writeInitialProposerConfig(ctx, conf.ProposerConfigSeed, path, lock, nodeIdx, initial, gloasActive)
 		if err != nil {
 			return nil, err
 		}
@@ -145,9 +140,14 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 }
 
 // writeInitialProposerConfig writes the initial config to the absent file, returning it even if the write fails.
-func writeInitialProposerConfig(ctx context.Context, path string, lock cluster.Lock, nodeIdx cluster.NodeIdx,
+// The seed must choose the builders explicitly, so that a node doesn't silently propose without them.
+func writeInitialProposerConfig(ctx context.Context, seed proposerconfig.Seed, path string, lock cluster.Lock, nodeIdx cluster.NodeIdx,
 	initial func() (proposerconfig.Document, error), gloasActive func() bool,
 ) (proposerconfig.Document, error) {
+	if len(seed.BuilderURLs) == 0 && !seed.NoBuilders {
+		return proposerconfig.Document{}, errors.New("no proposer config file, set proposer-config-builder-urls or proposer-config-no-builders to write it", z.Str("path", path))
+	}
+
 	doc, err := initial()
 	if err != nil {
 		return proposerconfig.Document{}, err
@@ -269,9 +269,11 @@ func warnSignedProposerConfigOverridesFlags(ctx context.Context, doc proposercon
 	fileVals := proposerconfig.FlagValues(doc.Config.DefaultConfig)
 	flagVals := proposerconfig.FlagValues(proposerconfig.Settings{GasLimit: strconv.FormatUint(seed.GasLimit, 10), Builder: seed.Builder()})
 
+	const urlsFlag = "proposer-config-builder-urls"
+
 	show := func(flag string, vals []string) string {
 		val := strings.Join(vals, ",")
-		if flag == "proposer-config-builder-urls" {
+		if flag == urlsFlag {
 			// Builder URLs may carry credentials, shown redacted as the URL flags are logged.
 			val = proposerconfig.JoinRedactedURLs(vals)
 		}
@@ -286,7 +288,7 @@ func warnSignedProposerConfigOverridesFlags(ctx context.Context, doc proposercon
 	var ignored []string
 
 	if seed.NoBuilders && doc.Config.DefaultConfig.Builder != nil {
-		ignored = append(ignored, "proposer-config-no-builders: file "+show("proposer-config-builder-urls", fileVals["proposer-config-builder-urls"])+", flag true")
+		ignored = append(ignored, "proposer-config-no-builders: file "+show(urlsFlag, fileVals[urlsFlag])+", flag true")
 	}
 
 	for _, flag := range seed.NonDefault {

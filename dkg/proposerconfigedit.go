@@ -514,7 +514,7 @@ func WriteProposerConfigProposal(ctx context.Context, conf ProposerConfigProposa
 	load := func() (proposerconfig.Document, error) {
 		doc, err := proposerconfig.LoadAnyNode(conf.ProposerConfigFile, lock)
 		if errors.Is(err, proposerconfig.ErrNotFound) {
-			return proposerconfig.Document{}, errors.New("proposer config file not found, pass the file of any of the cluster's nodes, charon run writes it",
+			return proposerconfig.Document{}, errors.New("proposer config file not found, pass the file of any of the cluster's nodes, charon run writes it given proposer-config-builder-urls or proposer-config-no-builders",
 				z.Str("path", conf.ProposerConfigFile))
 		}
 
