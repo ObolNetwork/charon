@@ -86,33 +86,34 @@ func markHidden(fs *pflag.FlagSet, names ...string) {
 
 func newProposerEditCmd(runFunc func(context.Context, io.Writer, dkg.ProposerConfigEditConfig) error) *cobra.Command {
 	var (
-		config dkg.ProposerConfigEditConfig
-		flags  proposerChangeFlags
-		yes    bool
+		config       dkg.ProposerConfigEditConfig
+		flags        proposerChangeFlags
+		yes          bool
+		proposalFile string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "edit [proposal file or URL]",
+		Use:   "edit",
 		Short: "Change the cluster's proposer config in a ceremony all operators run at the same time",
 		Long: "Changes the fee recipients, gas limit or builders in the cluster's proposer config file. " +
 			"It is a ceremony, like a DKG: one operator running it alone changes nothing. Agree on a time with the other operators, then all participating operators run this command " +
-			"at the same time and with the same change: a proposal file written with charon alpha proposer prepare (a path or an HTTP URL), or the equal change flags. " +
+			"at the same time and with the same change: a proposal file written with charon alpha proposer prepare, passed with --proposal-file, or the equal change flags. " +
 			"The command waits for the others to join. Each operator confirms the change before signing it, then all agree on the new revision and each writes it with the collected signatures. " +
 			"Afterwards rerun charon alpha validator config and restart the validator client to apply it: a restart alone keeps the old settings.",
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := log.InitLogger(config.DKGConfig.Log); err != nil {
 				return err
 			}
 
 			routeLibP2PLogs() // Route libp2p logging to charon logger
 
-			if len(args) == 1 {
+			if proposalFile != "" {
 				if slices.ContainsFunc(proposerChangeFlagNames, cmd.Flags().Changed) {
 					return errors.New("a proposal file excludes the change flags")
 				}
 
-				proposal, err := loadProposal(cmd.Context(), args[0])
+				proposal, err := loadProposal(cmd.Context(), proposalFile)
 				if err != nil {
 					return err
 				}
@@ -141,6 +142,7 @@ func newProposerEditCmd(runFunc func(context.Context, io.Writer, dkg.ProposerCon
 
 	f := cmd.Flags()
 	flags.bind(f)
+	f.StringVar(&proposalFile, "proposal-file", "", "The path to a proposal file written with charon alpha proposer prepare or an HTTP URL, in place of the change flags.")
 	f.BoolVar(&yes, "yes", false, "Sign the change without asking to confirm it, for scripts.")
 	f.BoolVar(&config.DKGConfig.Publish, "publish", false, "Publish the new revision to the Obol API, where charon alpha proposer fetch fetches it from.")
 	bindProposerAPIFlags(f, &config.DKGConfig.PublishAddr, &config.DKGConfig.PublishTimeout)

@@ -137,7 +137,7 @@ func runProposerStatus(ctx context.Context, w io.Writer, config proposerViewConf
 	_, _ = fmt.Fprintf(tw, "  builders\t%s\n", builderSummary(def.Builder))
 	_ = tw.Flush()
 
-	_, _ = fmt.Fprintln(w, "Change it: every operator runs charon alpha proposer edit <change flags> at the same time, or edit <proposal file> with a file from charon alpha proposer prepare")
+	_, _ = fmt.Fprintln(w, "Change it: every operator runs charon alpha proposer edit <change flags> at the same time, or edit --proposal-file=<file> with a file from charon alpha proposer prepare")
 
 	return nil
 }

@@ -265,7 +265,7 @@ func TestProposerEditProposalFile(t *testing.T) {
 	}
 
 	t.Run("proposal file", func(t *testing.T) {
-		got, err := run(t, file)
+		got, err := run(t, "--proposal-file="+file)
 		require.NoError(t, err)
 		require.Equal(t, proposerconfig.Delta{}, got.Delta)
 		require.NotNil(t, got.Proposal)
@@ -280,7 +280,7 @@ func TestProposerEditProposalFile(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		got, err := run(t, srv.URL+"/proposal.json")
+		got, err := run(t, "--proposal-file="+srv.URL+"/proposal.json")
 		require.NoError(t, err)
 		require.NotNil(t, got.Proposal)
 		require.Equal(t, uint64(3), got.Proposal.Revision)
@@ -292,11 +292,11 @@ func TestProposerEditProposalFile(t *testing.T) {
 		args   []string
 		errMsg string
 	}{
-		{"file and change flag", []string{file, "--gas-limit=1"}, "a proposal file excludes the change flags"},
-		{"file and no builders", []string{file, "--no-builders"}, "a proposal file excludes the change flags"},
-		{"two files", []string{file, file}, "accepts at most 1 arg"},
-		{"missing file", []string{path.Join(dir, "missing.json")}, "read proposal file"},
-		{"invalid file", []string{invalid}, "parse proposal file"},
+		{"file and change flag", []string{"--proposal-file=" + file, "--gas-limit=1"}, "a proposal file excludes the change flags"},
+		{"file and no builders", []string{"--proposal-file=" + file, "--no-builders"}, "a proposal file excludes the change flags"},
+		{"positional file", []string{file}, "unknown command"},
+		{"missing file", []string{"--proposal-file=" + path.Join(dir, "missing.json")}, "read proposal file"},
+		{"invalid file", []string{"--proposal-file=" + invalid}, "parse proposal file"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

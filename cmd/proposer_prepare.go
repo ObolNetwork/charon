@@ -66,7 +66,7 @@ func runProposerPrepare(ctx context.Context, w io.Writer, conf dkg.ProposerConfi
 
 	printProposerConfigChange(w, change)
 
-	_, _ = fmt.Fprintf(w, "Proposal written to %s. Nothing is changed yet: send it to the operators, then all run charon alpha proposer edit %s.\n",
+	_, _ = fmt.Fprintf(w, "Proposal written to %s. Nothing is changed yet: send it to the operators, then all run charon alpha proposer edit --proposal-file=%s.\n",
 		conf.OutputFile, conf.OutputFile)
 
 	return nil
