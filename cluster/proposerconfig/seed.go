@@ -28,11 +28,11 @@ type Seed struct {
 	NonDefault []string
 }
 
-// configFile is the file form shared by the seed file and the proposal file: the proposer config file without
+// configFile is the file form shared by the seed file and the candidate proposer config file: the proposer config file without
 // revision hash and signatures. A seed file only sets the version and a default_config without a fee recipient:
 // it holds no fee recipient and no proposer_config, since fee recipients are per validator and come from the
 // cluster definition through the lock, joined with the seed's gas limit and builders when the initial config is
-// built. A proposal file is complete on its own and names the lock and the revision it proposes.
+// built. A candidate proposer config file is complete on its own and names the lock and the revision it proposes.
 type configFile struct {
 	Version        string              `json:"version"`
 	LockHash       string              `json:"lock_hash,omitempty"`
@@ -41,7 +41,7 @@ type configFile struct {
 	ProposerConfig map[string]Settings `json:"proposer_config,omitempty"`
 }
 
-// decodeConfigFile strictly decodes a seed or proposal file: unknown fields, trailing data and other major
+// decodeConfigFile strictly decodes a seed or candidate proposer config file: unknown fields, trailing data and other major
 // versions are rejected.
 func decodeConfigFile(b []byte) (configFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -169,7 +169,7 @@ func marshalConfigFile(file configFile) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// WriteNewFile writes a seed or proposal file read-only for everybody, creating its directory; an existing file
+// WriteNewFile writes a seed or candidate proposer config file read-only for everybody, creating its directory; an existing file
 // is not overwritten.
 func WriteNewFile(path string, data []byte) error {
 	// Best effort creation of the directory, but error when writing the file.

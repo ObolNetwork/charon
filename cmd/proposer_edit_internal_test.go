@@ -237,13 +237,13 @@ func TestProposerEditParticipants(t *testing.T) {
 	}
 }
 
-func TestProposerEditProposalFile(t *testing.T) {
-	const proposalJSON = `{"version":"v1.0.0","lock_hash":"0x0102","revision":3,` +
+func TestProposerEditCandidateFile(t *testing.T) {
+	const candidateJSON = `{"version":"v1.0.0","lock_hash":"0x0102","revision":3,` +
 		`"default_config":{"fee_recipient":"` + editFeeRecipientLower + `","gas_limit":"60000000"}}`
 
 	dir := t.TempDir()
-	file := path.Join(dir, "proposal.json")
-	require.NoError(t, os.WriteFile(file, []byte(proposalJSON), 0o600))
+	file := path.Join(dir, "candidate.json")
+	require.NoError(t, os.WriteFile(file, []byte(candidateJSON), 0o600))
 
 	invalid := path.Join(dir, "invalid.json")
 	require.NoError(t, os.WriteFile(invalid, []byte(`{"version":"v1.0.0","revision":3,"default_config":{"gas_limit":"1"}}`), 0o600))
@@ -264,27 +264,27 @@ func TestProposerEditProposalFile(t *testing.T) {
 		return got, cmd.Execute()
 	}
 
-	t.Run("proposal file", func(t *testing.T) {
-		got, err := run(t, "--proposal-file="+file)
+	t.Run("candidate proposer config file", func(t *testing.T) {
+		got, err := run(t, "--candidate-proposer-config-file="+file)
 		require.NoError(t, err)
 		require.Equal(t, proposerconfig.Delta{}, got.Delta)
-		require.NotNil(t, got.Proposal)
-		require.Equal(t, uint64(3), got.Proposal.Revision)
-		require.Equal(t, []byte{1, 2}, got.Proposal.LockHash)
-		require.Equal(t, "60000000", got.Proposal.Config.DefaultConfig.GasLimit)
+		require.NotNil(t, got.Candidate)
+		require.Equal(t, uint64(3), got.Candidate.Revision)
+		require.Equal(t, []byte{1, 2}, got.Candidate.LockHash)
+		require.Equal(t, "60000000", got.Candidate.Config.DefaultConfig.GasLimit)
 	})
 
-	t.Run("proposal file from url", func(t *testing.T) {
+	t.Run("candidate proposer config file from url", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(proposalJSON))
+			_, _ = w.Write([]byte(candidateJSON))
 		}))
 		defer srv.Close()
 
-		got, err := run(t, "--proposal-file="+srv.URL+"/proposal.json")
+		got, err := run(t, "--candidate-proposer-config-file="+srv.URL+"/candidate.json")
 		require.NoError(t, err)
-		require.NotNil(t, got.Proposal)
-		require.Equal(t, uint64(3), got.Proposal.Revision)
-		require.Equal(t, "60000000", got.Proposal.Config.DefaultConfig.GasLimit)
+		require.NotNil(t, got.Candidate)
+		require.Equal(t, uint64(3), got.Candidate.Revision)
+		require.Equal(t, "60000000", got.Candidate.Config.DefaultConfig.GasLimit)
 	})
 
 	tests := []struct {
@@ -292,11 +292,11 @@ func TestProposerEditProposalFile(t *testing.T) {
 		args   []string
 		errMsg string
 	}{
-		{"file and change flag", []string{"--proposal-file=" + file, "--gas-limit=1"}, "a proposal file excludes the change flags"},
-		{"file and no builders", []string{"--proposal-file=" + file, "--no-builders"}, "a proposal file excludes the change flags"},
+		{"file and change flag", []string{"--candidate-proposer-config-file=" + file, "--gas-limit=1"}, "a candidate proposer config file excludes the change flags"},
+		{"file and no builders", []string{"--candidate-proposer-config-file=" + file, "--no-builders"}, "a candidate proposer config file excludes the change flags"},
 		{"positional file", []string{file}, "unknown command"},
-		{"missing file", []string{"--proposal-file=" + path.Join(dir, "missing.json")}, "read proposal file"},
-		{"invalid file", []string{"--proposal-file=" + invalid}, "parse proposal file"},
+		{"missing file", []string{"--candidate-proposer-config-file=" + path.Join(dir, "missing.json")}, "read candidate proposer config file"},
+		{"invalid file", []string{"--candidate-proposer-config-file=" + invalid}, "parse candidate proposer config file"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

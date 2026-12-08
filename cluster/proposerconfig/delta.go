@@ -12,7 +12,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 )
 
-// ErrNoChange is returned by Apply and ApplyProposal when the result equals the current config.
+// ErrNoChange is returned by Apply and ApplyCandidate when the result equals the current config.
 var ErrNoChange = errors.New("proposer config is unchanged")
 
 // Delta is a set of changes to a Config. Zero values mean "not set": nil FeeRecipients, a zero GasLimit, nil
