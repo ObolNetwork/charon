@@ -111,10 +111,10 @@ func RandomValidator(t *testing.T) *eth2v1.Validator {
 			WithdrawalCredentials:      RandomBytes32(),
 			EffectiveBalance:           RandomGwei(),
 			Slashed:                    false,
-			ActivationEligibilityEpoch: 1,
-			ActivationEpoch:            2,
-			ExitEpoch:                  0,
-			WithdrawableEpoch:          3,
+			ActivationEligibilityEpoch: 0,
+			ActivationEpoch:            0,
+			ExitEpoch:                  math.MaxUint64, // FAR_FUTURE_EPOCH
+			WithdrawableEpoch:          math.MaxUint64, // FAR_FUTURE_EPOCH
 		},
 	}
 }

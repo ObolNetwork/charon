@@ -5,9 +5,12 @@ package eth2wrap_test
 import (
 	"context"
 	"maps"
+	"math"
 	"math/rand"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
@@ -20,38 +23,50 @@ import (
 	"github.com/obolnetwork/charon/testutil/beaconmock"
 )
 
+const (
+	farFutureEpoch   = eth2p0.Epoch(math.MaxUint64)
+	maxSeedLookahead = 4
+)
+
+// cacheValidator returns a validator with the provided activation and exit epochs.
+func cacheValidator(t *testing.T, index eth2p0.ValidatorIndex, activation, exit eth2p0.Epoch) *eth2v1.Validator {
+	t.Helper()
+
+	return &eth2v1.Validator{
+		Index:   index,
+		Balance: 32,
+		Validator: &eth2p0.Validator{
+			PublicKey:         testutil.RandomEth2PubKey(t),
+			EffectiveBalance:  32,
+			ActivationEpoch:   activation,
+			ExitEpoch:         exit,
+			WithdrawableEpoch: farFutureEpoch,
+		},
+	}
+}
+
+// cacheClock is a settable current epoch.
+type cacheClock struct{ epoch atomic.Uint64 }
+
+func (c *cacheClock) Epoch() eth2p0.Epoch { return eth2p0.Epoch(c.epoch.Load()) }
+
 func TestValidatorCache(t *testing.T) {
+	const epoch = 10
+
 	var (
-		expected         = make(eth2wrap.ActiveValidators)
-		completeExpected = make(eth2wrap.CompleteValidators)
-		set              = make(beaconmock.ValidatorSet)
-		pubkeys          []eth2p0.BLSPubKey
+		ongoing    = cacheValidator(t, 1, 0, farFutureEpoch)
+		activating = cacheValidator(t, 2, epoch+1, farFutureEpoch)
+		exiting    = cacheValidator(t, 3, 0, epoch+2)
+		set        = beaconmock.ValidatorSet{1: ongoing, 2: activating, 3: exiting}
+		pubkeys    = []eth2p0.BLSPubKey{ongoing.Validator.PublicKey, activating.Validator.PublicKey, exiting.Validator.PublicKey}
 	)
 
-	// Create a set of validators, half active, half random state.
-	for range 10 {
-		val := testutil.RandomValidator(t)
-		if rand.Intn(2) == 0 {
-			val.Status = eth2v1.ValidatorState(rand.Intn(10))
-		}
-
-		if val.Status.IsActive() {
-			expected[val.Index] = val.Validator.PublicKey
-		}
-
-		set[val.Index] = val
-		completeExpected[val.Index] = val
-		pubkeys = append(pubkeys, val.Validator.PublicKey)
-	}
-
-	// Create a mock client.
 	eth2Cl, err := beaconmock.New(t.Context())
 	require.NoError(t, err)
 
-	// Configure it to return the set of validators if queried.
 	var queried int
 
-	eth2Cl.ValidatorsFunc = func(ctx context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
+	eth2Cl.ValidatorsFunc = func(_ context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
 		queried++
 
 		require.Equal(t, "head", opts.State)
@@ -60,183 +75,385 @@ func TestValidatorCache(t *testing.T) {
 		return set, nil
 	}
 
-	// Create a cache.
-	valCache := eth2wrap.NewValidatorCache(eth2Cl, pubkeys)
-	ctx := context.Background()
+	var clock cacheClock
+	clock.epoch.Store(epoch)
 
-	// Check cache is populated.
-	actual, complete, err := valCache.GetByHead(ctx)
+	valCache := eth2wrap.NewValidatorCache(eth2Cl, pubkeys, clock.Epoch, maxSeedLookahead)
+	ctx := t.Context()
+
+	statuses := func(complete eth2wrap.CompleteValidators) map[eth2p0.ValidatorIndex]eth2v1.ValidatorState {
+		resp := make(map[eth2p0.ValidatorIndex]eth2v1.ValidatorState)
+		for idx, val := range complete {
+			resp[idx] = val.Status
+		}
+
+		return resp
+	}
+
+	// The cache is populated from the head state.
+	active, complete, err := valCache.Get(ctx)
 	require.NoError(t, err)
-	require.Equal(t, expected, actual)
 	require.Equal(t, 1, queried)
-	require.Equal(t, completeExpected, complete)
+	require.Equal(t, eth2wrap.ActiveValidators{1: ongoing.Validator.PublicKey, 3: exiting.Validator.PublicKey}, active)
+	require.Equal(t, map[eth2p0.ValidatorIndex]eth2v1.ValidatorState{
+		1: eth2v1.ValidatorStateActiveOngoing,
+		2: eth2v1.ValidatorStatePendingQueued,
+		3: eth2v1.ValidatorStateActiveExiting,
+	}, statuses(complete))
 
-	// Check cache is used.
-	actual, complete, err = valCache.GetByHead(ctx)
+	// The cache is used.
+	active, _, err = valCache.Get(ctx)
 	require.NoError(t, err)
-	require.Equal(t, expected, actual)
 	require.Equal(t, 1, queried)
-	require.Equal(t, completeExpected, complete)
+	require.Len(t, active, 2)
 
-	// Trim cache.
-	valCache.Trim()
+	// The next epochs are derived from the cached validators, without querying the beacon node.
+	clock.epoch.Store(epoch + 1)
 
-	// Check cache is populated again.
-	actual, complete, err = valCache.GetByHead(ctx)
+	active, complete, err = valCache.Get(ctx)
 	require.NoError(t, err)
-	require.Equal(t, expected, actual)
-	require.Equal(t, 2, queried)
-	require.Equal(t, completeExpected, complete)
+	require.Equal(t, 1, queried)
+	require.Len(t, active, 3)
+	require.Equal(t, eth2v1.ValidatorStateActiveOngoing, complete[2].Status)
 
-	// Check cache is used again.
-	actual, complete, err = valCache.GetByHead(ctx)
+	clock.epoch.Store(epoch + 2)
+
+	active, complete, err = valCache.Get(ctx)
 	require.NoError(t, err)
-	require.Equal(t, expected, actual)
+	require.Equal(t, 1, queried)
+	require.Equal(t, eth2wrap.ActiveValidators{1: ongoing.Validator.PublicKey, 2: activating.Validator.PublicKey}, active)
+	require.Equal(t, eth2v1.ValidatorStateExitedUnslashed, complete[3].Status)
+
+	// The validators fetched from the head state hold for three more epochs.
+	clock.epoch.Store(epoch + 3)
+
+	_, _, err = valCache.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, queried)
+
+	clock.epoch.Store(epoch + 4)
+
+	_, _, err = valCache.Get(ctx)
+	require.NoError(t, err)
 	require.Equal(t, 2, queried)
-	require.Equal(t, completeExpected, complete)
 }
 
-func TestGetBySlot(t *testing.T) {
-	t.Run("successful fetch", func(t *testing.T) {
-		// Create a mock client.
+func TestValidatorCacheStatuses(t *testing.T) {
+	const epoch = 10
+
+	validator := func(index eth2p0.ValidatorIndex, mutate func(*eth2v1.Validator)) *eth2v1.Validator {
+		val := cacheValidator(t, index, 0, farFutureEpoch)
+		mutate(val)
+
+		return val
+	}
+
+	set := beaconmock.ValidatorSet{
+		1: validator(1, func(val *eth2v1.Validator) {
+			val.Validator.ActivationEligibilityEpoch = farFutureEpoch
+			val.Validator.ActivationEpoch = farFutureEpoch
+		}),
+		2: validator(2, func(val *eth2v1.Validator) { val.Validator.ActivationEpoch = epoch + 1 }),
+		3: validator(3, func(*eth2v1.Validator) {}),
+		4: validator(4, func(val *eth2v1.Validator) { val.Validator.ExitEpoch = epoch + 1 }),
+		5: validator(5, func(val *eth2v1.Validator) {
+			val.Validator.ExitEpoch = epoch + 1
+			val.Validator.Slashed = true
+		}),
+		6: validator(6, func(val *eth2v1.Validator) { val.Validator.ExitEpoch = epoch }),
+		7: validator(7, func(val *eth2v1.Validator) {
+			val.Validator.ExitEpoch = epoch
+			val.Validator.Slashed = true
+		}),
+		8: validator(8, func(val *eth2v1.Validator) {
+			val.Validator.ExitEpoch = epoch - 1
+			val.Validator.WithdrawableEpoch = epoch
+		}),
+		9: validator(9, func(val *eth2v1.Validator) {
+			val.Validator.ExitEpoch = epoch - 1
+			val.Validator.WithdrawableEpoch = epoch
+			val.Balance = 0
+		}),
+	}
+
+	eth2Cl, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	eth2Cl.ValidatorsFunc = func(context.Context, *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
+		return set, nil
+	}
+
+	var clock cacheClock
+	clock.epoch.Store(epoch)
+
+	active, complete, err := eth2wrap.NewValidatorCache(eth2Cl, nil, clock.Epoch, maxSeedLookahead).Get(t.Context())
+	require.NoError(t, err)
+
+	statuses := make(map[eth2p0.ValidatorIndex]eth2v1.ValidatorState)
+	for idx, val := range complete {
+		statuses[idx] = val.Status
+	}
+
+	require.Equal(t, map[eth2p0.ValidatorIndex]eth2v1.ValidatorState{
+		1: eth2v1.ValidatorStatePendingInitialized,
+		2: eth2v1.ValidatorStatePendingQueued,
+		3: eth2v1.ValidatorStateActiveOngoing,
+		4: eth2v1.ValidatorStateActiveExiting,
+		5: eth2v1.ValidatorStateActiveSlashed,
+		6: eth2v1.ValidatorStateExitedUnslashed,
+		7: eth2v1.ValidatorStateExitedSlashed,
+		8: eth2v1.ValidatorStateWithdrawalPossible,
+		9: eth2v1.ValidatorStateWithdrawalDone,
+	}, statuses)
+	require.ElementsMatch(t, []eth2p0.ValidatorIndex{3, 4, 5}, active.Indices())
+}
+
+func TestValidatorCacheConcurrentGet(t *testing.T) {
+	eth2Cl, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	var (
+		queried atomic.Int64
+		release = make(chan struct{})
+	)
+
+	eth2Cl.ValidatorsFunc = func(context.Context, *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
+		queried.Add(1)
+		<-release
+
+		return beaconmock.ValidatorSet{1: cacheValidator(t, 1, 0, farFutureEpoch)}, nil
+	}
+
+	var clock cacheClock
+
+	valCache := eth2wrap.NewValidatorCache(eth2Cl, nil, clock.Epoch, maxSeedLookahead)
+
+	// Concurrent readers of an empty cache wait for a single fetch.
+	const readers = 8
+
+	done := make(chan error, readers)
+
+	for range readers {
+		go func() {
+			active, _, err := valCache.Get(t.Context())
+			if err == nil && len(active) != 1 {
+				err = errors.New("unexpected active validators")
+			}
+
+			done <- err
+		}()
+	}
+
+	require.Eventually(t, func() bool { return queried.Load() == 1 }, time.Second, time.Millisecond)
+	close(release)
+
+	for range readers {
+		require.NoError(t, <-done)
+	}
+
+	require.EqualValues(t, 1, queried.Load())
+}
+
+func TestValidatorCacheRefresh(t *testing.T) {
+	const epoch = 10
+
+	newCache := func(t *testing.T, validatorsFunc func() (beaconmock.ValidatorSet, error)) (*eth2wrap.ValidatorCache, *cacheClock) {
+		t.Helper()
+
 		eth2Cl, err := beaconmock.New(t.Context())
 		require.NoError(t, err)
 
-		// Create two validators pubkeys
-		pubkeys := []eth2p0.BLSPubKey{
-			testutil.RandomEth2PubKey(t),
-			testutil.RandomEth2PubKey(t),
+		eth2Cl.ValidatorsFunc = func(_ context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
+			require.Equal(t, "head", opts.State)
+
+			return validatorsFunc()
 		}
 
-		eth2Cl.ValidatorsFunc = func(ctx context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
-			switch opts.State {
-			case "1":
-				return beaconmock.ValidatorSet{
-					0: &eth2v1.Validator{
-						Index:  0,
-						Status: eth2v1.ValidatorStatePendingQueued,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[0],
-						},
-					},
-					1: &eth2v1.Validator{
-						Index:  1,
-						Status: eth2v1.ValidatorStateActiveOngoing,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[1],
-						},
-					},
-				}, nil
-			case "2":
-				return beaconmock.ValidatorSet{
-					0: &eth2v1.Validator{
-						Index:  0,
-						Status: eth2v1.ValidatorStateActiveOngoing,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[0],
-						},
-					},
-					1: &eth2v1.Validator{
-						Index:  1,
-						Status: eth2v1.ValidatorStateActiveOngoing,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[1],
-						},
-					},
-				}, nil
-			case "11":
-				return beaconmock.ValidatorSet{
-					0: &eth2v1.Validator{
-						Index:  0,
-						Status: eth2v1.ValidatorStatePendingQueued,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[0],
-						},
-					},
-					1: &eth2v1.Validator{
-						Index:  1,
-						Status: eth2v1.ValidatorStatePendingQueued,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[1],
-						},
-					},
-				}, nil
+		var clock cacheClock
+		clock.epoch.Store(epoch)
 
-			default:
-				return nil, errors.New("no slot found")
-			}
-		}
+		return eth2wrap.NewValidatorCache(eth2Cl, nil, clock.Epoch, maxSeedLookahead), &clock
+	}
 
-		valCache := eth2wrap.NewValidatorCache(eth2Cl, pubkeys)
-		ctx := t.Context()
+	t.Run("successful fetch", func(t *testing.T) {
+		activating := cacheValidator(t, 0, epoch+3, farFutureEpoch)
+		ongoing := cacheValidator(t, 1, 0, farFutureEpoch)
 
-		active, complete, refreshedBySlot, err := valCache.GetBySlot(ctx, 1)
+		var queried int
+
+		valCache, clock := newCache(t, func() (beaconmock.ValidatorSet, error) {
+			queried++
+
+			return beaconmock.ValidatorSet{0: activating, 1: ongoing}, nil
+		})
+
+		require.NoError(t, valCache.Refresh(t.Context()))
+
+		active, complete, err := valCache.Get(t.Context())
 		require.NoError(t, err)
-		require.Len(t, active, 1)
-		require.Equal(t, pubkeys[1], active[1])
+		require.Equal(t, eth2wrap.ActiveValidators{1: ongoing.Validator.PublicKey}, active)
 		require.Len(t, complete, 2)
-		require.True(t, refreshedBySlot)
 
-		active, complete, refreshedBySlot, err = valCache.GetBySlot(ctx, 2)
+		// The head state may be an epoch behind, so its validators hold for three more epochs.
+		clock.epoch.Store(epoch + 3)
+
+		active, _, err = valCache.Get(t.Context())
 		require.NoError(t, err)
 		require.Len(t, active, 2)
-		require.Len(t, complete, 2)
-		require.True(t, refreshedBySlot)
+		require.Equal(t, 1, queried)
 
-		active, complete, refreshedBySlot, err = valCache.GetBySlot(ctx, 11)
+		clock.epoch.Store(epoch + 4)
+
+		_, _, err = valCache.Get(t.Context())
 		require.NoError(t, err)
-		require.Empty(t, active)
-		require.Len(t, complete, 2)
-		require.True(t, refreshedBySlot)
-
-		_, _, refreshedBySlot, err = valCache.GetBySlot(ctx, 3)
-		require.Error(t, err)
-		require.False(t, refreshedBySlot)
+		require.Equal(t, 2, queried)
 	})
 
-	t.Run("fallback to head state", func(t *testing.T) {
-		// Create a mock client.
+	t.Run("failed fetch keeps validators", func(t *testing.T) {
+		fail := false
+
+		valCache, _ := newCache(t, func() (beaconmock.ValidatorSet, error) {
+			if fail {
+				return nil, errors.New("beacon node down")
+			}
+
+			return beaconmock.ValidatorSet{1: cacheValidator(t, 1, 0, farFutureEpoch)}, nil
+		})
+
+		require.NoError(t, valCache.Refresh(t.Context()))
+
+		fail = true
+
+		require.ErrorContains(t, valCache.Refresh(t.Context()), "beacon node down")
+
+		active, _, err := valCache.Get(t.Context())
+		require.NoError(t, err)
+		require.Len(t, active, 1)
+	})
+
+	t.Run("readers not blocked by fetch", func(t *testing.T) {
+		var (
+			fetching = make(chan struct{})
+			release  = make(chan struct{})
+			block    atomic.Bool
+		)
+
+		valCache, _ := newCache(t, func() (beaconmock.ValidatorSet, error) {
+			if block.Load() {
+				close(fetching)
+				<-release
+			}
+
+			return beaconmock.ValidatorSet{1: cacheValidator(t, 1, 0, farFutureEpoch)}, nil
+		})
+
+		_, _, err := valCache.Get(t.Context())
+		require.NoError(t, err)
+
+		block.Store(true)
+
+		done := make(chan error, 1)
+		go func() {
+			done <- valCache.Refresh(t.Context())
+		}()
+
+		<-fetching
+
+		// The cached validators are served while the beacon node is being queried.
+		active, _, err := valCache.Get(t.Context())
+		require.NoError(t, err)
+		require.Len(t, active, 1)
+
+		close(release)
+		require.NoError(t, <-done)
+	})
+
+	t.Run("nil validator", func(t *testing.T) {
+		valCache, _ := newCache(t, func() (beaconmock.ValidatorSet, error) {
+			return beaconmock.ValidatorSet{1: {Index: 1}}, nil
+		})
+
+		require.ErrorContains(t, valCache.Refresh(t.Context()), "validator data is nil")
+	})
+}
+
+func TestValidatorCacheReorg(t *testing.T) {
+	const epoch = 10
+
+	// newCache returns a cache refreshed in the epoch, so holding for the three epochs after it.
+	newCache := func(t *testing.T) (*eth2wrap.ValidatorCache, *cacheClock, *int) {
+		t.Helper()
+
 		eth2Cl, err := beaconmock.New(t.Context())
 		require.NoError(t, err)
 
-		// Create two validators pubkeys
-		pubkeys := []eth2p0.BLSPubKey{
-			testutil.RandomEth2PubKey(t),
-			testutil.RandomEth2PubKey(t),
+		var queried int
+
+		eth2Cl.ValidatorsFunc = func(context.Context, *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
+			queried++
+
+			return beaconmock.ValidatorSet{1: cacheValidator(t, 1, 0, farFutureEpoch)}, nil
 		}
 
-		eth2Cl.ValidatorsFunc = func(ctx context.Context, opts *eth2api.ValidatorsOpts) (map[eth2p0.ValidatorIndex]*eth2v1.Validator, error) {
-			switch opts.State {
-			case "head":
-				return beaconmock.ValidatorSet{
-					0: &eth2v1.Validator{
-						Index:  0,
-						Status: eth2v1.ValidatorStateActiveOngoing,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[0],
-						},
-					},
-					1: &eth2v1.Validator{
-						Index:  1,
-						Status: eth2v1.ValidatorStateActiveOngoing,
-						Validator: &eth2p0.Validator{
-							PublicKey: pubkeys[1],
-						},
-					},
-				}, nil
-			default:
-				return beaconmock.ValidatorSet{}, errors.New("no slot found")
-			}
-		}
+		var clock cacheClock
+		clock.epoch.Store(epoch)
 
-		valCache := eth2wrap.NewValidatorCache(eth2Cl, pubkeys)
-		ctx := t.Context()
+		valCache := eth2wrap.NewValidatorCache(eth2Cl, nil, clock.Epoch, maxSeedLookahead)
+		require.NoError(t, valCache.Refresh(t.Context()))
+		require.Equal(t, 1, queried)
 
-		active, complete, refreshedBySlot, err := valCache.GetBySlot(ctx, 1)
+		return valCache, &clock, &queried
+	}
+
+	// requireQueried requires the count of beacon node queries after getting the validators in the epoch.
+	requireQueried := func(t *testing.T, valCache *eth2wrap.ValidatorCache, clock *cacheClock, queried *int, getEpoch uint64, expect int) {
+		t.Helper()
+
+		clock.epoch.Store(getEpoch)
+
+		_, _, err := valCache.Get(t.Context())
 		require.NoError(t, err)
-		require.Len(t, active, 2)
-		require.Len(t, complete, 2)
-		require.False(t, refreshedBySlot)
+		require.Equal(t, expect, *queried)
+	}
+
+	t.Run("within epoch", func(t *testing.T) {
+		valCache, clock, queried := newCache(t)
+
+		valCache.InvalidateCache(t.Context(), epoch)
+
+		requireQueried(t, valCache, clock, queried, epoch+3, 1)
+	})
+
+	t.Run("through epoch boundaries", func(t *testing.T) {
+		valCache, clock, queried := newCache(t)
+
+		// The assignments of the epoch boundaries reorged through may differ on the new chain,
+		// those of the earliest take effect four epochs after the epoch reorged back to.
+		valCache.InvalidateCache(t.Context(), epoch-2)
+
+		requireQueried(t, valCache, clock, queried, epoch+2, 1)
+		requireQueried(t, valCache, clock, queried, epoch+3, 2)
+	})
+
+	t.Run("refresh restores", func(t *testing.T) {
+		valCache, clock, queried := newCache(t)
+
+		valCache.InvalidateCache(t.Context(), epoch-2)
+
+		// The validators fetched after the reorg hold for the three epochs after the refresh again.
+		require.NoError(t, valCache.Refresh(t.Context()))
+
+		requireQueried(t, valCache, clock, queried, epoch+3, 2)
+		requireQueried(t, valCache, clock, queried, epoch+4, 3)
+	})
+
+	t.Run("deep", func(t *testing.T) {
+		valCache, clock, queried := newCache(t)
+
+		// The validators of the current epoch can't be told from the cached ones anymore.
+		valCache.InvalidateCache(t.Context(), epoch-5)
+
+		requireQueried(t, valCache, clock, queried, epoch, 2)
 	})
 }
 
