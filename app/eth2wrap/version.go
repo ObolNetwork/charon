@@ -56,7 +56,8 @@ var (
 			clientTeku:       mustParseForkVersion("v26.11.1"),
 			clientLodestar:   mustParseForkVersion("v2.0.0"),
 			clientNimbus:     mustParseForkVersion("v26.11.2"),
-			clientPrysm:      mustParseForkVersion("v7.2.1"),
+			clientPrysm:      mustParseForkVersion("v7.4.0"),
+			clientGrandine:   mustParseForkVersion("v3.0.0-rc.5"),
 		},
 	}
 
@@ -67,7 +68,7 @@ var (
 			clientTeku:       mustParseForkVersion("v26.11.1"),
 			clientLodestar:   mustParseForkVersion("v2.0.0"),
 			clientNimbus:     mustParseForkVersion("v26.11.2"),
-			clientPrysm:      mustParseForkVersion("v7.2.1"),
+			clientPrysm:      mustParseForkVersion("v7.4.0"),
 		},
 	}
 
@@ -79,7 +80,7 @@ var (
 			"go-ethereum": mustParseForkVersion("v1.17.11"),
 			"erigon":      mustParseForkVersion("v3.8.3"),
 			"nethermind":  mustParseForkVersion("v2.3.0"),
-			"reth":        mustParseForkVersion("v2.7.0"),
+			"reth":        mustParseForkVersion("v2.12.0"),
 			"nimbus":      mustParseForkVersion("v0.4.5"),
 			"ethrex":      mustParseForkVersion("v33.0.0"),
 		},
