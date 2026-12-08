@@ -39,6 +39,23 @@ func TestFetchSlotsConfig(t *testing.T) {
 	require.EqualValues(t, 16, slotsPerEpoch)
 }
 
+func TestFetchMaxSeedLookahead(t *testing.T) {
+	eth2Cl, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	lookahead, err := eth2wrap.FetchMaxSeedLookahead(t.Context(), eth2Cl)
+	require.NoError(t, err)
+
+	// Matching beaconmock/static.json
+	require.EqualValues(t, 4, lookahead)
+
+	eth2Cl, err = beaconmock.New(t.Context(), beaconmock.WithSpecOverride("MAX_SEED_LOOKAHEAD", "0"))
+	require.NoError(t, err)
+
+	_, err = eth2wrap.FetchMaxSeedLookahead(t.Context(), eth2Cl)
+	require.ErrorContains(t, err, "zero max seed lookahead")
+}
+
 func TestFetchSlotTimingConfig(t *testing.T) {
 	eth2Cl, err := beaconmock.New(t.Context(),
 		beaconmock.WithSpecOverride("ATTESTATION_DUE_BPS", "2000"),
