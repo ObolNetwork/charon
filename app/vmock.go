@@ -42,19 +42,25 @@ func wireValidatorMock(ctx context.Context, conf Config, eth2Cl eth2wrap.Client,
 		return err
 	}
 
+	maxSeedLookahead, err := eth2wrap.FetchMaxSeedLookahead(ctx, eth2Cl)
+	if err != nil {
+		return err
+	}
+
 	slotOffsetFunc, err := core.NewSlotOffsetFunc(ctx, eth2Cl, forkSchedule)
 	if err != nil {
 		return err
 	}
 
-	vmock := validatormock.New(ctx, newVMockEth2Provider(conf, forkSchedule, pubshares), signer, pubshares, genesisTime, slotDuration, slotsPerEpoch, slotOffsetFunc, conf.BuilderAPI, conf.ProposerConfigSeed.BuilderURLs)
+	eth2Provider := newVMockEth2Provider(conf, forkSchedule, pubshares, currentEpochFunc(genesisTime, slotDuration, slotsPerEpoch), maxSeedLookahead)
+	vmock := validatormock.New(ctx, eth2Provider, signer, pubshares, genesisTime, slotDuration, slotsPerEpoch, slotOffsetFunc, conf.BuilderAPI, conf.ProposerConfigSeed.BuilderURLs)
 	sched.SubscribeSlots(vmock.SlotTicked)
 
 	return nil
 }
 
 // newVMockEth2Provider returns a function that returns a cached validator mock eth2 client.
-func newVMockEth2Provider(conf Config, forkSchedule func() eth2wrap.ForkForkSchedule, pubshares []eth2p0.BLSPubKey) func() (eth2wrap.Client, error) {
+func newVMockEth2Provider(conf Config, forkSchedule func() eth2wrap.ForkForkSchedule, pubshares []eth2p0.BLSPubKey, currentEpoch func() eth2p0.Epoch, maxSeedLookahead uint64) func() (eth2wrap.Client, error) {
 	var (
 		cached eth2wrap.Client
 		mu     sync.Mutex
@@ -93,8 +99,8 @@ func newVMockEth2Provider(conf Config, forkSchedule func() eth2wrap.ForkForkSche
 
 			cached = eth2wrap.AdaptEth2HTTP(eth2Http, nil, timeout)
 
-			valCache := eth2wrap.NewValidatorCache(cached, pubshares)
-			cached.SetValidatorCache(valCache.GetByHead)
+			valCache := eth2wrap.NewValidatorCache(cached, pubshares, currentEpoch, maxSeedLookahead)
+			cached.SetValidatorCache(valCache.Get)
 
 			dutiesCache := eth2wrap.NewDutiesCache(cached, []eth2p0.ValidatorIndex{}, forkSchedule)
 			cached.SetDutiesCache(dutiesCache.ProposerDutiesCache, dutiesCache.ProposerDutiesV2Cache, dutiesCache.AttesterDutiesCache, dutiesCache.SyncCommDutiesCache)

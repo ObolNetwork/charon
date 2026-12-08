@@ -50,8 +50,9 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 
 		initBuilderConfigMetrics(snap.builder)
 
-		s := &proposerConfigService{lock: lock, nodeIdx: nodeIdx, path: path, changes: changes}
+		s := &proposerConfigService{lock: lock, nodeIdx: nodeIdx, path: path, changes: changes, builderAPI: conf.BuilderAPI}
 		s.current.Store(snap)
+		warnBuilderAPIWithoutBuilders(ctx, conf.BuilderAPI, snap)
 
 		return s, nil
 	}
@@ -301,6 +302,21 @@ func warnUnsignedProposerConfigAfterGloas(ctx context.Context, gloasActive func(
 	}
 
 	log.Warn(ctx, "Proposer config file is unsigned, agree on it cluster-wide with "+proposerConfigEditCmd, nil)
+}
+
+// warnBuilderAPIWithoutBuilders warns if the builder API is enabled but the proposer config has no builders.
+func warnBuilderAPIWithoutBuilders(ctx context.Context, builderAPI bool, snap *proposerConfigSnapshot) {
+	if !builderAPI || len(snap.hosts) > 0 {
+		return
+	}
+
+	if snap.doc.Revision == 0 {
+		log.Warn(ctx, "Builder API enabled without builders in the proposer config, set proposer-config-builder-urls and delete the unsigned file to regenerate it", nil)
+
+		return
+	}
+
+	log.Warn(ctx, "Builder API enabled without builders in the proposer config, add them with "+proposerConfigEditCmd+" --builder-urls", nil)
 }
 
 // revisionFields returns the log fields identifying the document's revision.

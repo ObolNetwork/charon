@@ -195,6 +195,54 @@ func TestNewProposerConfigServiceInitial(t *testing.T) {
 	})
 }
 
+func TestNewProposerConfigServiceBuilderAPIWithoutBuilders(t *testing.T) {
+	const warning = "Builder API enabled without builders in the proposer config"
+
+	builder := &proposerconfig.Builder{
+		MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0",
+		Builders: []proposerconfig.BuilderEntry{{URL: "https://a.example.com"}},
+	}
+
+	tests := []struct {
+		name       string
+		builderAPI bool
+		urls       []string                // Seeds the file written on start, without file.
+		file       *proposerconfig.Builder // Signed revision 1 builder, if file.
+		signed     bool
+		want       string // Part of the warning, empty if none.
+	}{
+		{name: "initial without builders", builderAPI: true, want: "set proposer-config-builder-urls"},
+		{name: "initial with builders", builderAPI: true, urls: []string{"https://a.example.com"}},
+		{name: "initial without builder api", builderAPI: false},
+		{name: "signed without builders", builderAPI: true, signed: true, want: "add them with " + editCmd + " --builder-urls"},
+		{name: "signed with builders", builderAPI: true, signed: true, file: builder},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPCFixture(t)
+			f.conf.BuilderAPI = tt.builderAPI
+			f.conf.ProposerConfigSeed.BuilderURLs = tt.urls
+
+			if tt.signed {
+				f.write(t, f.doc(t, 1, 60_000_000, tt.file, 0, 1, 3))
+			}
+
+			_, err := f.load(t, false)
+			require.NoError(t, err)
+
+			logs := f.logs.String()
+			if tt.want == "" {
+				require.NotContains(t, logs, warning)
+				return
+			}
+
+			require.Contains(t, logs, warning+", "+tt.want)
+			require.Equal(t, 1, strings.Count(logs, `msg="`+warning), logs)
+		})
+	}
+}
+
 func TestNewProposerConfigServiceRevision0Drift(t *testing.T) {
 	f := newPCFixture(t)
 	f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://a.example.com"}

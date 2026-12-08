@@ -15,7 +15,7 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
   go build -o promrated github.com/obolnetwork/charon/testutil/promrated/promrated
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 COPY --from=builder /app/promrated /app/promrated
 

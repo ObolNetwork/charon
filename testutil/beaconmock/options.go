@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	stdlog "log"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httputil"
@@ -115,8 +116,10 @@ var ValidatorSetA = ValidatorSet{
 		Validator: &eth2p0.Validator{
 			PublicKey:                  mustPKFromHex("0x914cff835a769156ba43ad50b931083c2dadd94e8359ce394bc7a3e06424d0214922ddf15f81640530b9c25c0bc0d490"),
 			EffectiveBalance:           1,
-			ActivationEligibilityEpoch: 1,
-			ActivationEpoch:            2,
+			ActivationEligibilityEpoch: 0,
+			ActivationEpoch:            0,
+			ExitEpoch:                  math.MaxUint64, // FAR_FUTURE_EPOCH
+			WithdrawableEpoch:          math.MaxUint64, // FAR_FUTURE_EPOCH
 			WithdrawalCredentials:      []byte("12345678901234567890123456789012"),
 		},
 	},
@@ -127,8 +130,10 @@ var ValidatorSetA = ValidatorSet{
 		Validator: &eth2p0.Validator{
 			PublicKey:                  mustPKFromHex("0x8dae41352b69f2b3a1c0b05330c1bf65f03730c520273028864b11fcb94d8ce8f26d64f979a0ee3025467f45fd2241ea"),
 			EffectiveBalance:           2,
-			ActivationEligibilityEpoch: 2,
-			ActivationEpoch:            3,
+			ActivationEligibilityEpoch: 0,
+			ActivationEpoch:            0,
+			ExitEpoch:                  math.MaxUint64, // FAR_FUTURE_EPOCH
+			WithdrawableEpoch:          math.MaxUint64, // FAR_FUTURE_EPOCH
 			WithdrawalCredentials:      []byte("12345678901234567890123456789012"),
 		},
 	},
@@ -139,8 +144,10 @@ var ValidatorSetA = ValidatorSet{
 		Validator: &eth2p0.Validator{
 			PublicKey:                  mustPKFromHex("0x8ee91545183c8c2db86633626f5074fd8ef93c4c9b7a2879ad1768f600c5b5906c3af20d47de42c3b032956fa8db1a76"),
 			EffectiveBalance:           3,
-			ActivationEligibilityEpoch: 3,
-			ActivationEpoch:            4,
+			ActivationEligibilityEpoch: 0,
+			ActivationEpoch:            0,
+			ExitEpoch:                  math.MaxUint64, // FAR_FUTURE_EPOCH
+			WithdrawableEpoch:          math.MaxUint64, // FAR_FUTURE_EPOCH
 			WithdrawalCredentials:      []byte("12345678901234567890123456789012"),
 		},
 	},

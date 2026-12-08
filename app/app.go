@@ -519,6 +519,11 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 
 	currentEpoch := currentEpochFunc(genesis, slotDur, slotsPerEpoch)
 
+	maxSeedLookahead, err := eth2wrap.FetchMaxSeedLookahead(ctx, eth2Cl)
+	if err != nil {
+		return err
+	}
+
 	gloasActive := func() bool { return forkSchedule().Active(eth2wrap.Gloas, currentEpoch()) }
 
 	pcSvc, err := newProposerConfigService(ctx, conf, *lock, nodeIdx, builderRegSvc.FeeRecipient, gloasActive)
@@ -575,76 +580,24 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 		return prepareProposers(ctx, slot)
 	})
 
-	// Setup validator cache, refreshing it every epoch.
-	valCache := eth2wrap.NewValidatorCache(eth2Cl, eth2Pubkeys)
-	eth2Cl.SetValidatorCache(valCache.GetByHead)
+	// Setup validator cache. It derives each epoch's validators from those last fetched, which are
+	// refreshed once an epoch.
+	valCache := eth2wrap.NewValidatorCache(eth2Cl, eth2Pubkeys, currentEpoch, maxSeedLookahead)
+	eth2Cl.SetValidatorCache(valCache.Get)
+	sseListener.SubscribeChainReorgEvent(valCache.InvalidateCache)
 
-	firstCacheRefresh := true
-	refreshedBySlot := true
+	sched.SubscribeSlots(valCacheRefresher(valCache.Refresh))
 
-	// Setup duties cache, refreshing it every epoch.
+	// Setup duties cache, updating it every epoch.
 	var dutiesCache *eth2wrap.DutiesCache
 	if !featureset.Enabled(featureset.DisableDutiesCache) {
 		dutiesCache = eth2wrap.NewDutiesCache(eth2Cl, []eth2p0.ValidatorIndex{}, forkSchedule)
 		eth2Cl.SetDutiesCache(dutiesCache.ProposerDutiesCache, dutiesCache.ProposerDutiesV2Cache, dutiesCache.AttesterDutiesCache, dutiesCache.SyncCommDutiesCache)
 		sseListener.SubscribeChainReorgEvent(dutiesCache.InvalidateCache)
 		sseListener.SetDutiesDependentRootFunc(dutiesCache.AttesterDutiesDependentRoot)
+
+		sched.SubscribeSlots(dutiesCacheUpdater(dutiesCache.Trim, dutiesCache.UpdateActiveValIndices, valCache.Get))
 	}
-
-	var fvcrLock sync.RWMutex
-
-	shouldUpdateCache := func(slot core.Slot, lock *sync.RWMutex) bool {
-		lock.RLock()
-		defer lock.RUnlock()
-
-		if !slot.FirstInEpoch() && !firstCacheRefresh && refreshedBySlot {
-			return false
-		}
-
-		return true
-	}
-
-	sched.SubscribeSlots(func(ctx context.Context, slot core.Slot) error {
-		if !shouldUpdateCache(slot, &fvcrLock) {
-			return nil
-		}
-
-		fvcrLock.Lock()
-		defer fvcrLock.Unlock()
-
-		ctx = log.WithCtx(ctx, z.Bool("first_refresh", firstCacheRefresh))
-
-		log.Info(ctx, "Refreshing validator cache")
-
-		// If not refreshed by slot previously then fetch the first slot of the epoch
-		var slotToFetch uint64
-		if !refreshedBySlot {
-			slotToFetch = slot.Epoch() * slot.SlotsPerEpoch
-		} else {
-			slotToFetch = slot.Slot
-		}
-
-		valCache.Trim()
-
-		if !featureset.Enabled(featureset.DisableDutiesCache) {
-			dutiesCache.Trim(eth2p0.Epoch(slot.Epoch()))
-		}
-
-		activeValidators, _, refresh, err := valCache.GetBySlot(ctx, slotToFetch)
-		if err != nil {
-			log.Error(ctx, "Failed to refresh validator cache", err)
-			return err
-		}
-
-		if !featureset.Enabled(featureset.DisableDutiesCache) {
-			dutiesCache.UpdateActiveValIndices(activeValidators.Indices())
-		}
-
-		refreshedBySlot = refresh
-		firstCacheRefresh = false
-
-		return nil
-	})
 
 	gaterFunc, err := core.NewDutyGater(ctx, eth2Cl)
 	if err != nil {
@@ -739,7 +692,7 @@ func wireCoreWorkflow(ctx context.Context, life *lifecycle.Manager, conf Config,
 
 	aggSigDB := aggsigdb.NewMemDB(deadlinerFunc("aggsigdb"))
 
-	submissionEth2Cl.SetValidatorCache(valCache.GetByHead)
+	submissionEth2Cl.SetValidatorCache(valCache.Get)
 
 	if !featureset.Enabled(featureset.DisableDutiesCache) {
 		submissionEth2Cl.SetDutiesCache(dutiesCache.ProposerDutiesCache, dutiesCache.ProposerDutiesV2Cache, dutiesCache.AttesterDutiesCache, dutiesCache.SyncCommDutiesCache)
@@ -972,6 +925,92 @@ func calculateTrackerDelay(ctx context.Context, cl eth2wrap.Client, now time.Tim
 	}
 
 	return maxDelayTimeSlot, nil
+}
+
+// valCacheRefresher returns a slot subscriber that refreshes the validator cache once an epoch,
+// retrying in the following slots if it fails.
+func valCacheRefresher(refresh func(context.Context) error) func(context.Context, core.Slot) error {
+	var (
+		mu             sync.Mutex
+		refreshedEpoch uint64
+		refreshed      bool
+	)
+
+	return func(ctx context.Context, slot core.Slot) error {
+		if !valCacheRefreshSlot(slot) {
+			return nil
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		// Also skips a slot of an earlier epoch, of a refresh that was held up.
+		if refreshed && refreshedEpoch >= slot.Epoch() {
+			return nil
+		}
+
+		// Refresh late in the slot, when the beacon node is done processing its block.
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Until(slot.Time.Add(slot.SlotDuration * 5 / 6))):
+		}
+
+		log.Info(ctx, "Refreshing validator cache")
+
+		err := refresh(ctx)
+		if err != nil {
+			return errors.Wrap(err, "refresh validator cache")
+		}
+
+		refreshedEpoch = slot.Epoch()
+		refreshed = true
+
+		return nil
+	}
+}
+
+// dutiesCacheUpdater returns a slot subscriber that trims the duties cache and updates its active
+// validator indices in the first slot of each epoch, and in the first slot it is called for.
+func dutiesCacheUpdater(trim func(eth2p0.Epoch), update func([]eth2p0.ValidatorIndex),
+	validators func(context.Context) (eth2wrap.ActiveValidators, eth2wrap.CompleteValidators, error),
+) func(context.Context, core.Slot) error {
+	var (
+		mu      sync.Mutex
+		updated bool
+	)
+
+	return func(ctx context.Context, slot core.Slot) error {
+		// Slots are handled concurrently, an update must not be overtaken by the next one.
+		mu.Lock()
+		defer mu.Unlock()
+
+		if !slot.FirstInEpoch() && updated {
+			return nil
+		}
+
+		trim(eth2p0.Epoch(slot.Epoch()))
+
+		active, _, err := validators(ctx)
+		if err != nil {
+			updated = false
+			return errors.Wrap(err, "update duties cache")
+		}
+
+		update(active.Indices())
+
+		updated = true
+
+		return nil
+	}
+}
+
+// valCacheRefreshSlot returns true if the validator cache may be refreshed in the slot: not in the
+// first two slots and the last slot of an epoch, when beacon nodes are busy with the epoch transition.
+func valCacheRefreshSlot(slot core.Slot) bool {
+	idx := slot.Slot % slot.SlotsPerEpoch
+
+	return idx >= 2 && idx+1 < slot.SlotsPerEpoch
 }
 
 // currentEpochFunc returns a function returning the current epoch per the genesis time and slot config.

@@ -47,6 +47,8 @@ type proposerConfigService struct {
 	changes <-chan struct{}
 	// reloads counts the file changes attempted to reload.
 	reloads atomic.Int64
+	// builderAPI is whether charon run has the builder API enabled, which expects builders in the config.
+	builderAPI bool
 }
 
 // Document returns the current document.
@@ -153,6 +155,7 @@ func (s *proposerConfigService) reload(ctx context.Context) {
 	initBuilderConfigMetrics(snap.builder)
 	s.current.Store(snap)
 	log.Info(ctx, "Proposer config reloaded", revisionFields(doc)...)
+	warnBuilderAPIWithoutBuilders(ctx, s.builderAPI, snap)
 }
 
 // newProposerConfigSnapshot derives the values consumers read from the document.

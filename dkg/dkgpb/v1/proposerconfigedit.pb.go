@@ -24,14 +24,14 @@ const (
 // MsgProposerConfigEdit is one node's message of a proposer config edit round. A request only sets round.
 type MsgProposerConfigEdit struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// round is 1 for the current revision exchange and 2 for the proposal exchange.
+	// round is 1 for the current revision exchange and 2 for the candidate exchange.
 	Round uint32 `protobuf:"varint,1,opt,name=round,proto3" json:"round,omitempty"`
 	// current_revision is the sender's current proposer config document (JSON), with its revision and signatures,
 	// or the unsigned revision 0 document derived from the lock without a file. Round 1 only.
 	CurrentRevision []byte `protobuf:"bytes,2,opt,name=current_revision,json=currentRevision,proto3" json:"current_revision,omitempty"`
-	// proposal is the next revision the sender proposes (JSON). Round 2 only.
-	Proposal []byte `protobuf:"bytes,3,opt,name=proposal,proto3" json:"proposal,omitempty"`
-	// signature is the sender's signature of the proposal. Round 2 only.
+	// candidate is the next revision the sender proposes (JSON). Round 2 only.
+	Candidate []byte `protobuf:"bytes,3,opt,name=candidate,proto3" json:"candidate,omitempty"`
+	// signature is the sender's signature of the candidate. Round 2 only.
 	Signature []byte `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`
 	// participants are the peer IDs of the operators the sender runs the ceremony with, sorted. Round 1 only.
 	Participants  []string `protobuf:"bytes,5,rep,name=participants,proto3" json:"participants,omitempty"`
@@ -83,9 +83,9 @@ func (x *MsgProposerConfigEdit) GetCurrentRevision() []byte {
 	return nil
 }
 
-func (x *MsgProposerConfigEdit) GetProposal() []byte {
+func (x *MsgProposerConfigEdit) GetCandidate() []byte {
 	if x != nil {
-		return x.Proposal
+		return x.Candidate
 	}
 	return nil
 }
@@ -108,11 +108,11 @@ var File_dkg_dkgpb_v1_proposerconfigedit_proto protoreflect.FileDescriptor
 
 const file_dkg_dkgpb_v1_proposerconfigedit_proto_rawDesc = "" +
 	"\n" +
-	"%dkg/dkgpb/v1/proposerconfigedit.proto\x12\fdkg.dkgpb.v1\"\xb6\x01\n" +
+	"%dkg/dkgpb/v1/proposerconfigedit.proto\x12\fdkg.dkgpb.v1\"\xb8\x01\n" +
 	"\x15MsgProposerConfigEdit\x12\x14\n" +
 	"\x05round\x18\x01 \x01(\rR\x05round\x12)\n" +
-	"\x10current_revision\x18\x02 \x01(\fR\x0fcurrentRevision\x12\x1a\n" +
-	"\bproposal\x18\x03 \x01(\fR\bproposal\x12\x1c\n" +
+	"\x10current_revision\x18\x02 \x01(\fR\x0fcurrentRevision\x12\x1c\n" +
+	"\tcandidate\x18\x03 \x01(\fR\tcandidate\x12\x1c\n" +
 	"\tsignature\x18\x04 \x01(\fR\tsignature\x12\"\n" +
 	"\fparticipants\x18\x05 \x03(\tR\fparticipantsB,Z*github.com/obolnetwork/charon/dkg/dkgpb/v1b\x06proto3"
 
