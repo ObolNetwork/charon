@@ -51,7 +51,7 @@ const (
 	noBuildersFlag            = "no-builders"
 )
 
-// proposerChangeFlagNames are the change flags, excluded by a proposal file.
+// proposerChangeFlagNames are the change flags, excluded by a candidate proposer config file.
 var proposerChangeFlagNames = []string{
 	validatorPublicKeysFlag, feeRecipientAddressesFlag, allValidatorsFlag, gasLimitFlag, builderURLsFlag,
 	builderMinBidFlag, builderBoostFactorFlag, builderMaxPaymentFlag, noBuildersFlag,
@@ -86,38 +86,39 @@ func markHidden(fs *pflag.FlagSet, names ...string) {
 
 func newProposerEditCmd(runFunc func(context.Context, io.Writer, dkg.ProposerConfigEditConfig) error) *cobra.Command {
 	var (
-		config dkg.ProposerConfigEditConfig
-		flags  proposerChangeFlags
-		yes    bool
+		config        dkg.ProposerConfigEditConfig
+		flags         proposerChangeFlags
+		yes           bool
+		candidateFile string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "edit [proposal file or URL]",
+		Use:   "edit",
 		Short: "Change the cluster's proposer config in a ceremony all operators run at the same time",
 		Long: "Changes the fee recipients, gas limit or builders in the cluster's proposer config file. " +
 			"It is a ceremony, like a DKG: one operator running it alone changes nothing. Agree on a time with the other operators, then all participating operators run this command " +
-			"at the same time and with the same change: a proposal file written with charon alpha proposer prepare (a path or an HTTP URL), or the equal change flags. " +
+			"at the same time and with the same change: a candidate proposer config file written with charon alpha proposer prepare, passed with --candidate-proposer-config-file, or the equal change flags. " +
 			"The command waits for the others to join. Each operator confirms the change before signing it, then all agree on the new revision and each writes it with the collected signatures. " +
 			"Afterwards rerun charon alpha validator config and restart the validator client to apply it: a restart alone keeps the old settings.",
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := log.InitLogger(config.DKGConfig.Log); err != nil {
 				return err
 			}
 
 			routeLibP2PLogs() // Route libp2p logging to charon logger
 
-			if len(args) == 1 {
+			if candidateFile != "" {
 				if slices.ContainsFunc(proposerChangeFlagNames, cmd.Flags().Changed) {
-					return errors.New("a proposal file excludes the change flags")
+					return errors.New("a candidate proposer config file excludes the change flags")
 				}
 
-				proposal, err := loadProposal(cmd.Context(), args[0])
+				candidate, err := loadCandidate(cmd.Context(), candidateFile)
 				if err != nil {
 					return err
 				}
 
-				config.Proposal = &proposal
+				config.Candidate = &candidate
 			} else {
 				delta, err := flags.delta(cmd)
 				if err != nil {
@@ -141,6 +142,7 @@ func newProposerEditCmd(runFunc func(context.Context, io.Writer, dkg.ProposerCon
 
 	f := cmd.Flags()
 	flags.bind(f)
+	f.StringVar(&candidateFile, "candidate-proposer-config-file", "", "The path to a candidate proposer config file written with charon alpha proposer prepare or an HTTP URL, in place of the change flags.")
 	f.BoolVar(&yes, "yes", false, "Sign the change without asking to confirm it, for scripts.")
 	f.BoolVar(&config.DKGConfig.Publish, "publish", false, "Publish the new revision to the Obol API, where charon alpha proposer fetch fetches it from.")
 	bindProposerAPIFlags(f, &config.DKGConfig.PublishAddr, &config.DKGConfig.PublishTimeout)
@@ -164,23 +166,23 @@ func newProposerEditCmd(runFunc func(context.Context, io.Writer, dkg.ProposerCon
 	return cmd
 }
 
-// loadProposal returns the unsigned revision of the proposal file at the path or URL.
-func loadProposal(ctx context.Context, source string) (proposerconfig.Document, error) {
+// loadCandidate returns the unsigned revision of the candidate proposer config file at the path or URL.
+func loadCandidate(ctx context.Context, source string) (proposerconfig.Document, error) {
 	if validURI(source) && !strings.HasPrefix(source, httpsScheme) {
-		log.Warn(ctx, "Proposal file URL does not use https protocol", nil, z.Str("addr", log.RedactURL(source, false)))
+		log.Warn(ctx, "Candidate proposer config file URL does not use https protocol", nil, z.Str("addr", log.RedactURL(source, false)))
 	}
 
 	b, err := readFileOrURL(ctx, source)
 	if err != nil {
-		return proposerconfig.Document{}, errors.Wrap(err, "read proposal file")
+		return proposerconfig.Document{}, errors.Wrap(err, "read candidate proposer config file")
 	}
 
-	doc, err := proposerconfig.ParseProposal(b)
+	doc, err := proposerconfig.ParseCandidate(b)
 	if err != nil {
-		return proposerconfig.Document{}, errors.Wrap(err, "parse proposal file")
+		return proposerconfig.Document{}, errors.Wrap(err, "parse candidate proposer config file")
 	}
 
-	log.Info(ctx, "Proposal file loaded", z.Str("source", log.RedactURL(source, false)), z.U64("revision", doc.Revision))
+	log.Info(ctx, "Candidate proposer config file loaded", z.Str("source", log.RedactURL(source, false)), z.U64("revision", doc.Revision))
 
 	return doc, nil
 }

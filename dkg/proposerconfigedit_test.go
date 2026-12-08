@@ -48,8 +48,8 @@ func TestEditAllAgree(t *testing.T) {
 	before := readProposerConfigFiles(t, clusterDir, n)
 	relayAddr := relay.StartRelay(t.Context(), t)
 
-	// Node 0 writes the proposal file; half of the operators pass it, the others the equal change flags.
-	proposal := writeTestProposal(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
+	// Node 0 writes the candidate proposer config file; half of the operators pass it, the others the equal change flags.
+	candidate := writeTestCandidate(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
 	requireFilesUnchanged(t, clusterDir, before)
 
 	var confs []dkg.ProposerConfigEditConfig
@@ -58,7 +58,7 @@ func TestEditAllAgree(t *testing.T) {
 		conf := editTestConfig(t, relayAddr, clusterDir, i, proposerconfig.Delta{GasLimit: 60_000_000})
 		if i >= n/2 {
 			conf.Delta = proposerconfig.Delta{}
-			conf.Proposal = &proposal
+			conf.Candidate = &candidate
 		}
 
 		confs = append(confs, conf)
@@ -135,7 +135,7 @@ func TestEditPublish(t *testing.T) {
 	requireGasLimit(t, got, 60_000_000)
 }
 
-func TestEditProposalMismatch(t *testing.T) {
+func TestEditCandidateMismatch(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -161,7 +161,7 @@ func TestEditProposalMismatch(t *testing.T) {
 	_, errs := runEdits(confs)
 
 	for i := range n {
-		// Diffs read from this node's proposal to the peer's.
+		// Diffs read from this node's candidate to the peer's.
 		if i == deviant {
 			require.ErrorContains(t, errs[i], "proposed a different document", "node %d", i)
 			require.ErrorContains(t, errs[i], "default.gas_limit: 70000000 -> 60000000", "node %d", i)
@@ -250,10 +250,10 @@ func TestEditThreshold(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before[absent], absentFile)
 
-	// The absent operator joins the next edit, adopting the signed revision 1 as its base. It passes a proposal
+	// The absent operator joins the next edit, adopting the signed revision 1 as its base. It passes a candidate
 	// file for revision 2, ahead of its local revision 0.
-	proposal := writeTestProposal(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 80_000_000})
-	require.Equal(t, uint64(2), proposal.Revision)
+	candidate := writeTestCandidate(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 80_000_000})
+	require.Equal(t, uint64(2), candidate.Revision)
 
 	confs = nil
 
@@ -264,7 +264,7 @@ func TestEditThreshold(t *testing.T) {
 		conf := editTestConfig(t, relayAddr, clusterDir, i, proposerconfig.Delta{GasLimit: 80_000_000})
 		if i == absent {
 			conf.Delta = proposerconfig.Delta{}
-			conf.Proposal = &proposal
+			conf.Candidate = &candidate
 		}
 
 		conf.Confirm = func(_ context.Context, change dkg.ProposerConfigChange) error {
@@ -302,9 +302,9 @@ func TestEditThreshold(t *testing.T) {
 	require.Equal(t, []int{0, 1, 2}, adopted.SignerIndexes())
 }
 
-// TestEditProposalAhead verifies a proposal file ahead of the cluster fails when no operator holds a newer signed
+// TestEditCandidateAhead verifies a candidate proposer config file ahead of the cluster fails when no operator holds a newer signed
 // revision to adopt.
-func TestEditProposalAhead(t *testing.T) {
+func TestEditCandidateAhead(t *testing.T) {
 	const (
 		n     = editNodes
 		ahead = 1
@@ -314,8 +314,8 @@ func TestEditProposalAhead(t *testing.T) {
 	before := readProposerConfigFiles(t, clusterDir, n)
 	relayAddr := relay.StartRelay(t.Context(), t)
 
-	proposal := writeTestProposal(t, clusterDir, ahead, proposerconfig.Delta{GasLimit: 60_000_000})
-	proposal.Revision = 2
+	candidate := writeTestCandidate(t, clusterDir, ahead, proposerconfig.Delta{GasLimit: 60_000_000})
+	candidate.Revision = 2
 
 	// The other operators are stopped once the ahead one fails, instead of waiting for it until their timeout.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -336,7 +336,7 @@ func TestEditProposalAhead(t *testing.T) {
 	}
 
 	conf := editTestConfig(t, relayAddr, clusterDir, ahead, proposerconfig.Delta{})
-	conf.Proposal = &proposal
+	conf.Candidate = &candidate
 
 	_, err := dkg.RunProposerConfigEdit(t.Context(), conf)
 
@@ -482,15 +482,15 @@ func TestEditInvalidPeerCurrent(t *testing.T) {
 	proposedCfg, err := proposerconfig.Apply(lock, cfg, delta)
 	require.NoError(t, err)
 
-	proposal := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 1, Config: proposedCfg}
+	candidate := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 1, Config: proposedCfg}
 
-	proposalJSON, err := proposerconfig.Marshal(proposal)
+	candidateJSON, err := proposerconfig.Marshal(candidate)
 	require.NoError(t, err)
 
 	key, err := k1util.Load(p2p.KeyPath(nodeDir(clusterDir, hostile)))
 	require.NoError(t, err)
 
-	sig, err := proposerconfig.Sign(proposal, key)
+	sig, err := proposerconfig.Sign(candidate, key)
 	require.NoError(t, err)
 
 	peers, err := lock.Peers()
@@ -505,7 +505,7 @@ func TestEditInvalidPeerCurrent(t *testing.T) {
 
 	hostileMsgs := map[uint32]*dkgpb.MsgProposerConfigEdit{
 		1: {Round: 1, CurrentRevision: forgedJSON, Participants: participants},
-		2: {Round: 2, Proposal: proposalJSON, Signature: sig},
+		2: {Round: 2, Candidate: candidateJSON, Signature: sig},
 	}
 
 	var confs []dkg.ProposerConfigEditConfig
@@ -725,62 +725,62 @@ func TestEditRejectedBeforeNetworking(t *testing.T) {
 	}
 }
 
-// TestEditProposalFile verifies the proposal file checks made before any networking.
-func TestEditProposalFile(t *testing.T) {
+// TestEditCandidateFile verifies the candidate proposer config file checks made before any networking.
+func TestEditCandidateFile(t *testing.T) {
 	clusterDir, lock, cfg := setupEditCluster(t)
 
 	gasLimit, err := cfg.GasLimit()
 	require.NoError(t, err)
 
-	proposal := writeTestProposal(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
+	candidate := writeTestCandidate(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
 
 	t.Run("existing file is not overwritten", func(t *testing.T) {
-		conf := proposalTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 70_000_000})
+		conf := candidateTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 70_000_000})
 		require.NoError(t, os.WriteFile(conf.OutputFile, []byte("{}"), 0o600))
 
-		_, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+		_, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 		require.ErrorIs(t, err, os.ErrExist)
 	})
 
 	t.Run("unusable change is not written", func(t *testing.T) {
-		conf := proposalTestConfig(t, clusterDir, 0, proposerconfig.Delta{BuilderURLs: []string{"https://bücher.example"}})
+		conf := candidateTestConfig(t, clusterDir, 0, proposerconfig.Delta{BuilderURLs: []string{"https://bücher.example"}})
 
-		_, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+		_, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 		require.ErrorContains(t, err, "no ASCII hostname")
 		require.NoFileExists(t, conf.OutputFile)
 	})
 
 	t.Run("no change is not written", func(t *testing.T) {
-		conf := proposalTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: gasLimit})
+		conf := candidateTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: gasLimit})
 
-		_, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+		_, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 		require.ErrorIs(t, err, proposerconfig.ErrNoChange)
 		require.NoFileExists(t, conf.OutputFile)
 	})
 
 	t.Run("missing proposer config file", func(t *testing.T) {
-		conf := proposalTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
+		conf := candidateTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
 		conf.ProposerConfigFile = path.Join(t.TempDir(), "proposer-config.json")
 
-		_, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+		_, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 		require.ErrorContains(t, err, "proposer config file not found")
 		require.NoFileExists(t, conf.OutputFile)
 	})
 
 	t.Run("any node's file without its key", func(t *testing.T) {
-		conf := proposalTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
+		conf := candidateTestConfig(t, clusterDir, 0, proposerconfig.Delta{GasLimit: 60_000_000})
 		conf.ProposerConfigFile = proposerconfig.FilePath(nodeDir(clusterDir, 2))
 
-		change, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+		change, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 		require.NoError(t, err)
-		require.Equal(t, proposal.Revision, change.Revision)
+		require.Equal(t, candidate.Revision, change.Revision)
 
 		b, err := os.ReadFile(conf.OutputFile)
 		require.NoError(t, err)
 
-		doc, err := proposerconfig.ParseProposal(b)
+		doc, err := proposerconfig.ParseCandidate(b)
 		require.NoError(t, err)
-		same, err := proposerconfig.SameConfig(proposal.Config, doc.Config)
+		same, err := proposerconfig.SameConfig(candidate.Config, doc.Config)
 		require.NoError(t, err)
 		require.True(t, same)
 	})
@@ -816,11 +816,11 @@ func TestEditProposalFile(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			doc := proposal
+			doc := candidate
 			test.mutate(&doc)
 
 			conf := editTestConfig(t, "", clusterDir, 0, proposerconfig.Delta{})
-			conf.Proposal = &doc
+			conf.Candidate = &doc
 			networked := failOnNetworking(&conf)
 
 			_, err := dkg.RunProposerConfigEdit(t.Context(), conf)
@@ -859,38 +859,38 @@ func TestEditConfirm(t *testing.T) {
 	require.Contains(t, got.Diff[0], "60000000")
 }
 
-// writeTestProposal writes the proposal file of the delta from node n's files and returns it parsed.
-func writeTestProposal(t *testing.T, clusterDir string, n int, delta proposerconfig.Delta) proposerconfig.Document {
+// writeTestCandidate writes the candidate proposer config file of the delta from node n's files and returns it parsed.
+func writeTestCandidate(t *testing.T, clusterDir string, n int, delta proposerconfig.Delta) proposerconfig.Document {
 	t.Helper()
 
-	conf := proposalTestConfig(t, clusterDir, n, delta)
+	conf := candidateTestConfig(t, clusterDir, n, delta)
 
-	change, err := dkg.WriteProposerConfigProposal(t.Context(), conf)
+	change, err := dkg.WriteProposerConfigCandidate(t.Context(), conf)
 	require.NoError(t, err)
 	require.NotEmpty(t, change.Diff)
 
 	b, err := os.ReadFile(conf.OutputFile)
 	require.NoError(t, err)
 
-	doc, err := proposerconfig.ParseProposal(b)
+	doc, err := proposerconfig.ParseCandidate(b)
 	require.NoError(t, err)
 	require.Equal(t, change.Revision, doc.Revision)
 
 	return doc
 }
 
-// proposalTestConfig returns the config writing a proposal file from node n's lock and proposer config file.
-func proposalTestConfig(t *testing.T, clusterDir string, n int, delta proposerconfig.Delta) dkg.ProposerConfigProposalConfig {
+// candidateTestConfig returns the config writing a candidate proposer config file from node n's lock and proposer config file.
+func candidateTestConfig(t *testing.T, clusterDir string, n int, delta proposerconfig.Delta) dkg.ProposerConfigCandidateConfig {
 	t.Helper()
 
 	ndir := nodeDir(clusterDir, n)
 
-	return dkg.ProposerConfigProposalConfig{
+	return dkg.ProposerConfigCandidateConfig{
 		LockFilePath:       path.Join(ndir, clusterLockFile),
 		ProposerConfigFile: proposerconfig.FilePath(ndir),
 		OverridesFile:      overridesPath(ndir),
 		Delta:              delta,
-		OutputFile:         path.Join(t.TempDir(), "proposal.json"),
+		OutputFile:         path.Join(t.TempDir(), "candidate.json"),
 	}
 }
 

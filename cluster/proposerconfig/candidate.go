@@ -11,15 +11,15 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 )
 
-// ParseProposal returns the unsigned revision held by a proposal file, its config as written in the file.
-func ParseProposal(b []byte) (Document, error) {
+// ParseCandidate returns the unsigned revision held by a candidate proposer config file, its config as written in the file.
+func ParseCandidate(b []byte) (Document, error) {
 	file, err := decodeConfigFile(b)
 	if err != nil {
 		return Document{}, err
 	}
 
 	if file.LockHash == "" {
-		return Document{}, errors.New("lock_hash is required in a proposal file")
+		return Document{}, errors.New("lock_hash is required in a candidate proposer config file")
 	}
 
 	lockHash, err := decodeHex(file.LockHash)
@@ -28,7 +28,7 @@ func ParseProposal(b []byte) (Document, error) {
 	}
 
 	if file.Revision == 0 {
-		return Document{}, errors.New("revision must be greater than 0 in a proposal file")
+		return Document{}, errors.New("revision must be greater than 0 in a candidate proposer config file")
 	}
 
 	return Document{
@@ -39,8 +39,8 @@ func ParseProposal(b []byte) (Document, error) {
 	}, nil
 }
 
-// MarshalProposal returns the proposal file holding the document's lock hash, revision and config.
-func MarshalProposal(doc Document) ([]byte, error) {
+// MarshalCandidate returns the candidate proposer config file holding the document's lock hash, revision and config.
+func MarshalCandidate(doc Document) ([]byte, error) {
 	return marshalConfigFile(configFile{
 		Version:        Version,
 		LockHash:       "0x" + hex.EncodeToString(doc.LockHash),
@@ -50,20 +50,20 @@ func MarshalProposal(doc Document) ([]byte, error) {
 	})
 }
 
-// zeroAddress is the fee recipient no proposal may set.
+// zeroAddress is the fee recipient no candidate may set.
 const zeroAddress = "0x0000000000000000000000000000000000000000"
 
-// ApplyProposal returns the proposal in the canonical form Apply builds, or ErrNoChange if it equals c. Like the
-// change flags, a proposal cannot remove a validator's fee recipient or set the zero address.
-func ApplyProposal(lock cluster.Lock, c, proposal Config) (Config, error) {
+// ApplyCandidate returns the candidate in the canonical form Apply builds, or ErrNoChange if it equals c. Like the
+// change flags, a candidate cannot remove a validator's fee recipient or set the zero address.
+func ApplyCandidate(lock cluster.Lock, c, candidate Config) (Config, error) {
 	// Keys differing only in case would collide in any order once lowercased.
-	for key := range proposal.ProposerConfig {
+	for key := range candidate.ProposerConfig {
 		if key != strings.ToLower(key) {
 			return Config{}, errors.New("proposer_config key must be lowercase", z.Str("key", key))
 		}
 	}
 
-	norm, err := Normalise(proposal)
+	norm, err := Normalise(candidate)
 	if err != nil {
 		return Config{}, err
 	}
