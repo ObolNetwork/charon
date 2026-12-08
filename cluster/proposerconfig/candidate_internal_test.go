@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestProposalFileRoundTrip(t *testing.T) {
+func TestCandidateFileRoundTrip(t *testing.T) {
 	lock := testLock(t, 3)
 	cfg, err := NewConfig(lock, []string{addrA, addrA, addrB}, 60_000_000, testBuilder())
 	require.NoError(t, err)
 
 	doc := Document{Version: Version, LockHash: lock.LockHash, Revision: 3, Config: cfg}
 
-	b, err := MarshalProposal(doc)
+	b, err := MarshalCandidate(doc)
 	require.NoError(t, err)
 
-	got, err := ParseProposal(b)
+	got, err := ParseCandidate(b)
 	require.NoError(t, err)
 	require.Equal(t, doc.LockHash, got.LockHash)
 	require.Equal(t, doc.Revision, got.Revision)
@@ -30,12 +30,12 @@ func TestProposalFileRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, same)
 
-	// The seed and the proposal are one file format: a seed is a proposal without the cluster's own values.
+	// The seed and the candidate are one file format: a seed is a candidate without the cluster's own values.
 	_, err = ParseSeed(b)
 	require.ErrorContains(t, err, "lock_hash")
 }
 
-func TestParseProposal(t *testing.T) {
+func TestParseCandidate(t *testing.T) {
 	const lockHash = `"lock_hash":"0x0102"`
 
 	tests := []struct {
@@ -52,13 +52,13 @@ func TestParseProposal(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ParseProposal([]byte(tt.json))
+			_, err := ParseCandidate([]byte(tt.json))
 			require.ErrorContains(t, err, tt.errContains)
 		})
 	}
 }
 
-func TestApplyProposal(t *testing.T) {
+func TestApplyCandidate(t *testing.T) {
 	lock := testLock(t, 3)
 	base, err := NewConfig(lock, []string{addrA, addrA, addrB}, DefaultGasLimit, nil)
 	require.NoError(t, err)
@@ -69,14 +69,14 @@ func TestApplyProposal(t *testing.T) {
 		want, err := Apply(lock, base, Delta{GasLimit: 60_000_000, BuilderURLs: []string{"https://a.example"}})
 		require.NoError(t, err)
 
-		got, err := ApplyProposal(lock, base, want)
+		got, err := ApplyCandidate(lock, base, want)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	})
 
 	t.Run("canonicalises", func(t *testing.T) {
 		// Checksummed addresses and an entry repeating the default.
-		proposal := Config{
+		candidate := Config{
 			DefaultConfig: Settings{FeeRecipient: "0x" + strings.ToUpper(addrC[2:]), GasLimit: "60000000"},
 			ProposerConfig: map[string]Settings{
 				v2:                                   {FeeRecipient: "0x" + strings.ToUpper(addrB[2:])},
@@ -87,14 +87,14 @@ func TestApplyProposal(t *testing.T) {
 		want, err := NewConfig(lock, []string{addrC, addrC, addrB}, 60_000_000, nil)
 		require.NoError(t, err)
 
-		got, err := ApplyProposal(lock, base, proposal)
+		got, err := ApplyCandidate(lock, base, candidate)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	})
 
 	t.Run("default as written", func(t *testing.T) {
 		// The file's default is kept even if most validators have their own fee recipient.
-		proposal := Config{
+		candidate := Config{
 			DefaultConfig: Settings{FeeRecipient: addrA, GasLimit: "200000000"},
 			ProposerConfig: map[string]Settings{
 				pubkeyHex(lock.Validators[1].PubKey): {FeeRecipient: addrB},
@@ -102,10 +102,10 @@ func TestApplyProposal(t *testing.T) {
 			},
 		}
 
-		got, err := ApplyProposal(lock, base, proposal)
+		got, err := ApplyCandidate(lock, base, candidate)
 		require.NoError(t, err)
-		require.Equal(t, proposal.DefaultConfig, got.DefaultConfig)
-		require.Equal(t, proposal.ProposerConfig, got.ProposerConfig)
+		require.Equal(t, candidate.DefaultConfig, got.DefaultConfig)
+		require.Equal(t, candidate.ProposerConfig, got.ProposerConfig)
 	})
 
 	t.Run("zero fee recipient kept", func(t *testing.T) {
@@ -116,13 +116,13 @@ func TestApplyProposal(t *testing.T) {
 		want, err := Apply(lock, zero, Delta{GasLimit: 60_000_000})
 		require.NoError(t, err)
 
-		got, err := ApplyProposal(lock, zero, want)
+		got, err := ApplyCandidate(lock, zero, want)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	})
 
 	t.Run("no change", func(t *testing.T) {
-		_, err := ApplyProposal(lock, base, base)
+		_, err := ApplyCandidate(lock, base, base)
 		require.ErrorIs(t, err, ErrNoChange)
 	})
 
@@ -139,7 +139,7 @@ func TestApplyProposal(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		proposal    Config
+		candidate   Config
 		errContains string
 	}{
 		{"uppercase validator key", Config{DefaultConfig: base.DefaultConfig, ProposerConfig: map[string]Settings{"0x" + strings.ToUpper(v2[2:]): {FeeRecipient: addrA}}}, "proposer_config key must be lowercase"},
@@ -156,7 +156,7 @@ func TestApplyProposal(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := ApplyProposal(lock, base, tt.proposal)
+			_, err := ApplyCandidate(lock, base, tt.candidate)
 			require.ErrorContains(t, err, tt.errContains)
 		})
 	}

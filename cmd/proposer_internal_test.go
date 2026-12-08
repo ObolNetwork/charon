@@ -72,7 +72,7 @@ func runProposerCmd(t *testing.T, args ...string) (string, error) {
 
 func TestProposerPrepare(t *testing.T) {
 	dir := newProposerTestCluster(t)
-	output := path.Join(t.TempDir(), "proposal.json")
+	output := path.Join(t.TempDir(), "candidate.json")
 
 	// Node 0's lock with node 2's proposer config file, and no node key.
 	out, err := runProposerCmd(t, "prepare",
@@ -84,13 +84,13 @@ func TestProposerPrepare(t *testing.T) {
 	require.NoError(t, err)
 	require.Regexp(t, `Proposer config revision 2:0x[0-9a-f]{4}…[0-9a-f]{4}, changes from revision 1:`, out)
 	require.Contains(t, out, "60000000")
-	require.Contains(t, out, "then all run charon alpha proposer edit "+output)
+	require.Contains(t, out, "then all run charon alpha proposer edit --candidate-proposer-config-file="+output)
 	require.Regexp(t, `Revision hash: 0x[0-9a-f]{64}\n`, out)
 
 	b, err := os.ReadFile(output)
 	require.NoError(t, err)
 
-	doc, err := proposerconfig.ParseProposal(b)
+	doc, err := proposerconfig.ParseCandidate(b)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), doc.Revision)
 	require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)

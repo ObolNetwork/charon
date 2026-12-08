@@ -108,7 +108,7 @@ func TestResolveEditBase(t *testing.T) {
 	})
 }
 
-func TestEditProposal(t *testing.T) {
+func TestEditCandidate(t *testing.T) {
 	lock, keys := newEditTestLock(t)
 
 	rev0 := editTestDoc(t, lock, keys, 0, 36_000_000, nil)
@@ -116,36 +116,36 @@ func TestEditProposal(t *testing.T) {
 	file := editTestDoc(t, lock, keys, 2, 80_000_000, nil)
 
 	delta := proposerconfig.Delta{GasLimit: 80_000_000}
-	fromFile := ProposerConfigEditConfig{Proposal: &file}
+	fromFile := ProposerConfigEditConfig{Candidate: &file}
 
 	// The delta applies to any base, as after adopting a newer signed revision.
 	for _, base := range []proposerconfig.Document{rev0, rev1} {
-		got, err := editProposal(lock, base, delta, nil)
+		got, err := editCandidate(lock, base, delta, nil)
 		require.NoError(t, err)
 		require.Equal(t, base.Revision+1, got.Revision)
 	}
 
-	// The proposal file only follows the revision it was written for, where it equals the flags' proposal.
-	want, err := editProposal(lock, rev1, delta, nil)
+	// The candidate proposer config file only follows the revision it was written for, where it equals the flags' candidate.
+	want, err := editCandidate(lock, rev1, delta, nil)
 	require.NoError(t, err)
 
-	got, err := editProposal(lock, rev1, proposerconfig.Delta{}, &file)
+	got, err := editCandidate(lock, rev1, proposerconfig.Delta{}, &file)
 	require.NoError(t, err)
 	requireSameDoc(t, want, got)
 
-	_, err = editProposal(lock, rev0, proposerconfig.Delta{}, &file)
+	_, err = editCandidate(lock, rev0, proposerconfig.Delta{}, &file)
 	require.ErrorContains(t, err, "does not follow the cluster's proposer config revision")
 
 	// Ahead of the local file it is deferred until a newer revision is adopted.
-	require.True(t, proposalDeferred(fromFile, rev0))
-	require.False(t, proposalDeferred(fromFile, rev1))
-	require.False(t, proposalDeferred(ProposerConfigEditConfig{Delta: delta}, rev0))
+	require.True(t, candidateDeferred(fromFile, rev0))
+	require.False(t, candidateDeferred(fromFile, rev1))
+	require.False(t, candidateDeferred(ProposerConfigEditConfig{Delta: delta}, rev0))
 }
 
-func TestCheckEditProposals(t *testing.T) {
+func TestCheckEditCandidates(t *testing.T) {
 	lock, keys := newEditTestLock(t)
 
-	proposal := editTestDoc(t, lock, keys, 1, 60_000_000, nil)
+	candidate := editTestDoc(t, lock, keys, 1, 60_000_000, nil)
 	other := editTestDoc(t, lock, keys, 1, 70_000_000, nil)
 
 	msgs := func(t *testing.T, docs map[int]proposerconfig.Document) map[int]*dkgpb.MsgProposerConfigEdit {
@@ -160,31 +160,31 @@ func TestCheckEditProposals(t *testing.T) {
 			sig, err := proposerconfig.Sign(doc, keys[operator])
 			require.NoError(t, err)
 
-			resp[operator] = &dkgpb.MsgProposerConfigEdit{Round: 2, Proposal: b, Signature: sig}
+			resp[operator] = &dkgpb.MsgProposerConfigEdit{Round: 2, Candidate: b, Signature: sig}
 		}
 
 		return resp
 	}
 
 	t.Run("agree", func(t *testing.T) {
-		sigs, err := checkEditProposals(lock, proposal, msgs(t, map[int]proposerconfig.Document{3: proposal, 1: proposal}))
+		sigs, err := checkEditCandidates(lock, candidate, msgs(t, map[int]proposerconfig.Document{3: candidate, 1: candidate}))
 		require.NoError(t, err)
 		require.Len(t, sigs, 2)
 		require.Equal(t, 1, sigs[0].Operator)
 		require.Equal(t, 3, sigs[1].Operator)
 	})
 
-	t.Run("different proposal", func(t *testing.T) {
-		_, err := checkEditProposals(lock, proposal, msgs(t, map[int]proposerconfig.Document{1: proposal, 2: other}))
+	t.Run("different candidate", func(t *testing.T) {
+		_, err := checkEditCandidates(lock, candidate, msgs(t, map[int]proposerconfig.Document{1: candidate, 2: other}))
 		require.ErrorContains(t, err, "operator 2 proposed a different document:")
 		require.ErrorContains(t, err, "default.gas_limit: 60000000 -> 70000000")
 	})
 
 	t.Run("signature of another operator", func(t *testing.T) {
-		m := msgs(t, map[int]proposerconfig.Document{1: proposal, 2: proposal})
+		m := msgs(t, map[int]proposerconfig.Document{1: candidate, 2: candidate})
 		m[2].Signature = m[1].GetSignature()
 
-		_, err := checkEditProposals(lock, proposal, m)
+		_, err := checkEditCandidates(lock, candidate, m)
 		require.ErrorIs(t, err, proposerconfig.ErrInvalid)
 		require.ErrorContains(t, err, "operator signature")
 	})
@@ -274,12 +274,12 @@ func TestWriteEditResultRechecksFile(t *testing.T) {
 
 	rev1 := editTestDoc(t, lock, keys, 1, 60_000_000, []int{0, 1, 2})
 	rev1Other := editTestDoc(t, lock, keys, 1, 70_000_000, []int{0, 1, 2})
-	proposal := editTestDoc(t, lock, keys, 2, 80_000_000, nil)
+	candidate := editTestDoc(t, lock, keys, 2, 80_000_000, nil)
 
 	var sigs []proposerconfig.Signature
 
 	for _, operator := range []int{0, 1, 2} {
-		sig, err := proposerconfig.Sign(proposal, keys[operator])
+		sig, err := proposerconfig.Sign(candidate, keys[operator])
 		require.NoError(t, err)
 
 		sigs = append(sigs, proposerconfig.Signature{Operator: operator, Signature: sig})
@@ -300,7 +300,7 @@ func TestWriteEditResultRechecksFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "proposer-config.json")
 		before := write(t, path, rev1)
 
-		doc, err := writeEditResult(lock, nodeIdx, path, proposal, sigs, &rev1)
+		doc, err := writeEditResult(lock, nodeIdx, path, candidate, sigs, &rev1)
 		require.NoError(t, err)
 		require.EqualValues(t, 2, doc.Revision)
 
@@ -314,7 +314,7 @@ func TestWriteEditResultRechecksFile(t *testing.T) {
 		write(t, path, rev1)
 		replaced := write(t, path, rev1Other)
 
-		_, err := writeEditResult(lock, nodeIdx, path, proposal, sigs, &rev1)
+		_, err := writeEditResult(lock, nodeIdx, path, candidate, sigs, &rev1)
 		require.ErrorContains(t, err, "proposer config file changed during the ceremony")
 
 		b, err := os.ReadFile(path)
@@ -327,7 +327,7 @@ func TestWriteEditResultRechecksFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "proposer-config.json")
 		created := write(t, path, rev1)
 
-		_, err := writeEditResult(lock, nodeIdx, path, proposal, sigs, nil)
+		_, err := writeEditResult(lock, nodeIdx, path, candidate, sigs, nil)
 		require.ErrorContains(t, err, "proposer config file changed during the ceremony")
 
 		b, err := os.ReadFile(path)

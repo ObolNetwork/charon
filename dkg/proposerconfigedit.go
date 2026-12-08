@@ -45,8 +45,8 @@ const (
 )
 
 const (
-	editRoundCurrent  uint32 = 1
-	editRoundProposal uint32 = 2
+	editRoundCurrent   uint32 = 1
+	editRoundCandidate uint32 = 2
 )
 
 // ProposerConfigEditConfig configures a proposer config edit ceremony. DKGConfig.Timeout bounds the
@@ -58,24 +58,24 @@ type ProposerConfigEditConfig struct {
 	ProposerConfigFile string
 	OverridesFile      string
 	Delta              proposerconfig.Delta
-	// Proposal is the unsigned revision of a proposal file, proposed instead of the delta if set.
-	Proposal *proposerconfig.Document
+	// Candidate is the unsigned revision of a candidate proposer config file, proposed instead of the delta if set.
+	Candidate *proposerconfig.Document
 	// ParticipatingENRs lists the operators running the ceremony, all of them if empty.
 	ParticipatingENRs []string
 	// Confirm is called with the change before this node signs it, an error aborts the edit. Nil signs without asking.
 	Confirm func(ctx context.Context, change ProposerConfigChange) error
 }
 
-// ProposerConfigProposalConfig configures writing a proposal file, which needs the lock but no node key: the
+// ProposerConfigCandidateConfig configures writing a candidate proposer config file, which needs the lock but no node key: the
 // proposer config file of any node is its base.
-type ProposerConfigProposalConfig struct {
+type ProposerConfigCandidateConfig struct {
 	LockFilePath        string
 	ProposerConfigFile  string
 	OverridesFile       string
 	ExecutionEngineAddr string
 	NoVerify            bool
 	Delta               proposerconfig.Delta
-	// OutputFile is the path the proposal file is written to, it must not exist.
+	// OutputFile is the path the candidate proposer config file is written to, it must not exist.
 	OutputFile string
 }
 
@@ -125,8 +125,8 @@ func RunProposerConfigEdit(ctx context.Context, conf ProposerConfigEditConfig) (
 		return ProposerConfigEditResult{}, err
 	}
 
-	if conf.Proposal != nil && !bytes.Equal(conf.Proposal.LockHash, lock.LockHash) {
-		return ProposerConfigEditResult{}, errors.Wrap(proposerconfig.ErrLockHashMismatch, "proposal file is for another cluster")
+	if conf.Candidate != nil && !bytes.Equal(conf.Candidate.LockHash, lock.LockHash) {
+		return ProposerConfigEditResult{}, errors.Wrap(proposerconfig.ErrLockHashMismatch, "candidate proposer config file is for another cluster")
 	}
 
 	nodeIdx, err := lock.NodeIdx(self)
@@ -152,15 +152,15 @@ func RunProposerConfigEdit(ctx context.Context, conf ProposerConfigEditConfig) (
 		disk = &loaded
 	}
 
-	deferred := proposalDeferred(conf, base)
+	deferred := candidateDeferred(conf, base)
 
 	var proposedDoc proposerconfig.Document
 
 	if deferred {
-		log.Info(ctx, "Proposal file is ahead of the local proposer config, expecting to adopt a newer signed revision from a peer",
-			z.U64("proposal_revision", conf.Proposal.Revision), z.U64("local_revision", base.Revision))
+		log.Info(ctx, "Candidate proposer config file is ahead of the local proposer config, expecting to adopt a newer signed revision from a peer",
+			z.U64("candidate_revision", conf.Candidate.Revision), z.U64("local_revision", base.Revision))
 	} else {
-		proposedDoc, err = editProposal(lock, base, conf.Delta, conf.Proposal)
+		proposedDoc, err = editCandidate(lock, base, conf.Delta, conf.Candidate)
 		if err != nil {
 			return ProposerConfigEditResult{}, err
 		}
@@ -278,7 +278,7 @@ func RunProposerConfigEdit(ctx context.Context, conf ProposerConfigEditConfig) (
 
 		base, disk = written, &written
 
-		proposedDoc, err = editProposal(lock, base, conf.Delta, conf.Proposal)
+		proposedDoc, err = editCandidate(lock, base, conf.Delta, conf.Candidate)
 		if err != nil {
 			return ProposerConfigEditResult{}, errors.Wrap(err, "apply change to adopted proposer config")
 		}
@@ -288,14 +288,14 @@ func RunProposerConfigEdit(ctx context.Context, conf ProposerConfigEditConfig) (
 			return ProposerConfigEditResult{}, err
 		}
 	} else if deferred {
-		return ProposerConfigEditResult{}, errors.New("proposal file revision is ahead of the cluster's proposer config, no operator holds a newer signed revision",
-			z.U64("proposal_revision", conf.Proposal.Revision), z.U64("current_revision", base.Revision))
+		return ProposerConfigEditResult{}, errors.New("candidate proposer config file revision is ahead of the cluster's proposer config, no operator holds a newer signed revision",
+			z.U64("candidate_revision", conf.Candidate.Revision), z.U64("current_revision", base.Revision))
 	} else {
 		log.Info(ctx, "Round 1 done: no operator holds a newer signed revision, proposing from the local one")
 	}
 
-	// Round 2: exchange signed proposals, which must all be equal.
-	proposalJSON, err := proposerconfig.Marshal(proposedDoc)
+	// Round 2: exchange signed candidates, which must all be equal.
+	candidateJSON, err := proposerconfig.Marshal(proposedDoc)
 	if err != nil {
 		return ProposerConfigEditResult{}, err
 	}
@@ -305,23 +305,23 @@ func RunProposerConfigEdit(ctx context.Context, conf ProposerConfigEditConfig) (
 		return ProposerConfigEditResult{}, err
 	}
 
-	ex.prepare(&dkgpb.MsgProposerConfigEdit{Round: editRoundProposal, Proposal: proposalJSON, Signature: sig})
+	ex.prepare(&dkgpb.MsgProposerConfigEdit{Round: editRoundCandidate, Candidate: candidateJSON, Signature: sig})
 
-	log.Info(ctx, "Round 2: exchanging the signed proposals", z.U64("revision", proposedDoc.Revision))
+	log.Info(ctx, "Round 2: exchanging the signed candidates", z.U64("revision", proposedDoc.Revision))
 
-	msgs, err = ex.exchange(ctx, stepSync, editRoundProposal)
+	msgs, err = ex.exchange(ctx, stepSync, editRoundCandidate)
 	if err != nil {
 		return ProposerConfigEditResult{}, fatalOr(err)
 	}
 
-	sigs, err := checkEditProposals(lock, proposedDoc, msgs)
+	sigs, err := checkEditCandidates(lock, proposedDoc, msgs)
 	if err != nil {
 		return failInStep(err)
 	}
 
 	sigs = append(sigs, proposerconfig.Signature{Operator: nodeIdx.PeerIdx, Signature: sig})
 
-	log.Info(ctx, "Round 2 done: all proposals match and their signatures verify", z.Int("signatures", len(sigs)))
+	log.Info(ctx, "Round 2 done: all candidates match and their signatures verify", z.Int("signatures", len(sigs)))
 
 	doc, err := writeEditResult(lock, nodeIdx, conf.ProposerConfigFile, proposedDoc, sigs, disk)
 	if err != nil {
@@ -453,34 +453,34 @@ func loadEditBase(ctx context.Context, lock cluster.Lock, nodeIdx cluster.NodeId
 	return doc, onDisk, nil
 }
 
-// proposalDeferred returns whether the proposal file is ahead of the local base: it is then proposed once a
+// candidateDeferred returns whether the candidate proposer config file is ahead of the local base: it is then proposed once a
 // peer's newer signed revision is adopted.
-func proposalDeferred(conf ProposerConfigEditConfig, base proposerconfig.Document) bool {
-	return conf.Proposal != nil && conf.Proposal.Revision > base.Revision+1
+func candidateDeferred(conf ProposerConfigEditConfig, base proposerconfig.Document) bool {
+	return conf.Candidate != nil && conf.Candidate.Revision > base.Revision+1
 }
 
-// editProposal returns the next revision of base: the delta applied, or the proposal file's config if set.
-func editProposal(lock cluster.Lock, base proposerconfig.Document, delta proposerconfig.Delta, proposal *proposerconfig.Document) (proposerconfig.Document, error) {
+// editCandidate returns the next revision of base: the delta applied, or the candidate proposer config file's config if set.
+func editCandidate(lock cluster.Lock, base proposerconfig.Document, delta proposerconfig.Delta, candidate *proposerconfig.Document) (proposerconfig.Document, error) {
 	var (
 		cfg proposerconfig.Config
 		err error
 	)
 
-	if proposal == nil {
+	if candidate == nil {
 		cfg, err = proposerconfig.Apply(lock, base.Config, delta)
 		if err != nil {
 			return proposerconfig.Document{}, errors.Wrap(err, "apply proposer config change")
 		}
 	} else {
 		// A file built on another revision would silently revert the changes made since.
-		if proposal.Revision != base.Revision+1 {
-			return proposerconfig.Document{}, errors.New("proposal file revision does not follow the cluster's proposer config revision",
-				z.U64("proposal_revision", proposal.Revision), z.U64("current_revision", base.Revision))
+		if candidate.Revision != base.Revision+1 {
+			return proposerconfig.Document{}, errors.New("candidate proposer config file revision does not follow the cluster's proposer config revision",
+				z.U64("candidate_revision", candidate.Revision), z.U64("current_revision", base.Revision))
 		}
 
-		cfg, err = proposerconfig.ApplyProposal(lock, base.Config, proposal.Config)
+		cfg, err = proposerconfig.ApplyCandidate(lock, base.Config, candidate.Config)
 		if err != nil {
-			return proposerconfig.Document{}, errors.Wrap(err, "apply proposal file")
+			return proposerconfig.Document{}, errors.Wrap(err, "apply candidate proposer config file")
 		}
 	}
 
@@ -498,10 +498,10 @@ func editProposal(lock cluster.Lock, base proposerconfig.Document, delta propose
 	}, nil
 }
 
-// WriteProposerConfigProposal writes the next revision of the delta as a proposal file for the operators to edit
+// WriteProposerConfigCandidate writes the next revision of the delta as a candidate proposer config file for the operators to edit
 // with, without signing it or contacting anyone.
-func WriteProposerConfigProposal(ctx context.Context, conf ProposerConfigProposalConfig) (ProposerConfigChange, error) {
-	ctx = log.WithTopic(ctx, "proposal")
+func WriteProposerConfigCandidate(ctx context.Context, conf ProposerConfigCandidateConfig) (ProposerConfigChange, error) {
+	ctx = log.WithTopic(ctx, "candidate")
 
 	lockPtr, err := LoadAndVerifyClusterLock(ctx, conf.LockFilePath, conf.ExecutionEngineAddr, conf.NoVerify)
 	if err != nil {
@@ -510,7 +510,7 @@ func WriteProposerConfigProposal(ctx context.Context, conf ProposerConfigProposa
 
 	lock := *lockPtr
 
-	// A missing file is an error: a proposal for a config derived from the lock would undo the cluster's changes.
+	// A missing file is an error: a candidate for a config derived from the lock would undo the cluster's changes.
 	load := func() (proposerconfig.Document, error) {
 		doc, err := proposerconfig.LoadAnyNode(conf.ProposerConfigFile, lock)
 		if errors.Is(err, proposerconfig.ErrNotFound) {
@@ -526,50 +526,50 @@ func WriteProposerConfigProposal(ctx context.Context, conf ProposerConfigProposa
 		return ProposerConfigChange{}, err
 	}
 
-	proposal, err := editProposal(lock, base, conf.Delta, nil)
+	candidate, err := editCandidate(lock, base, conf.Delta, nil)
 	if err != nil {
 		return ProposerConfigChange{}, err
 	}
 
-	b, err := proposerconfig.MarshalProposal(proposal)
+	b, err := proposerconfig.MarshalCandidate(candidate)
 	if err != nil {
 		return ProposerConfigChange{}, err
 	}
 
 	err = proposerconfig.WriteNewFile(conf.OutputFile, b)
 	if err != nil {
-		return ProposerConfigChange{}, errors.Wrap(err, "write proposal file", z.Str("path", conf.OutputFile))
+		return ProposerConfigChange{}, errors.Wrap(err, "write candidate proposer config file", z.Str("path", conf.OutputFile))
 	}
 
-	change, err := newProposerConfigChange(lock, base, proposal)
+	change, err := newProposerConfigChange(lock, base, candidate)
 	if err != nil {
 		return ProposerConfigChange{}, err
 	}
 
-	log.Info(ctx, "Proposal file written", z.Str("path", conf.OutputFile), z.U64("revision", change.Revision), z.Hex("hash", change.Hash[:]))
+	log.Info(ctx, "Candidate proposer config file written", z.Str("path", conf.OutputFile), z.U64("revision", change.Revision), z.Hex("hash", change.Hash[:]))
 
 	return change, nil
 }
 
-// newProposerConfigChange returns the change from base to proposal.
-func newProposerConfigChange(lock cluster.Lock, base, proposal proposerconfig.Document) (ProposerConfigChange, error) {
-	hash, err := proposal.Hash()
+// newProposerConfigChange returns the change from base to candidate.
+func newProposerConfigChange(lock cluster.Lock, base, candidate proposerconfig.Document) (ProposerConfigChange, error) {
+	hash, err := candidate.Hash()
 	if err != nil {
 		return ProposerConfigChange{}, err
 	}
 
 	return ProposerConfigChange{
 		BaseRevision: base.Revision,
-		Revision:     proposal.Revision,
+		Revision:     candidate.Revision,
 		Hash:         hash,
-		Diff:         proposerconfig.Diff(lock, base.Config, proposal.Config),
+		Diff:         proposerconfig.Diff(lock, base.Config, candidate.Config),
 	}, nil
 }
 
 // confirmEdit shows the operator what they sign: the edit's Confirm function is asked to confirm the changed
-// fields of the proposal, which are logged without one.
-func confirmEdit(ctx context.Context, conf ProposerConfigEditConfig, lock cluster.Lock, base, proposal proposerconfig.Document) error {
-	change, err := newProposerConfigChange(lock, base, proposal)
+// fields of the candidate, which are logged without one.
+func confirmEdit(ctx context.Context, conf ProposerConfigEditConfig, lock cluster.Lock, base, candidate proposerconfig.Document) error {
+	change, err := newProposerConfigChange(lock, base, candidate)
 	if err != nil {
 		return err
 	}
@@ -764,10 +764,10 @@ func resolveEditBase(ctx context.Context, lock cluster.Lock, myOperator int, loc
 	return latestDoc.doc, latestDoc.operator, true, nil
 }
 
-// checkEditProposals returns the peers' signatures of the proposal, keyed by operator index in the messages,
-// failing on the first differing proposal or invalid signature in operator order.
-func checkEditProposals(lock cluster.Lock, proposal proposerconfig.Document, msgs map[int]*dkgpb.MsgProposerConfigEdit) ([]proposerconfig.Signature, error) {
-	hash, err := proposal.Hash()
+// checkEditCandidates returns the peers' signatures of the candidate, keyed by operator index in the messages,
+// failing on the first differing candidate or invalid signature in operator order.
+func checkEditCandidates(lock cluster.Lock, candidate proposerconfig.Document, msgs map[int]*dkgpb.MsgProposerConfigEdit) ([]proposerconfig.Signature, error) {
+	hash, err := candidate.Hash()
 	if err != nil {
 		return nil, err
 	}
@@ -777,9 +777,9 @@ func checkEditProposals(lock cluster.Lock, proposal proposerconfig.Document, msg
 	for _, operator := range slices.Sorted(maps.Keys(msgs)) {
 		msg := msgs[operator]
 
-		doc, err := proposerconfig.Unmarshal(msg.GetProposal())
+		doc, err := proposerconfig.Unmarshal(msg.GetCandidate())
 		if err != nil {
-			return nil, errors.Wrap(err, "decode operator proposal", z.Int("operator", operator))
+			return nil, errors.Wrap(err, "decode operator candidate", z.Int("operator", operator))
 		}
 
 		peerHash, err := doc.Hash()
@@ -789,10 +789,10 @@ func checkEditProposals(lock cluster.Lock, proposal proposerconfig.Document, msg
 
 		if peerHash != hash {
 			return nil, errors.New("operator " + strconv.Itoa(operator) + " proposed a different document:\n" +
-				strings.Join(docDiffLines(lock, proposal, doc), "\n"))
+				strings.Join(docDiffLines(lock, candidate, doc), "\n"))
 		}
 
-		err = proposerconfig.VerifySignature(proposal, lock, operator, msg.GetSignature())
+		err = proposerconfig.VerifySignature(candidate, lock, operator, msg.GetSignature())
 		if err != nil {
 			return nil, errors.Wrap(err, "verify operator signature", z.Int("operator", operator))
 		}
@@ -803,12 +803,12 @@ func checkEditProposals(lock cluster.Lock, proposal proposerconfig.Document, msg
 	return sigs, nil
 }
 
-// writeEditResult verifies the proposal with the signatures, archives the file loaded at start (disk, nil if
+// writeEditResult verifies the candidate with the signatures, archives the file loaded at start (disk, nil if
 // there was none) and writes the new revision. It writes nothing if the file on disk is no longer disk.
-func writeEditResult(lock cluster.Lock, nodeIdx cluster.NodeIdx, path string, proposal proposerconfig.Document,
+func writeEditResult(lock cluster.Lock, nodeIdx cluster.NodeIdx, path string, candidate proposerconfig.Document,
 	sigs []proposerconfig.Signature, disk *proposerconfig.Document,
 ) (proposerconfig.Document, error) {
-	doc := proposal
+	doc := candidate
 	doc.Signatures = slices.SortedFunc(slices.Values(sigs), func(a, b proposerconfig.Signature) int { return a.Operator - b.Operator })
 
 	err := proposerconfig.Verify(doc, lock)
