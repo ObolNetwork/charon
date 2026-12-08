@@ -94,6 +94,33 @@ func TestProposerConfigServiceReloadOnRename(t *testing.T) {
 	require.Contains(t, f.logs.String(), "Proposer config reloaded")
 }
 
+func TestProposerConfigServiceReloadWarnsBuilderAPIWithoutBuilders(t *testing.T) {
+	const warning = "Builder API enabled without builders in the proposer config"
+
+	f := newPCFixture(t)
+	f.conf.BuilderAPI = true
+
+	builder := &proposerconfig.Builder{
+		MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0",
+		Builders: []proposerconfig.BuilderEntry{{URL: "https://a.example.com"}},
+	}
+	require.NoError(t, proposerconfig.Write(f.path, f.doc(t, 1, 60_000_000, builder, 0, 1, 2), f.lock, f.nodeIdx))
+
+	s, err := f.service(t, false)
+	require.NoError(t, err)
+
+	stop := runService(t, f, s)
+
+	// Revision 2 removes the builders.
+	require.NoError(t, proposerconfig.Write(f.path, f.doc(t, 2, 60_000_000, nil, 0, 1, 2), f.lock, f.nodeIdx))
+	eventually(t, func() bool { return s.Document().Revision == 2 })
+	stop()
+
+	logs := f.logs.String()
+	require.Equal(t, 1, strings.Count(logs, `msg="`+warning), logs)
+	require.Contains(t, logs, warning+", add them with charon alpha proposer edit --builder-urls")
+}
+
 func TestProposerConfigServiceIdenticalReloadIsNoop(t *testing.T) {
 	f := newPCFixture(t)
 	s, doc, stop := startService(t, f)
