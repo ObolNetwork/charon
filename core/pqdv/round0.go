@@ -23,7 +23,8 @@ import (
 // certificate for the requested value hash before it releases anything.
 const Round0Protocol = "/charon/pqdv/round0/1.0.0"
 
-// round0Timeout bounds one round-0 request.
+// round0Timeout bounds one round-0 request; the duty's cutoff bounds it too (the caller's context). The component
+// does not wait for a slow request once it holds a quorum.
 const round0Timeout = 2 * time.Second
 
 // RegisterRound0P2P serves round-0 requests of the peers on the host and registers the matching fetch function with

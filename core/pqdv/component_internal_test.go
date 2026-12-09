@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func (k xorKey) CombineRound1(_ uint32, _ []int, shares [][ShareSize]byte) ([Sha
 }
 
 func (xorKey) CombineRound2(uint32, [32]byte, []int, [ShareSize]byte, [][]byte) ([SignatureSize]byte, error) {
-	return [SignatureSize]byte{}, errors.New("unused")
+	return [SignatureSize]byte{1}, nil
 }
 
 const (
@@ -61,6 +62,9 @@ const (
 )
 
 var (
+	// testDeadline is the usefulness deadline of every duty in the tests that do not move the clock.
+	testDeadline = time.Now().Add(time.Hour)
+
 	testPubkey = core.PubKey("0xaa")
 	// testOther is a second DV of the cluster, only in tests that add it (newTestComponentKeys).
 	testOther   = core.PubKey("0xbb")
@@ -135,7 +139,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		Verify:        func(_, _ [32]byte, _ []byte) bool { return true },
 		CurrentSlot:   func() uint64 { return boot },
 		RhoWait:       time.Second,
-		Round0Timeout: 3 * time.Second,
+		Deadline:      func(core.Duty) time.Time { return testDeadline },
 		FencePath:     filepath.Join(t.TempDir(), "pq-fence.json"),
 	})
 	require.NoError(t, err)
@@ -621,8 +625,272 @@ func TestDecidedMembership(t *testing.T) {
 func testPartial(t *testing.T, op int) []byte {
 	t.Helper()
 
-	b, err := EncodePartial(Partial{Operator: op, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b0111, Shares: make([]byte, ShareSize)}}})
+	quorum := uint16(0b0111)
+	if op == 3 {
+		quorum = 0b1110
+	}
+
+	b, err := EncodePartial(Partial{Operator: op, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: quorum, Shares: make([]byte, ShareSize)}}})
 	require.NoError(t, err)
 
 	return b
+}
+
+// TestRound0SilentPeer covers a silent and a slow round-0 peer: the node forms rho from its own round-0 shares and the
+// two prompt peers', without waiting for the third, and cancels its request. The cutoff is an hour away and nothing
+// else bounds the request.
+func TestRound0SilentPeer(t *testing.T) {
+	for _, silent := range []bool{true, false} {
+		t.Run(map[bool]string{true: "silent", false: "slow"}[silent], func(t *testing.T) {
+			testRound0SilentPeer(t, silent)
+		})
+	}
+}
+
+func testRound0SilentPeer(t *testing.T, silent bool) {
+	t.Helper()
+
+	ctx := t.Context()
+	slot := uint64(20)
+	duty := core.NewAttesterDuty(slot)
+	hash := [32]byte{1}
+	value := testValue(t, slot, testPubkey)
+	shares := testShares([ShareSize]byte{9})
+
+	var nodes []*Component
+
+	for i := range testN {
+		c := newTestComponent(t, i, 0)
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 48), make([]byte, 48))))
+		nodes = append(nodes, c)
+	}
+
+	const late = 3
+
+	cancelled := make(chan struct{})
+
+	nodes[0].RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
+		if peer != late {
+			return nodes[peer].HandleRound0(ctx, 0, req), nil
+		}
+
+		if silent {
+			<-ctx.Done()
+			close(cancelled)
+
+			return nil, ctx.Err()
+		}
+
+		// Slow: it answers after the per-request timeout of the p2p protocol (2 s), unless cancelled.
+		select {
+		case <-ctx.Done():
+			close(cancelled)
+			return nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+
+		return nodes[peer].HandleRound0(ctx, 0, req), nil
+	})
+
+	for i := 1; i < testN; i++ {
+		nodes[i].Decided(ctx, duty, hash, value, 5, nil)
+	}
+
+	t0 := time.Now()
+
+	nodes[0].Decided(ctx, duty, hash, value, 5, nil)
+
+	sels, err := nodes[0].Selections(ctx, slot)
+	require.NoError(t, err)
+	require.Len(t, sels, 1)
+	require.NotNil(t, sels[0].Rho)
+	require.Equal(t, uint16(0b0111), sels[0].Decided, "from node 0 and the prompt peers 1 and 2")
+	require.Less(t, time.Since(t0), 500*time.Millisecond)
+
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("the silent peer's request was not cancelled")
+	}
+}
+
+// testClock is a settable wall clock.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *testClock) Set(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.now = now
+}
+
+// TestDutyCutoff covers the absolute duty limits: at the cutoff (deadline - SignBudget) share posts are refused,
+// COMMITs carry no shares, round 0 is neither served nor fetched, and a decision expires without a selection; a
+// selection without rho is no longer listed. At the deadline partials are refused, and a signature combined late is
+// not published.
+func TestDutyCutoff(t *testing.T) {
+	ctx := t.Context()
+	slot := uint64(20)
+	duty := core.NewAttesterDuty(slot)
+	hash := [32]byte{1}
+	value := testValue(t, slot, testPubkey)
+	shares := testShares([ShareSize]byte{9})
+	deadline := time.Unix(1_000_000, 0)
+	cutoff := deadline.Add(-SignBudget)
+
+	newNode := func(idx int, clock *testClock) *Component {
+		conf := newTestComponent(t, idx, 0).conf
+		conf.Now = clock.Now
+		conf.Deadline = func(core.Duty) time.Time { return deadline }
+
+		c, err := New(conf)
+		require.NoError(t, err)
+
+		return c
+	}
+
+	t.Run("stale requests at the cutoff", func(t *testing.T) {
+		clock := &testClock{now: cutoff.Add(-time.Millisecond)}
+		c := newNode(0, clock)
+		peer := newNode(1, clock)
+
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 48), make([]byte, 48))))
+		require.NoError(t, peer.SubmitShares(ctx, entry(slot, shares[1], make([]byte, 48), make([]byte, 48))))
+
+		resp, err := c.CommitShares(ctx, duty, 1, value)
+		require.NoError(t, err)
+		require.Len(t, resp, 1, "before the cutoff")
+
+		peer.Decided(ctx, duty, hash, value, 5, nil)
+
+		req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(testPubkey)}}
+		require.True(t, peer.HandleRound0(ctx, 0, req).GetDecided(), "before the cutoff")
+
+		clock.Set(cutoff)
+
+		err = c.SubmitShares(ctx, entry(slot+1, shares[0], make([]byte, 48), make([]byte, 48)))
+		require.ErrorContains(t, err, "some entries failed")
+
+		var rerr RequestError
+		require.ErrorAs(t, err, &rerr)
+		require.Contains(t, rerr.Failures[0].Message, codeLate)
+
+		resp, err = c.CommitShares(ctx, duty, 1, value)
+		require.NoError(t, err)
+		require.Empty(t, resp)
+
+		require.False(t, peer.HandleRound0(ctx, 0, req).GetDecided())
+
+		// A decision at the cutoff expires: no selection, no round-0 service.
+		c.Decided(ctx, duty, hash, value, 1, nil)
+
+		sels, err := c.Selections(ctx, slot)
+		require.NoError(t, err)
+		require.Empty(t, sels)
+		require.False(t, c.HandleRound0(ctx, 1, req).GetDecided())
+	})
+
+	t.Run("no rho at the cutoff", func(t *testing.T) {
+		clock := &testClock{now: cutoff.Add(-time.Second)}
+		c := newNode(0, clock)
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 48), make([]byte, 48))))
+
+		// No peer answers: rho stays missing.
+		c.Decided(ctx, duty, hash, value, 5, nil)
+
+		c.mu.Lock()
+		_, ok := c.slots[slot].selections[testPubkey]
+		c.mu.Unlock()
+		require.True(t, ok)
+
+		clock.Set(cutoff)
+
+		sels, err := c.Selections(ctx, slot)
+		require.NoError(t, err)
+		require.Empty(t, sels, "a selection without rho is not listed past the cutoff")
+	})
+
+	t.Run("partials and publication at the deadline", func(t *testing.T) {
+		for _, late := range []bool{false, true} {
+			clock := &testClock{now: cutoff.Add(-time.Second)}
+			c := newNode(0, clock)
+
+			var published []Signed
+
+			c.Subscribe(func(_ context.Context, s Signed) { published = append(published, s) })
+
+			// rho from the decided COMMITs of operators 0, 1 and 2.
+			commits := make(map[int64][]*pbv1.QBFTPQRound1)
+			for op := range 3 {
+				blob := shares[op]
+				commits[int64(op)] = []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: blob}}
+			}
+
+			c.Decided(ctx, duty, hash, value, 1, commits)
+
+			sels, err := c.Selections(ctx, slot)
+			require.NoError(t, err)
+			require.Len(t, sels, 1)
+			require.NotNil(t, sels[0].Rho)
+
+			// Past the cutoff, before the deadline: a selection with rho is still listed, and partials are accepted.
+			clock.Set(cutoff)
+
+			sels, err = c.Selections(ctx, slot)
+			require.NoError(t, err)
+			require.Len(t, sels, 1)
+
+			for op := 1; op < 3; op++ {
+				require.NoError(t, c.HandlePeerPartials(ctx, duty, core.ParSignedDataSet{testPubkey: {
+					SignedData: core.PQPartial{Partial: testPartial(t, op)},
+					ShareIdx:   op + 1,
+				}}))
+			}
+
+			if late {
+				clock.Set(deadline)
+
+				code, _ := c.submitAttestation(ctx, submittedAttestation{
+					AttesterIndex: strconv.Itoa(testVal),
+					Data:          &eth2p0.AttestationData{Slot: eth2p0.Slot(slot), Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{}},
+					Signature:     "0x" + hex.EncodeToString(testPartial(t, 0)),
+				})
+				require.Equal(t, codeLate, code)
+
+				require.ErrorContains(t, c.HandlePeerPartials(ctx, duty, core.ParSignedDataSet{testPubkey: {
+					SignedData: core.PQPartial{Partial: testPartial(t, 3)},
+					ShareIdx:   4,
+				}}), "past the duty's deadline")
+
+				// The third partial arrives in time, but the combine ends past the deadline: not published.
+				c.mu.Lock()
+				_, err := c.mergePartialUnsafe(c.slots[slot], testPubkey, Partial{Operator: 0, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b0111, Shares: make([]byte, ShareSize)}}})
+				c.mu.Unlock()
+				require.NoError(t, err)
+
+				c.tryCombine(ctx, duty, testPubkey)
+				require.Empty(t, published)
+
+				continue
+			}
+
+			code, msg := c.submitAttestation(ctx, submittedAttestation{
+				AttesterIndex: strconv.Itoa(testVal),
+				Data:          &eth2p0.AttestationData{Slot: eth2p0.Slot(slot), Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{}},
+				Signature:     "0x" + hex.EncodeToString(testPartial(t, 0)),
+			})
+			require.Empty(t, code, msg)
+			require.Len(t, published, 1)
+		}
+	})
 }

@@ -60,21 +60,64 @@ type Config struct {
 	CurrentSlot func() uint64
 	// RhoWait bounds the wait of the selections header for rho after the decision.
 	RhoWait time.Duration
-	// Round0Timeout bounds the fetch of peers' round-0 shares after a decision; 0 is a slot (12 s).
-	Round0Timeout time.Duration
+	// Deadline returns the usefulness deadline of a duty (DeadlineFunc): an attestation signed later misses the slot's
+	// aggregators. It is required: New refuses nil. Every time limit of a duty derives from it (see cutoff).
+	Deadline func(core.Duty) time.Time
 	// EarliestStart returns the earliest time a duty's QBFT instance can start: its slot start plus its offset minus
 	// its round timer's lead (EarliestStartFunc). It sets the restart fence; nil falls back to whole slots from
 	// timer.MaxLead and SlotDuration (then CurrentSlot is required).
 	EarliestStart func(core.Duty) time.Time
 	// SlotDuration of the network for the fallback fence; 0 is 12 s.
 	SlotDuration time.Duration
-	// Now returns the wall clock; nil is time.Now. The component reads it once, as its boot time.
+	// Now returns the wall clock; nil is time.Now. The component reads it at construction, as its boot time, and for
+	// the duty deadlines; never for the restart fence.
 	Now func() time.Time
 	// FencePath is the file of the persisted participation fence (see fence.go): the highest PQ duty slot this node
 	// has sent a consensus message in, synced to disk before the first such message. It is required: New refuses an
 	// empty path or a missing directory, so PQ signing never runs without the fence. Keep it in the node's data
 	// directory, never shared between nodes or processes.
 	FencePath string
+}
+
+// AttestationDeadline is the usefulness deadline of an attestation after its slot start at 12 s slots: the last
+// aggregator's collection cutoff, AGGREGATION_CUTOFF(3) of the pinned PQ validator guide. A single attestation signed
+// later has no path on chain.
+const AttestationDeadline = 6600 * time.Millisecond
+
+// SignBudget is reserved before a duty's usefulness deadline for what follows the release of rho: the round-0
+// fallback, VC signing, the combine and gossip.
+const SignBudget = 600 * time.Millisecond
+
+// DeadlineFunc returns Config.Deadline from the slot timing: the slot start plus AttestationDeadline, scaled to the
+// slot duration (11/20 of a slot).
+func DeadlineFunc(genesis time.Time, slotDuration time.Duration) func(core.Duty) time.Time {
+	return func(duty core.Duty) time.Time {
+		return genesis.Add(slotDuration * time.Duration(duty.Slot)).Add(slotDuration * 11 / 20)
+	}
+}
+
+// The time limits of a duty, all from its absolute usefulness deadline D (Config.Deadline):
+//
+//   - The cutoff, D - SignBudget (6000 ms after the slot start for an attestation): the release of randomness ends.
+//     No share post is accepted, no round-1 share rides on a COMMIT, no round-0 share is served or fetched (the
+//     fetch's requests are bounded by it), a decision at or after it expires without a selection, and the selections
+//     header lists only DVs that already have rho.
+//   - The deadline D (6600 ms): partials are accepted from the VC and the peers until it, and a combined signature is
+//     published only before it, never later.
+
+// cutoff returns the release cutoff of a duty: its deadline minus SignBudget.
+func (c *Component) cutoff(duty core.Duty) time.Time {
+	return c.conf.Deadline(duty).Add(-SignBudget)
+}
+
+// pastCutoff returns true at or after the release cutoff of the attester duty of a slot.
+func (c *Component) pastCutoff(slot uint64) bool {
+	return !c.conf.Now().Before(c.cutoff(core.NewAttesterDuty(slot)))
+}
+
+// pastDeadline returns true at or after the usefulness deadline of the attester duty of a slot.
+func (c *Component) pastDeadline(slot uint64) bool {
+	return !c.conf.Now().Before(c.conf.Deadline(core.NewAttesterDuty(slot)))
 }
 
 // restartMargin widens the restart fence beyond the round timers' lead. A previous process of this node started a
@@ -242,12 +285,13 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("pq config needs signing root and verify functions")
 	}
 
-	if conf.RhoWait == 0 {
-		conf.RhoWait = 300 * time.Millisecond
+	// Without a duty deadline, nothing would bound the release of randomness or publication.
+	if conf.Deadline == nil {
+		return nil, errors.New("pq config needs a duty deadline")
 	}
 
-	if conf.Round0Timeout == 0 {
-		conf.Round0Timeout = 12 * time.Second
+	if conf.RhoWait == 0 {
+		conf.RhoWait = 300 * time.Millisecond
 	}
 
 	c := &Component{
@@ -475,6 +519,10 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		return codeUnknownDuty, "unknown validator"
 	}
 
+	if c.pastCutoff(slot) {
+		return codeLate, "past the duty's cutoff"
+	}
+
 	if c.conf.CurrentSlot != nil {
 		current := c.epoch(c.conf.CurrentSlot())
 		if epoch := c.epoch(slot); epoch != current && epoch != current+1 {
@@ -594,7 +642,8 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 // prepared value, only for the DVs whose entries the value holds and that validate (members). Round 0 never rides on
 // a COMMIT, nor does any round of an instance that may have run before a restart.
 func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
-	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) {
+	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) ||
+		c.pastCutoff(duty.Slot) {
 		return nil, nil
 	}
 
@@ -689,6 +738,12 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 
 	// The consensus cancels the instance context on the decision, before the hook runs.
 	ctx = context.WithoutCancel(ctx)
+
+	// A decision at or after the cutoff expires cleanly: no rho, no round-0 release, no partial.
+	if c.pastCutoff(duty.Slot) {
+		log.Warn(ctx, "PQ duty decided past its cutoff, expired without signing", nil, z.Any("duty", duty))
+		return
+	}
 
 	leaf, err := c.leaf(duty.Slot)
 	if err != nil {
@@ -801,6 +856,8 @@ func (c *Component) startRound0Unsafe(slot uint64, s *slotState) {
 	}
 
 	if s.fetching {
+		// A just-in-time round-0 post of this node's VC: combine with the peers' shares held so far.
+		go c.combineRound0(context.Background(), slot, s)
 		return
 	}
 
@@ -817,65 +874,92 @@ func closeOnce(ch chan struct{}) {
 	}
 }
 
-// fetchRound0Loop asks the peers for their round-0 shares until every DV of the slot has rho or Round0Timeout passes.
-// It never holds the lock while fetching or combining.
+// round0Retry is the pause before a peer is asked again for round-0 shares it did not have (not decided yet, or no
+// shares of its VC yet).
+const round0Retry = 100 * time.Millisecond
+
+// fetchRound0Loop resolves the pending DVs of a decided slot from round-0 shares until every one has rho or the
+// duty's cutoff passes. It asks every peer concurrently and combines on each response, so it ends at the first valid
+// quorum without waiting for a slow or silent peer, whose request is then cancelled. It never holds the lock while
+// fetching or combining.
 func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.conf.Round0Timeout)
-	defer cancel()
+	ctx, cancel := context.WithDeadline(context.Background(), c.cutoff(core.NewAttesterDuty(slot)))
+
+	var wg sync.WaitGroup
 
 	defer func() {
+		cancel()
+		wg.Wait()
+
 		c.mu.Lock()
 		s.fetching = false
 		closeOnce(s.resolved)
 		c.mu.Unlock()
 	}()
 
+	if c.combineRound0(ctx, slot, s) {
+		return
+	}
+
+	if c.fetchRound0 != nil {
+		for peer := range c.conf.Operators {
+			if peer != c.conf.Index {
+				wg.Go(func() { c.pollRound0(ctx, slot, s, peer) })
+			}
+		}
+	}
+
+	select {
+	case <-s.resolved:
+	case <-ctx.Done():
+		c.mu.Lock()
+		pending := len(pendingUnsafe(s))
+		c.mu.Unlock()
+
+		log.Warn(ctx, "No PQ rho from round 0 before the duty's cutoff", nil, z.U64("slot", slot), z.Int("pending", pending))
+	}
+}
+
+// pollRound0 asks a peer for the round-0 shares of the pending DVs it has not given yet, combining after each answer,
+// until none is pending, the slot resolves or the cutoff passes.
+func (c *Component) pollRound0(ctx context.Context, slot uint64, s *slotState, peer int) {
 	duty := core.NewAttesterDuty(slot)
 
 	for {
-		if c.combineRound0(ctx, slot, s) {
-			return
-		}
-
 		c.mu.Lock()
+
 		pending := pendingUnsafe(s)
 		req := &pbv1.QBFTPQRound0Request{Duty: &pbv1.Duty{Slot: slot, Type: int32(duty.Type)}, ValueHash: bytes.Clone(s.valueHash[:])}
-		c.mu.Unlock()
 
 		for _, pubkey := range pending {
-			req.Pubkeys = append(req.Pubkeys, []byte(pubkey))
-		}
-
-		if c.fetchRound0 != nil {
-			var wg sync.WaitGroup
-
-			for peer := range c.conf.Operators {
-				if peer == c.conf.Index {
-					continue
-				}
-
-				wg.Go(func() {
-					resp, err := c.fetchRound0(ctx, peer, req)
-					if err != nil || !resp.GetDecided() {
-						return
-					}
-
-					c.storeRound0(s, peer, resp.GetShares())
-				})
+			if _, ok := s.round0[peer][pubkey]; !ok {
+				req.Pubkeys = append(req.Pubkeys, []byte(pubkey))
 			}
-
-			wg.Wait()
 		}
 
-		if c.combineRound0(ctx, slot, s) {
+		c.mu.Unlock()
+
+		if len(pending) == 0 {
 			return
+		}
+
+		if len(req.GetPubkeys()) > 0 {
+			resp, err := c.fetchRound0(ctx, peer, req)
+			if err == nil && resp.GetDecided() {
+				c.storeRound0(s, peer, resp.GetShares())
+
+				if c.combineRound0(ctx, slot, s) {
+					return
+				}
+			}
 		}
 
 		select {
 		case <-ctx.Done():
-			log.Warn(ctx, "No PQ rho from round 0", nil, z.U64("slot", slot), z.Int("pending", len(pending)))
 			return
-		case <-time.After(100 * time.Millisecond):
+		case <-s.resolved:
+			return
+		case <-time.After(round0Retry):
 		}
 	}
 }
@@ -989,7 +1073,7 @@ func (c *Component) HandleRound0(_ context.Context, peer int, req *pbv1.QBFTPQRo
 	defer c.mu.Unlock()
 
 	s, ok := c.slots[slot]
-	if !ok || !s.decided || !bytes.Equal(s.valueHash[:], req.GetValueHash()) {
+	if !ok || !s.decided || !bytes.Equal(s.valueHash[:], req.GetValueHash()) || c.pastCutoff(slot) {
 		return resp
 	}
 
@@ -1158,20 +1242,25 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64) (string, e
 	return string(b), nil
 }
 
-// Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait for rho
-// of every DV (from the COMMITs or round 0); after that it returns the decided selections as they are, some without
-// rho, or none if the duty has not decided.
+// Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait, and not
+// past the cutoff, for rho of every DV (from the COMMITs or round 0); after that it returns the decided selections as
+// they are, some without rho before the cutoff, only those with rho after it, or none if the duty has not decided.
 func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, error) {
 	c.mu.Lock()
 	resolved := c.slot(slot).resolved
 	c.mu.Unlock()
 
+	// Wait for rho no longer than RhoWait, nor past the cutoff.
+	wait := min(c.conf.RhoWait, max(c.cutoff(core.NewAttesterDuty(slot)).Sub(c.conf.Now()), 0))
+
 	select {
 	case <-resolved:
-	case <-time.After(c.conf.RhoWait):
+	case <-time.After(wait):
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+
+	expired := c.pastCutoff(slot)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1182,7 +1271,13 @@ func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, e
 	}
 
 	var resp []Selection
+
 	for _, sel := range s.selections {
+		// Past the cutoff, a DV without rho has no selection: its rho is no longer released.
+		if expired && sel.Rho == nil {
+			continue
+		}
+
 		resp = append(resp, sel)
 	}
 
@@ -1274,6 +1369,10 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 
 	slot := uint64(att.Data.Slot)
 	duty := core.NewAttesterDuty(slot)
+
+	if c.pastDeadline(slot) {
+		return codeLate, "past the duty's deadline"
+	}
 
 	c.mu.Lock()
 
@@ -1395,6 +1494,10 @@ func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set 
 			return errors.New("pq partial operator differs from the share index")
 		}
 
+		if c.pastDeadline(duty.Slot) {
+			return errors.New("pq partial past the duty's deadline", z.Int("share_idx", data.ShareIdx))
+		}
+
 		c.mu.Lock()
 
 		s := c.slot(duty.Slot)
@@ -1452,7 +1555,7 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 	sel, okSel := s.selections[pubkey]
 	root, okRoot := s.roots[pubkey]
 
-	if s.signed[pubkey] || !okSel || sel.Rho == nil || !okRoot {
+	if s.signed[pubkey] || !okSel || sel.Rho == nil || !okRoot || c.pastDeadline(duty.Slot) {
 		c.mu.Unlock()
 		return
 	}
@@ -1517,6 +1620,12 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 
 		s.signed[pubkey] = true
 		c.mu.Unlock()
+
+		// Never publish a late signature: it would miss the aggregators, and a duty past its deadline is over.
+		if c.pastDeadline(duty.Slot) {
+			log.Warn(ctx, "PQ signature combined past the duty's deadline, not published", nil, z.Any("pubkey", pubkey), z.Any("duty", duty))
+			return
+		}
 
 		signed := Signed{Duty: duty, PubKey: pubkey, Root: root, Leaf: sel.Leaf, Quorum: set, Signature: sig}
 
