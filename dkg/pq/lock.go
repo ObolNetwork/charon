@@ -1,0 +1,245 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package pq
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+
+	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster"
+)
+
+const (
+	// lockVersion is the experimental major version of a PQ cluster lock. It is deliberately not a version that the
+	// cluster package accepts, so charon run and the normal lock loading paths refuse a PQ lock.
+	lockVersion = "v2.0.0"
+	// scheme is the PQ signature scheme id.
+	scheme = "tlxmss"
+)
+
+// Lock is the experimental v2.0.0 cluster lock of a PQ key ceremony. It reuses the v1.11 shape: the definition the
+// ceremony ran from is embedded, the distributed validators carry the PQ fields, and the signature fields stay empty.
+// It is identical at all operators.
+//
+// In JSON, cluster_definition.version is v2.0.0, so the normal lock loading paths (which pick their parser from it)
+// refuse the file; the version the definition was created with, which its hashes cover, is in definition_version.
+type Lock struct {
+	Version     string             `json:"version"`
+	Definition  cluster.Definition `json:"cluster_definition"`
+	Validators  []LockValidator    `json:"distributed_validators"`
+	LockHash    string             `json:"lock_hash"`
+	SigAgg      string             `json:"signature_aggregate,omitempty"`
+	NodeSigs    []string           `json:"node_signatures,omitempty"`
+	Description string             `json:"pq_note"`
+}
+
+// LockValidator is one PQ distributed validator.
+type LockValidator struct {
+	Scheme      string    `json:"scheme"`
+	Threshold   int       `json:"t"`
+	Operators   int       `json:"n"`
+	XMSSPubKey  string    `json:"xmss_pubkey"`
+	VRFRoot     string    `json:"vrf_root,omitempty"`
+	VRFSlots    uint32    `json:"vrf_slots"`
+	Leaves      LeafRange `json:"leaves"`
+	CacheSHA256 string    `json:"cache_sha256"`
+}
+
+// LeafRange is the inclusive range of leaves (one-time keys) of a validator key.
+type LeafRange struct {
+	First uint32 `json:"first"`
+	Last  uint32 `json:"last"`
+}
+
+// lockJSON is the JSON form of a Lock.
+type lockJSON struct {
+	Version           string          `json:"version"`
+	DefinitionVersion string          `json:"definition_version"`
+	Definition        json.RawMessage `json:"cluster_definition"`
+	Validators        []LockValidator `json:"distributed_validators"`
+	LockHash          string          `json:"lock_hash"`
+	SigAgg            string          `json:"signature_aggregate,omitempty"`
+	NodeSigs          []string        `json:"node_signatures,omitempty"`
+	Description       string          `json:"pq_note"`
+}
+
+// MarshalJSON writes the definition with version v2.0.0 and its own version in definition_version.
+func (l Lock) MarshalJSON() ([]byte, error) {
+	def, err := setDefinitionVersion(l.Definition, lockVersion)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := json.Marshal(lockJSON{
+		Version:           l.Version,
+		DefinitionVersion: l.Definition.Version,
+		Definition:        def,
+		Validators:        l.Validators,
+		LockHash:          l.LockHash,
+		SigAgg:            l.SigAgg,
+		NodeSigs:          l.NodeSigs,
+		Description:       l.Description,
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "marshal lock")
+	}
+
+	return resp, nil
+}
+
+// UnmarshalJSON restores the definition version from definition_version.
+func (l *Lock) UnmarshalJSON(data []byte) error {
+	var raw lockJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return errors.Wrap(err, "unmarshal lock")
+	}
+
+	fields := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(raw.Definition, &fields); err != nil {
+		return errors.Wrap(err, "unmarshal definition fields")
+	}
+
+	version, err := json.Marshal(raw.DefinitionVersion)
+	if err != nil {
+		return errors.Wrap(err, "marshal version")
+	}
+
+	fields["version"] = version
+
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return errors.Wrap(err, "marshal definition fields")
+	}
+
+	var def cluster.Definition
+	if err := json.Unmarshal(b, &def); err != nil {
+		return errors.Wrap(err, "unmarshal definition")
+	}
+
+	*l = Lock{
+		Version:     raw.Version,
+		Definition:  def,
+		Validators:  raw.Validators,
+		LockHash:    raw.LockHash,
+		SigAgg:      raw.SigAgg,
+		NodeSigs:    raw.NodeSigs,
+		Description: raw.Description,
+	}
+
+	return nil
+}
+
+// setDefinitionVersion returns the JSON of the definition with another version field.
+func setDefinitionVersion(def cluster.Definition, version string) (json.RawMessage, error) {
+	b, err := json.Marshal(def)
+	if err != nil {
+		return nil, errors.Wrap(err, "marshal definition")
+	}
+
+	fields := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return nil, errors.Wrap(err, "unmarshal definition fields")
+	}
+
+	v, err := json.Marshal(version)
+	if err != nil {
+		return nil, errors.Wrap(err, "marshal version")
+	}
+
+	fields["version"] = v
+
+	resp, err := json.Marshal(fields)
+	if err != nil {
+		return nil, errors.Wrap(err, "marshal definition fields")
+	}
+
+	return resp, nil
+}
+
+const lockNote = "experimental post-quantum (threshold leanXMSS) lock of charon alpha pq dkg; not accepted by charon run"
+
+// newLock returns the lock of the validators with its lock hash.
+func newLock(def cluster.Definition, vals []LockValidator) (Lock, error) {
+	lock := Lock{
+		Version:     lockVersion,
+		Definition:  def,
+		Validators:  vals,
+		Description: lockNote,
+	}
+
+	hash, err := hashLock(lock)
+	if err != nil {
+		return Lock{}, err
+	}
+
+	lock.LockHash = "0x" + hex.EncodeToString(hash[:])
+
+	return lock, nil
+}
+
+// hashLock returns the sha256 of the JSON of the lock without its hash and signatures.
+func hashLock(lock Lock) ([32]byte, error) {
+	lock.LockHash = ""
+	lock.SigAgg = ""
+	lock.NodeSigs = nil
+
+	b, err := json.Marshal(lock)
+	if err != nil {
+		return [32]byte{}, errors.Wrap(err, "marshal lock")
+	}
+
+	return sha256.Sum256(b), nil
+}
+
+// verifyLock checks the lock hash of a lock read back from JSON.
+func verifyLock(lock Lock) error {
+	if lock.Version != lockVersion {
+		return errors.New("unsupported PQ lock version", z.Str("version", lock.Version))
+	}
+
+	hash, err := hashLock(lock)
+	if err != nil {
+		return err
+	}
+
+	if lock.LockHash != "0x"+hex.EncodeToString(hash[:]) {
+		return errors.New("PQ lock hash mismatch")
+	}
+
+	return nil
+}
+
+func writeLock(path string, lock Lock) error {
+	b, err := json.MarshalIndent(lock, "", " ")
+	if err != nil {
+		return errors.Wrap(err, "marshal lock")
+	}
+
+	//nolint:gosec // The lock is public.
+	if err := os.WriteFile(path, b, 0o444); err != nil {
+		return errors.Wrap(err, "write lock", z.Str("path", path))
+	}
+
+	return nil
+}
+
+func readLock(path string) (Lock, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Lock{}, errors.Wrap(err, "read lock", z.Str("path", path))
+	}
+
+	var lock Lock
+
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if err := dec.Decode(&lock); err != nil {
+		return Lock{}, errors.Wrap(err, "unmarshal lock", z.Str("path", path))
+	}
+
+	return lock, verifyLock(lock)
+}

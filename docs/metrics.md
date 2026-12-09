@@ -152,6 +152,15 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `p2p_relay_connections` | Gauge | Connected relays by name | `peer` |
 | `p2p_send_duration_seconds` | Histogram | Wall-clock duration of synchronous libp2p Send (one-way) and SendReceive (round-trip) attempts, by peer, protocol, and topic. Sends with retries enabled observe each attempt separately, excluding backoff. Topic is a sub-protocol label (e.g. qbft_pre_prepare, parsigex_proposer); empty when not set by the caller. | `peer, protocol, topic` |
 | `p2p_sent_message_size_bytes` | Histogram | Size in bytes of sent libp2p protobuf messages by protocol. Not labelled by peer since duty messages are broadcast identically to all peers. | `protocol` |
+| `pq_dkg_batches` | Gauge | All MPC batches of the current PQ key ceremony, 0 until its seed generation ends. |  |
+| `pq_dkg_batches_done` | Gauge | Finished MPC batches of the current PQ key ceremony. |  |
+| `pq_dkg_ceremony_duration_seconds` | Histogram | Duration of a successful PQ key ceremony of one validator. |  |
+| `pq_dkg_failures_total` | Counter | PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch. | `reason` |
+| `pq_dkg_received_bytes_total` | Counter | Bytes of PQ DKG frames received from each peer, headers included. | `peer` |
+| `pq_dkg_rounds` | Gauge | Most communication rounds of a finished batch of the current PQ key ceremony. |  |
+| `pq_dkg_sent_bytes_total` | Counter | Bytes of PQ DKG frames sent to each peer, headers included. | `peer` |
+| `pq_dkg_validators` | Gauge | Validators of the PQ key ceremonies. |  |
+| `pq_dkg_validators_done` | Gauge | Validators whose PQ key ceremony finished. |  |
 | `relay_p2p_active_connections` | Gauge | Current number of active connections by peer and cluster | `peer, peer_cluster` |
 | `relay_p2p_connection_total` | Counter | Total number of new connections by peer and cluster | `peer, peer_cluster` |
 | `relay_p2p_network_receive_bytes_total` | Counter | Total number of network bytes received from the peer and cluster | `peer, peer_cluster` |

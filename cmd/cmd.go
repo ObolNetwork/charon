@@ -21,6 +21,7 @@ import (
 	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/cmd/relay"
 	"github.com/obolnetwork/charon/dkg"
+	"github.com/obolnetwork/charon/dkg/pq"
 )
 
 const (
@@ -66,6 +67,9 @@ func New() *cobra.Command {
 			newValidatorCmd(
 				newValidatorConfigCmd(runValidatorConfig),
 				newValidatorKeysCmd(runValidatorKeys),
+			),
+			newPQCmd(
+				newPQDKGCmd(pq.Run),
 			),
 			newTestCmd(
 				newTestAllCmd(runTestAll),

@@ -1,0 +1,71 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package pq
+
+import "time"
+
+// ceremonyParams are the parameters of one tlxmss key ceremony of one operator.
+type ceremonyParams struct {
+	OperatorIdx int
+	Operators   int
+	Threshold   int
+	Leaves      uint32
+	VRFSlots    uint32
+	// Session is the same at all operators and new for each ceremony on one transport (validator index + 1).
+	Session   uint32
+	Dir       string
+	BatchSize int
+	Threads   int
+	Timeout   time.Duration
+}
+
+// ceremonyResult is the public outcome of a finished ceremony.
+type ceremonyResult struct {
+	PublicKey  [32]byte
+	VRFRoot    [32]byte
+	HasVRFRoot bool
+}
+
+// ceremonyStats are the counters of a ceremony.
+type ceremonyStats struct {
+	BytesSent    uint64
+	Rounds       uint64
+	BatchesDone  uint64
+	BatchesTotal uint64
+	Elapsed      time.Duration
+}
+
+// sendFunc queues one frame to a peer. The words are only valid during the call. It returns false once the peer is gone.
+// It is called from any thread.
+type sendFunc func(peer int, tag uint64, words []uint64) bool
+
+// ceremony is a running key ceremony.
+type ceremony interface {
+	// Deliver passes a frame from a peer, in the order the peer sent them.
+	Deliver(peer int, tag uint64, words []uint64) error
+	// PeerGone marks the transport to a peer as broken.
+	PeerGone(peer int) error
+	// Wait waits up to timeout and returns the result and true once done, or the error of a failed ceremony.
+	Wait(timeout time.Duration) (ceremonyResult, bool, error)
+	Stats() (ceremonyStats, error)
+	// Close stops the ceremony and frees it; sendFunc may be called during Close, never after.
+	Close()
+}
+
+// exportParams are the parameters of a keystore export.
+type exportParams struct {
+	Dir      string
+	Password string
+	Keystore string
+	Cache    string
+	FastKDF  bool
+}
+
+// engine creates ceremonies and exports their keys.
+type engine interface {
+	NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error)
+	// Export writes the keystore and the public cache of a finished ceremony directory and returns the public key.
+	Export(params exportParams) ([32]byte, error)
+	// CheckKeystore loads a keystore with its cache, as a signer would, and returns its public key.
+	CheckKeystore(keystore, password, cache string) ([32]byte, error)
+}

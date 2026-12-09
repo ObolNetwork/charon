@@ -1,0 +1,133 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build pq
+
+package pq
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/cluster"
+)
+
+func TestTlxmssDKG2of3(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 2, 2, 3, 0, rand.New(rand.NewSource(0)))
+
+	dirs := runCluster(t, lock.Definition, keys, nil, func(_ int, conf *Config) {
+		conf.VRFSlots = 16
+		conf.Threads = 2
+	})
+
+	requireKeysSign(t, dirs, requireSameLocks(t, dirs, 2), 2, [][]int{{0, 1}, {1, 2}})
+}
+
+// TestTlxmssDKG3of4FromLock runs from an existing cluster lock file, with one validator less than the lock has.
+func TestTlxmssDKG3of4FromLock(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(0)))
+
+	b, err := json.Marshal(lock)
+	require.NoError(t, err)
+
+	lockFile := filepath.Join(t.TempDir(), "cluster-lock.json")
+	require.NoError(t, os.WriteFile(lockFile, b, 0o644))
+
+	dirs := runCluster(t, lock.Definition, keys, nil, func(_ int, conf *Config) {
+		conf.TestConfig.Def = nil
+		conf.LockFile = lockFile
+		conf.Validators = 1
+		conf.Threads = 2
+	})
+
+	pqLock := requireSameLocks(t, dirs, 1)
+	require.Equal(t, lock.DefinitionHash, pqLock.Definition.DefinitionHash)
+
+	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}})
+}
+
+// requireKeysSign loads every operator's keystore of each validator and signs one message per quorum at its own leaf.
+func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quorums [][]int) {
+	t.Helper()
+
+	for v, val := range lock.Validators {
+		require.Equal(t, threshold, val.Threshold)
+		require.Equal(t, len(dirs), val.Operators)
+
+		pkBytes, err := hex.DecodeString(strings.TrimPrefix(val.XMSSPubKey, "0x"))
+		require.NoError(t, err)
+
+		var pubkey [32]byte
+
+		copy(pubkey[:], pkBytes)
+
+		signers := make([]*signer, len(dirs))
+
+		for i, dir := range dirs {
+			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+
+			password, err := os.ReadFile(filepath.Join(vdir, passwordName))
+			require.NoError(t, err)
+
+			s, err := openSigner(filepath.Join(vdir, keystoreName), string(password), filepath.Join(vdir, cacheName), filepath.Join(t.TempDir(), "records"))
+			require.NoError(t, err)
+
+			defer s.Close()
+
+			require.Equal(t, pubkey, s.PublicKey)
+			require.Equal(t, i, s.ID)
+			require.Equal(t, threshold, s.Threshold)
+			require.Equal(t, 16, s.Leaves)
+
+			signers[i] = s
+		}
+
+		for leaf, quorum := range quorums {
+			msg := [32]byte{byte(v), byte(leaf), 0xaa}
+			sig := sign(t, signers, uint32(leaf), msg, quorum)
+
+			require.True(t, verify(pubkey, msg, sig[:]))
+			require.False(t, verify(pubkey, [32]byte{}, sig[:]))
+		}
+	}
+}
+
+// sign runs the two signing rounds of the tlxmss C ABI for one quorum.
+func sign(t *testing.T, signers []*signer, leaf uint32, root [32]byte, quorum []int) [signatureSize]byte {
+	t.Helper()
+
+	var context [32]byte
+
+	round1 := make([][16]byte, len(quorum))
+
+	for i, j := range quorum {
+		share, err := signers[j].Round1Share(leaf, quorum, context)
+		require.NoError(t, err)
+
+		round1[i] = share
+	}
+
+	rho, err := signers[quorum[0]].CombineRound1(leaf, quorum, round1)
+	require.NoError(t, err)
+
+	round2 := make([][]byte, len(quorum))
+
+	for i, j := range quorum {
+		share, err := signers[j].Round2Shares(leaf, root, quorum, rho)
+		require.NoError(t, err)
+
+		round2[i] = share
+	}
+
+	sig, err := signers[quorum[0]].CombineRound2(leaf, root, quorum, rho, round2)
+	require.NoError(t, err)
+
+	return sig
+}
