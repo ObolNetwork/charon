@@ -6,23 +6,29 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/libp2p/go-msgio/pbio"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/k1util"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
 	"github.com/obolnetwork/charon/testutil/relay"
@@ -63,40 +69,72 @@ func TestValidateFlags(t *testing.T) {
 
 func TestFrameRoundTrip(t *testing.T) {
 	words := []uint64{1, 1 << 63, 0xdeadbeef}
-	b := encodeFrame(kindTlxmss, 7, 1<<32|5, words)
-	require.Len(t, b, frameHeaderLen+8*len(words))
+	b := encodeFrame(7, 1<<32|5, words, false)
 
-	f, n, err := readFrame(bytes.NewReader(b))
+	// The wire format is a varint length-delimited TlxmssFrame, as charon's pbio protocols use.
+	var msg pb.TlxmssFrame
+	require.NoError(t, pbio.NewDelimitedReader(bytes.NewReader(b), maxFrameSize).ReadMsg(&msg))
+	require.Equal(t, uint32(7), msg.GetValidator())
+	require.Equal(t, uint64(1<<32|5), msg.GetTag())
+	require.Len(t, msg.GetPayload(), 8*len(words))
+
+	f, n, err := readFrame(newFrameReader(bytes.NewReader(b)))
 	require.NoError(t, err)
 	require.Equal(t, len(b), n)
-	require.Equal(t, frame{kind: kindTlxmss, validator: 7, tag: 1<<32 | 5, words: words}, f)
+	require.Equal(t, frame{validator: 7, tag: 1<<32 | 5, words: words}, f)
 
-	// Empty frames, as abort frames, have no words.
-	f, _, err = readFrame(bytes.NewReader(encodeFrame(kindBye, 0, 0, nil)))
+	// Empty frames, as abort frames and the done frame, have no words.
+	f, _, err = readFrame(newFrameReader(bytes.NewReader(encodeFrame(0, 0, nil, true))))
 	require.NoError(t, err)
-	require.Equal(t, kindBye, f.kind)
+	require.True(t, f.done)
 	require.Empty(t, f.words)
 
+	// A payload that is not whole words is refused.
+	var buf bytes.Buffer
+	require.NoError(t, pbio.NewDelimitedWriter(&buf).WriteMsg(&pb.TlxmssFrame{Payload: []byte{1, 2, 3}}))
+	_, _, err = readFrame(newFrameReader(&buf))
+	require.ErrorContains(t, err, "malformed frame payload")
+
 	// Oversized frames are refused before allocating.
-	huge := encodeFrame(kindTlxmss, 0, 0, nil)
-	huge[16] = 0xff
-	huge[23] = 0xff
-	_, _, err = readFrame(bytes.NewReader(huge))
-	require.ErrorContains(t, err, "frame too large")
+	huge := protowire.AppendVarint(nil, maxFrameSize+1)
+	_, _, err = readFrame(newFrameReader(bytes.NewReader(append(huge, make([]byte, 16)...))))
+	require.Error(t, err)
+}
+
+// signedLock returns a lock of the validators signed by all operator keys.
+func signedLock(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, vals []LockValidator) Lock {
+	t.Helper()
+
+	lock, err := newLock(def, vals)
+	require.NoError(t, err)
+
+	hash, err := hashLock(lock)
+	require.NoError(t, err)
+
+	var sigs [][]byte
+
+	for _, key := range keys {
+		sig, err := k1util.Sign(key, hash[:])
+		require.NoError(t, err)
+
+		sigs = append(sigs, sig)
+	}
+
+	return setNodeSigs(lock, sigs)
 }
 
 func TestLockHash(t *testing.T) {
-	lock, _, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
+	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFRoot: "0x02", VRFSlots: 16,
 		Leaves: LeafRange{First: 0, Last: 15}, CacheSHA256: "0x03",
 	}}
 
-	a, err := newLock(lock.Definition, vals)
-	require.NoError(t, err)
+	a := signedLock(t, lock.Definition, keys, vals)
 	require.NoError(t, verifyLock(a))
 	require.Equal(t, lockVersion, a.Version)
+	require.Len(t, a.NodeSigs, 3)
 
 	path := filepath.Join(t.TempDir(), lockFileName)
 	require.NoError(t, writeLock(path, a))
@@ -104,6 +142,7 @@ func TestLockHash(t *testing.T) {
 	b, err := readLock(path)
 	require.NoError(t, err)
 	require.Equal(t, a.LockHash, b.LockHash)
+	require.Equal(t, a.NodeSigs, b.NodeSigs)
 
 	require.Equal(t, lock.Version, b.Definition.Version)
 	require.Equal(t, lock.DefinitionHash, b.Definition.DefinitionHash)
@@ -133,6 +172,61 @@ func TestLockHash(t *testing.T) {
 	require.NotEqual(t, a.LockHash, c.LockHash)
 }
 
+func TestLockSignatures(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
+
+	vals := []LockValidator{{
+		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
+		Leaves: LeafRange{First: 0, Last: 15}, CacheSHA256: "0x03",
+	}}
+
+	good := signedLock(t, lock.Definition, keys, vals)
+	require.NoError(t, verifyLock(good))
+
+	readBack := func(l Lock) error {
+		path := filepath.Join(t.TempDir(), lockFileName)
+		require.NoError(t, writeLock(path, l))
+
+		_, err := readLock(path)
+
+		return err
+	}
+
+	// A tampered signature.
+	bad := good
+	bad.NodeSigs = append([]string(nil), good.NodeSigs...)
+	sig, err := hex.DecodeString(strings.TrimPrefix(good.NodeSigs[1], "0x"))
+	require.NoError(t, err)
+
+	sig[10] ^= 1
+	bad.NodeSigs[1] = "0x" + hex.EncodeToString(sig)
+	require.ErrorContains(t, readBack(bad), "PQ lock node signature")
+
+	// A signature of another operator in the slot of operator 1.
+	bad.NodeSigs = append([]string(nil), good.NodeSigs...)
+	bad.NodeSigs[1] = good.NodeSigs[2]
+	require.ErrorContains(t, readBack(bad), "invalid lock signature")
+
+	// Missing signatures.
+	bad.NodeSigs = good.NodeSigs[:2]
+	require.ErrorContains(t, readBack(bad), "node signature of each operator")
+
+	// A signature over another lock.
+	otherVal := vals[0]
+	otherVal.XMSSPubKey = "0x05"
+	other := signedLock(t, lock.Definition, keys, []LockValidator{otherVal})
+
+	bad.NodeSigs = append([]string(nil), good.NodeSigs...)
+	bad.NodeSigs[0] = other.NodeSigs[0]
+	require.ErrorContains(t, readBack(bad), "invalid lock signature")
+
+	// The signatures do not change the lock hash.
+	unsigned, err := newLock(lock.Definition, []LockValidator{good.Validators[0]})
+	require.NoError(t, err)
+	require.Equal(t, unsigned.LockHash, good.LockHash)
+	require.ErrorContains(t, readBack(unsigned), "node signature of each operator")
+}
+
 func TestRunUnsupported(t *testing.T) {
 	if Supported {
 		t.Skip("built with the pq tag")
@@ -158,9 +252,12 @@ type fakeCeremony struct {
 	mu       sync.Mutex
 	next     map[int]uint64
 	failed   error
+	sentAll  bool
 	done     chan struct{}
 	doneOnce sync.Once
 	closed   chan struct{}
+	// sent is closed when the sending goroutine returns; Close waits for it, as sendFunc is never called after Close.
+	sent chan struct{}
 }
 
 func (e fakeEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error) {
@@ -174,10 +271,19 @@ func (e fakeEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 		next:   make(map[int]uint64),
 		done:   make(chan struct{}),
 		closed: make(chan struct{}),
+		sent:   make(chan struct{}),
 	}
 
 	go func() {
+		defer close(c.sent)
+
 		for i := range e.frames {
+			select {
+			case <-c.closed:
+				return
+			default:
+			}
+
 			for peer := range params.Operators {
 				if peer == params.OperatorIdx {
 					continue
@@ -197,6 +303,10 @@ func (e fakeEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 			}
 		}
 
+		c.mu.Lock()
+		c.sentAll = true
+		c.mu.Unlock()
+
 		c.check()
 	}()
 
@@ -212,9 +322,14 @@ func (c *fakeCeremony) fail(err error) {
 	}
 }
 
+// check marks the ceremony done once it sent all its frames and received those of all peers.
 func (c *fakeCeremony) check() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if !c.sentAll {
+		return
+	}
 
 	for peer := range c.params.Operators {
 		if peer != c.params.OperatorIdx && c.next[peer] != uint64(c.frames) {
@@ -283,7 +398,10 @@ func (c *fakeCeremony) Stats() (ceremonyStats, error) {
 	return ceremonyStats{BatchesDone: got, BatchesTotal: uint64(c.frames * (c.params.Operators - 1)), Rounds: 1}, nil
 }
 
-func (c *fakeCeremony) Close() {}
+func (c *fakeCeremony) Close() {
+	close(c.closed)
+	<-c.sent
+}
 
 func (fakeEngine) Export(params exportParams) ([32]byte, error) {
 	session := filepath.Base(filepath.Dir(params.Dir)) // validator_<i>
@@ -392,6 +510,7 @@ func requireSameLocks(t *testing.T, dirs []string, validators int) Lock {
 	lock, err := readLock(filepath.Join(dirs[0], pqDirName, lockFileName))
 	require.NoError(t, err)
 	require.Len(t, lock.Validators, validators)
+	require.Len(t, lock.NodeSigs, len(dirs), "a node signature per operator")
 
 	for i, dir := range dirs {
 		var report Report
@@ -438,26 +557,37 @@ func TestRunFakeEngine(t *testing.T) {
 	}
 }
 
+// TestRunMismatchedParams runs operator 2 with other --pq-leaves: the sync protocol refuses it before any frame.
 func TestRunMismatchedParams(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 0, rand.New(rand.NewSource(0)))
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	relayAddr := relay.StartRelay(ctx, t)
 
-	var eg errgroup.Group
+	var (
+		eg      errgroup.Group
+		reports []string
+		started sync.Map
+	)
+
+	eng := fakeEngine{frames: 1, onNew: func(params ceremonyParams) { started.Store(params.OperatorIdx, true) }}
 
 	for i := range lock.Operators {
 		def := lock.Definition
+		dir := t.TempDir()
+		reports = append(reports, filepath.Join(dir, "report.json"))
+
 		conf := Config{
-			DataDir:          t.TempDir(),
+			DataDir:          dir,
 			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:              log.DefaultConfig(),
 			Leaves:           16,
 			CeremonyTimeout:  time.Minute,
 			ProgressInterval: time.Second,
-			TestConfig:       TestConfig{Def: &def, P2PKey: keys[i], engine: fakeEngine{frames: 1}},
+			ReportFile:       reports[i],
+			TestConfig:       TestConfig{Def: &def, P2PKey: keys[i], engine: eng},
 		}
 
 		if i == 2 {
@@ -466,17 +596,40 @@ func TestRunMismatchedParams(t *testing.T) {
 
 		eg.Go(func() error {
 			err := Run(ctx, conf)
-			if err != nil {
-				cancel()
-			}
+			testutil.SkipIfBindErr(t, err)
+			require.Error(t, err)
 
-			return err
+			return nil
 		})
 	}
 
-	err := eg.Wait()
-	testutil.SkipIfBindErr(t, err)
-	require.Error(t, err)
+	require.NoError(t, eg.Wait())
+
+	// The operators that meet the odd one fail at sync with a config error. One that meets it only after it left
+	// waits for it, as for any absent peer, until the timeout.
+	var refused int
+
+	for _, path := range reports {
+		var report Report
+
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(b, &report))
+		require.False(t, report.Success)
+
+		if report.FailureReason == reasonConfig {
+			require.Contains(t, report.Error, errMismatch)
+
+			refused++
+		}
+	}
+
+	require.GreaterOrEqual(t, refused, 2)
+
+	started.Range(func(k, _ any) bool {
+		t.Errorf("operator %v started a ceremony", k)
+		return true
+	})
 }
 
 // TestRunPeerGone stops operator 2 mid-ceremony: its stream resets and the others fail with peer_gone.

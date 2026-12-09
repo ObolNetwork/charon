@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strings"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
@@ -23,8 +24,9 @@ const (
 )
 
 // Lock is the experimental v2.0.0 cluster lock of a PQ key ceremony. It reuses the v1.11 shape: the definition the
-// ceremony ran from is embedded, the distributed validators carry the PQ fields, and the signature fields stay empty.
-// It is identical at all operators.
+// ceremony ran from is embedded, the distributed validators carry the PQ fields, and node_signatures holds the k1 (ENR
+// key) signature of each operator over the lock hash, in operator order, as in v1.x locks. signature_aggregate stays
+// empty. It is identical at all operators.
 //
 // In JSON, cluster_definition.version is v2.0.0, so the normal lock loading paths (which pick their parser from it)
 // refuse the file; the version the definition was created with, which its hashes cover, is in definition_version.
@@ -196,7 +198,17 @@ func hashLock(lock Lock) ([32]byte, error) {
 	return sha256.Sum256(b), nil
 }
 
-// verifyLock checks the lock hash of a lock read back from JSON.
+// setNodeSigs returns the lock with the operator signatures over its lock hash, in operator order.
+func setNodeSigs(lock Lock, sigs [][]byte) Lock {
+	lock.NodeSigs = nil
+	for _, sig := range sigs {
+		lock.NodeSigs = append(lock.NodeSigs, "0x"+hex.EncodeToString(sig))
+	}
+
+	return lock
+}
+
+// verifyLock checks the lock hash and the operator signatures of a lock read back from JSON.
 func verifyLock(lock Lock) error {
 	if lock.Version != lockVersion {
 		return errors.New("unsupported PQ lock version", z.Str("version", lock.Version))
@@ -209,6 +221,26 @@ func verifyLock(lock Lock) error {
 
 	if lock.LockHash != "0x"+hex.EncodeToString(hash[:]) {
 		return errors.New("PQ lock hash mismatch")
+	}
+
+	peers, err := lock.Definition.Peers()
+	if err != nil {
+		return errors.Wrap(err, "lock operators")
+	}
+
+	if len(lock.NodeSigs) != len(peers) {
+		return errors.New("PQ lock needs a node signature of each operator", z.Int("signatures", len(lock.NodeSigs)), z.Int("operators", len(peers)))
+	}
+
+	for i, s := range lock.NodeSigs {
+		sig, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
+		if err != nil {
+			return errors.Wrap(err, "decode node signature", z.Int("operator", i))
+		}
+
+		if err := verifyLockSig(peers[i], hash, sig); err != nil {
+			return errors.Wrap(err, "PQ lock node signature", z.Int("operator", i))
+		}
 	}
 
 	return nil

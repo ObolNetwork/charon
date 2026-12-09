@@ -4,7 +4,6 @@ package pq
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -17,36 +16,33 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
+	"github.com/libp2p/go-msgio/pbio"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/expbackoff"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
+	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
 	"github.com/obolnetwork/charon/p2p"
 )
 
 // ProtocolID is the libp2p protocol of the PQ DKG frames.
 //
-// Each operator opens one outbound stream to each peer and writes only to it, so each direction of a peer link is one
-// ordered byte stream. A stream starts with a hello, then carries frames:
-//
-//	hello: "CPQDKG01" || definition hash (32 B) || parameters digest (32 B)
-//	frame: kind u32 || validator u32 || tag u64 || word count u64 || words (8 B each), all little endian
-//
-// Kinds: 1 a tlxmss frame of the ceremony of a validator, 2 the lock hash of the operator (4 words), 3 bye.
-const ProtocolID protocol.ID = "/charon/pq/dkg/0.1.0"
+// Before any frame, the operators agree via charon's dkg/sync protocol on the definition hash and the PQ parameters
+// (see newSession). Each operator then opens one long-lived outbound stream to each peer and writes only to it, so
+// each direction of a peer link is one ordered stream; per-message streams would not scale to the millions of frames
+// of a ceremony. The stream carries varint length-delimited dkgpb.v1.TlxmssFrame messages, as charon's pbio-based
+// protocols do: the frames of the ceremony of a validator, and finally one frame with done set, after which the
+// sender closes the stream. A stream that ends without done means the peer is gone.
+const ProtocolID protocol.ID = "/charon/dkg/tlxmss/0.1.0"
 
 const (
-	helloMagic     = "CPQDKG01"
-	helloLen       = len(helloMagic) + 64
-	frameHeaderLen = 24
-
-	kindTlxmss uint32 = 1
-	kindLock   uint32 = 2
-	kindBye    uint32 = 3
-
-	// maxFrameWords caps a frame at 256 MiB.
+	// maxFrameWords caps the payload of a frame at 256 MiB.
 	maxFrameWords = 1 << 25
+	// maxFrameSize caps a frame message on the wire: the payload and its few header fields.
+	maxFrameSize = 8*maxFrameWords + 64
 	// maxQueuedBytes bounds the outbound queue of a peer; a full queue blocks the ceremony (backpressure).
 	maxQueuedBytes = 64 << 20
 	// maxPendingBytes bounds the frames of a peer held for a ceremony that has not started here yet.
@@ -56,67 +52,57 @@ const (
 )
 
 type frame struct {
-	kind      uint32
 	validator uint32
 	tag       uint64
 	words     []uint64
+	done      bool
 }
 
-// newHello returns the hello of a run: the definition hash and a digest of the parameters that all operators must share.
-func newHello(defHash []byte, params [32]byte) []byte {
-	var hash [32]byte
+// encodeFrame returns the varint length-delimited TlxmssFrame of the words.
+func encodeFrame(validator uint32, tag uint64, words []uint64, done bool) []byte {
+	msg := &pb.TlxmssFrame{
+		Validator: validator,
+		Tag:       tag,
+		Payload:   encodeWords(words),
+		Done:      done,
+	}
 
-	copy(hash[:], defHash)
+	size := proto.Size(msg)
+	b := protowire.AppendVarint(make([]byte, 0, protowire.SizeVarint(uint64(size))+size), uint64(size))
 
-	resp := make([]byte, 0, helloLen)
-	resp = append(resp, helloMagic...)
-	resp = append(resp, hash[:]...)
-
-	return append(resp, params[:]...)
-}
-
-func encodeFrame(kind, validator uint32, tag uint64, words []uint64) []byte {
-	b := make([]byte, frameHeaderLen, frameHeaderLen+8*len(words))
-	binary.LittleEndian.PutUint32(b[0:], kind)
-	binary.LittleEndian.PutUint32(b[4:], validator)
-	binary.LittleEndian.PutUint64(b[8:], tag)
-	binary.LittleEndian.PutUint64(b[16:], uint64(len(words)))
-
-	for _, w := range words {
-		b = binary.LittleEndian.AppendUint64(b, w)
+	b, err := proto.MarshalOptions{}.MarshalAppend(b, msg)
+	if err != nil {
+		panic(err) // A TlxmssFrame of scalars and bytes always marshals.
 	}
 
 	return b
 }
 
+// newFrameReader returns a reader of length-delimited TlxmssFrame messages.
+func newFrameReader(r io.Reader) pbio.Reader {
+	return pbio.NewDelimitedReader(r, maxFrameSize)
+}
+
 // readFrame reads one frame and returns it with its size on the wire.
-func readFrame(r io.Reader) (frame, int, error) {
-	var header [frameHeaderLen]byte
-	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return frame{}, 0, err //nolint:wrapcheck // io.EOF is checked by the caller.
+func readFrame(r pbio.Reader) (frame, int, error) {
+	msg := new(pb.TlxmssFrame)
+	if err := r.ReadMsg(msg); err != nil {
+		return frame{}, 0, err
 	}
 
-	count := binary.LittleEndian.Uint64(header[16:])
-	if count > maxFrameWords {
-		return frame{}, 0, errors.New("frame too large", z.U64("words", count))
+	payload := msg.GetPayload()
+	if len(payload)%8 != 0 {
+		return frame{}, 0, errors.New("malformed frame payload", z.Int("len", len(payload)))
 	}
 
-	buf := make([]byte, 8*count)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return frame{}, 0, errors.Wrap(err, "read frame words")
-	}
-
-	words := make([]uint64, count)
-	for i := range words {
-		words[i] = binary.LittleEndian.Uint64(buf[8*i:])
-	}
+	size := proto.Size(msg)
 
 	return frame{
-		kind:      binary.LittleEndian.Uint32(header[0:]),
-		validator: binary.LittleEndian.Uint32(header[4:]),
-		tag:       binary.LittleEndian.Uint64(header[8:]),
-		words:     words,
-	}, frameHeaderLen + len(buf), nil
+		validator: msg.GetValidator(),
+		tag:       msg.GetTag(),
+		words:     decodeWords(payload),
+		done:      msg.GetDone(),
+	}, protowire.SizeVarint(uint64(size)) + size, nil
 }
 
 // outbox is the bounded queue of encoded frames to one peer.
@@ -194,6 +180,13 @@ func (o *outbox) fail() {
 	o.cond.Broadcast()
 }
 
+func (o *outbox) isFailed() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.failed
+}
+
 func (o *outbox) setConnected() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -217,23 +210,22 @@ type inbound struct {
 	pending      map[int][]frame
 	pendingBytes int
 	connected    bool
-	final        bool // the lock hash arrived; a closed stream is then no failure
+	final        bool // the done frame arrived; a closed stream is then no failure
 	gone         bool
-	lockHash     []byte
-	bye          bool
 }
 
 // transport carries the frames of the ceremonies between the operators over libp2p.
 type transport struct {
 	host  host.Host
+	proto protocol.ID
 	self  int
 	peers []peer.ID
-	hello []byte
 
-	out  []*outbox
-	in   []*inbound
-	sent []atomic.Uint64
-	recv []atomic.Uint64
+	out     []*outbox
+	writers sync.WaitGroup
+	in      []*inbound
+	sent    []atomic.Uint64
+	recv    []atomic.Uint64
 
 	mu    sync.Mutex
 	fatal error
@@ -241,12 +233,12 @@ type transport struct {
 	links [][2]string // the last seen connection type and remote address of each peer
 }
 
-func newTransport(h host.Host, self int, peers []peer.ID, hello []byte) *transport {
+func newTransport(h host.Host, protoID protocol.ID, self int, peers []peer.ID) *transport {
 	t := &transport{
 		host:  h,
+		proto: protoID,
 		self:  self,
 		peers: peers,
-		hello: hello,
 		out:   make([]*outbox, len(peers)),
 		in:    make([]*inbound, len(peers)),
 		sent:  make([]atomic.Uint64, len(peers)),
@@ -263,18 +255,22 @@ func newTransport(h host.Host, self int, peers []peer.ID, hello []byte) *transpo
 	return t
 }
 
-// start registers the stream handler and opens the outbound streams.
-func (t *transport) start(ctx context.Context) {
-	t.host.SetStreamHandler(ProtocolID, func(s network.Stream) {
+// listen registers the stream handler.
+func (t *transport) listen(ctx context.Context) {
+	t.host.SetStreamHandler(t.proto, func(s network.Stream) {
 		t.handle(ctx, s)
 	})
+}
 
+// open opens the outbound streams. Call it once all peers listen: libp2p negotiates the protocol of a stream lazily,
+// with its first frame, so an open stream does not show that the peer accepts it.
+func (t *transport) open(ctx context.Context) {
 	for i := range t.peers {
 		if i == t.self {
 			continue
 		}
 
-		go t.runWriter(ctx, i)
+		t.writers.Go(func() { t.runWriter(ctx, i) })
 	}
 
 	go func() {
@@ -287,7 +283,7 @@ func (t *transport) start(ctx context.Context) {
 }
 
 func (t *transport) stop() {
-	t.host.RemoveStreamHandler(ProtocolID)
+	t.host.RemoveStreamHandler(t.proto)
 
 	for _, o := range t.out {
 		o.fail()
@@ -335,7 +331,7 @@ func (t *transport) runWriter(ctx context.Context, idx int) {
 	)
 
 	for {
-		s, err = t.host.NewStream(network.WithAllowLimitedConn(ctx, "pqdkg"), t.peers[idx], ProtocolID)
+		s, err = t.host.NewStream(network.WithAllowLimitedConn(ctx, "pqdkg"), t.peers[idx], t.proto)
 		if ctx.Err() != nil {
 			return
 		} else if err == nil {
@@ -348,42 +344,50 @@ func (t *transport) runWriter(ctx context.Context, idx int) {
 
 	w := bufio.NewWriterSize(s, 1<<16)
 
-	if _, err := w.Write(t.hello); err != nil || w.Flush() != nil {
-		_ = s.Reset()
-
-		t.setFatal(errors.New("send hello to peer", z.Str("peer", t.name(idx))))
-		o.fail()
-
-		return
-	}
-
 	o.setConnected()
 
 	label := t.name(idx)
 
+	onWrite := func(n int) {
+		sentBytes.WithLabelValues(label).Add(float64(n))
+		t.sent[idx].Add(uint64(n))
+	}
+
+	if err := drain(o, w, onWrite); err != nil {
+		t.writeFailed(ctx, idx, s, err)
+		return
+	}
+
+	if o.isFailed() {
+		// The run failed or ended early: the peer must not take the stream end for a finished run.
+		_ = s.Reset()
+		return
+	}
+
+	_ = s.CloseWrite()
+}
+
+// drain writes the queued frames of o to w, flushing after each batch, until o is closed and empty or broken. It
+// calls onWrite with the size of each written frame.
+func drain(o *outbox, w *bufio.Writer, onWrite func(int)) error {
 	for {
 		frames, ok := o.pop()
 		if !ok {
-			break
+			return nil
 		}
 
 		for _, b := range frames {
 			if _, err := w.Write(b); err != nil {
-				t.writeFailed(ctx, idx, s, err)
-				return
+				return errors.Wrap(err, "write frame")
 			}
 
-			sentBytes.WithLabelValues(label).Add(float64(len(b)))
-			t.sent[idx].Add(uint64(len(b)))
+			onWrite(len(b))
 		}
 
 		if err := w.Flush(); err != nil {
-			t.writeFailed(ctx, idx, s, err)
-			return
+			return errors.Wrap(err, "flush frames")
 		}
 	}
-
-	_ = s.CloseWrite()
 }
 
 func (t *transport) writeFailed(ctx context.Context, idx int, s network.Stream, err error) {
@@ -413,22 +417,7 @@ func (t *transport) handle(ctx context.Context, s network.Stream) {
 	}
 
 	in := t.in[idx]
-	r := bufio.NewReaderSize(s, 1<<16)
-
-	hello := make([]byte, helloLen)
-	if _, err := io.ReadFull(r, hello); err != nil {
-		_ = s.Reset()
-		return
-	}
-
-	if !bytes.Equal(hello, t.hello) {
-		_ = s.Reset()
-
-		failuresCounter.WithLabelValues(reasonConfig).Inc()
-		t.setFatal(errors.New("peer runs another PQ DKG: the definition and the --pq-* flags must match at all operators", z.Str("peer", t.name(idx))))
-
-		return
-	}
+	r := newFrameReader(s)
 
 	in.mu.Lock()
 	if in.connected {
@@ -489,43 +478,35 @@ func (t *transport) dispatch(idx int, f frame) error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 
-	switch f.kind {
-	case kindTlxmss:
-		v := int(f.validator)
+	if in.final {
+		return errors.New("frame after done", z.Str("peer", t.name(idx)))
+	}
 
-		switch {
-		case v < in.cur:
-			return nil // A late frame of a finished ceremony, as an abort frame of a dropped channel.
-		case v == in.cur && in.c != nil:
-			if err := in.c.Deliver(idx, f.tag, f.words); err != nil {
-				return errors.Wrap(err, "deliver frame", z.Str("peer", t.name(idx)))
-			}
-
-			return nil
-		default:
-			in.pendingBytes += 8 * len(f.words)
-			if in.pendingBytes > maxPendingBytes {
-				return errors.New("peer runs too far ahead", z.Str("peer", t.name(idx)), z.Int("validator", v))
-			}
-
-			in.pending[v] = append(in.pending[v], f)
-
-			return nil
-		}
-	case kindLock:
-		if len(f.words) != 4 {
-			return errors.New("malformed lock hash frame", z.Str("peer", t.name(idx)))
-		}
-
-		in.lockHash = encodeWords(f.words)
+	if f.done {
 		in.final = true
-
 		return nil
-	case kindBye:
-		in.bye = true
+	}
+
+	v := int(f.validator)
+
+	switch {
+	case v < in.cur:
+		return nil // A late frame of a finished ceremony, as an abort frame of a dropped channel.
+	case v == in.cur && in.c != nil:
+		if err := in.c.Deliver(idx, f.tag, f.words); err != nil {
+			return errors.Wrap(err, "deliver frame", z.Str("peer", t.name(idx)))
+		}
+
 		return nil
 	default:
-		return errors.New("unknown frame kind", z.Str("peer", t.name(idx)), z.U64("kind", uint64(f.kind)))
+		in.pendingBytes += 8 * len(f.words)
+		if in.pendingBytes > maxPendingBytes {
+			return errors.New("peer runs too far ahead", z.Str("peer", t.name(idx)), z.Int("validator", v))
+		}
+
+		in.pending[v] = append(in.pending[v], f)
+
+		return nil
 	}
 }
 
@@ -604,16 +585,7 @@ func (t *transport) sender(v int) sendFunc {
 			return false
 		}
 
-		return t.out[peer].push(encodeFrame(kindTlxmss, uint32(v), tag, words))
-	}
-}
-
-// broadcast sends a control frame to all peers.
-func (t *transport) broadcast(kind uint32, words []uint64) {
-	for i, o := range t.out {
-		if i != t.self {
-			o.push(encodeFrame(kind, 0, 0, words))
-		}
+		return t.out[peer].push(encodeFrame(uint32(v), tag, words, false))
 	}
 }
 
@@ -651,21 +623,17 @@ func (t *transport) waitFor(ctx context.Context, timeout time.Duration, what str
 	}
 }
 
-// awaitConnected waits until the streams to and from all peers are open.
+// awaitConnected waits until the streams to all peers are open.
 func (t *transport) awaitConnected(ctx context.Context, timeout time.Duration) error {
 	return t.waitFor(ctx, timeout, "connect", func() []string {
 		var resp []string
 
-		for i, in := range t.in {
+		for i := range t.peers {
 			if i == t.self {
 				continue
 			}
 
-			in.mu.Lock()
-			ok := in.connected
-			in.mu.Unlock()
-
-			if !ok || !t.out[i].isConnected() {
+			if !t.out[i].isConnected() {
 				resp = append(resp, t.name(i))
 			}
 		}
@@ -674,59 +642,30 @@ func (t *transport) awaitConnected(ctx context.Context, timeout time.Duration) e
 	})
 }
 
-// exchangeLockHash sends the lock hash and returns the peers with another lock hash.
-func (t *transport) exchangeLockHash(ctx context.Context, hash [32]byte, timeout time.Duration) ([]int, error) {
-	t.broadcast(kindLock, decodeWords(hash[:]))
-
-	err := t.waitFor(ctx, timeout, "lock", func() []string {
-		var resp []string
-
-		for i, in := range t.in {
-			if i == t.self {
-				continue
-			}
-
-			in.mu.Lock()
-			ok := in.lockHash != nil
-			in.mu.Unlock()
-
-			if !ok {
-				resp = append(resp, t.name(i))
-			}
-		}
-
-		return resp
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	var mismatch []int
-
-	for i, in := range t.in {
-		if i == t.self {
-			continue
-		}
-
-		in.mu.Lock()
-		if !bytes.Equal(in.lockHash, hash[:]) {
-			mismatch = append(mismatch, i)
-		}
-		in.mu.Unlock()
-	}
-
-	return mismatch, nil
-}
-
-// finish says bye, flushes the streams and waits briefly for the byes of the peers.
+// finish sends the done frame, flushes and closes the streams, and waits briefly for the done frames of the peers.
 func (t *transport) finish(ctx context.Context) {
-	t.broadcast(kindBye, nil)
-
-	for _, o := range t.out {
-		o.close()
+	for i, o := range t.out {
+		if i != t.self {
+			o.push(encodeFrame(0, 0, nil, true))
+			o.close()
+		}
 	}
 
-	_ = t.waitFor(ctx, 10*time.Second, "bye", func() []string {
+	flushed := make(chan struct{})
+
+	go func() {
+		t.writers.Wait()
+		close(flushed)
+	}()
+
+	select {
+	case <-flushed:
+	case <-ctx.Done():
+	case <-time.After(time.Minute):
+		log.Warn(ctx, "Timeout flushing the PQ DKG streams", nil)
+	}
+
+	_ = t.waitFor(ctx, 10*time.Second, "done", func() []string {
 		var resp []string
 
 		for i, in := range t.in {
@@ -735,7 +674,7 @@ func (t *transport) finish(ctx context.Context) {
 			}
 
 			in.mu.Lock()
-			ok := in.bye || in.gone
+			ok := in.final || in.gone
 			in.mu.Unlock()
 
 			if !ok {
@@ -803,7 +742,7 @@ func (t *transport) peerReports() []ReportPeer {
 			Name:          t.name(i),
 			SentBytes:     t.sent[i].Load(),
 			ReceivedBytes: t.recv[i].Load(),
-			Connection:    "none",
+			Connection:    connNone,
 			RTTMillis:     []float64{},
 		}
 
@@ -812,7 +751,7 @@ func (t *transport) peerReports() []ReportPeer {
 		t.mu.Unlock()
 
 		if rp.Connection == "" {
-			rp.Connection = "none"
+			rp.Connection = connNone
 		}
 
 		t.mu.Lock()
@@ -832,24 +771,36 @@ func (t *transport) noteLinks() {
 			continue
 		}
 
-		var link [2]string
-
-		for _, conn := range t.host.Network().ConnsToPeer(p) {
-			link = [2]string{"relay", conn.RemoteMultiaddr().String()}
-			if !conn.Stat().Limited {
-				link[0] = "direct"
-				break
-			}
-		}
-
-		if link[0] == "" {
+		conn, addr := linkType(t.host, p)
+		if conn == connNone {
 			continue
 		}
 
 		t.mu.Lock()
-		t.links[i] = link
+		t.links[i] = [2]string{conn, addr}
 		t.mu.Unlock()
 	}
+}
+
+// Connection types of a peer link.
+const (
+	connDirect = "direct"
+	connRelay  = "relay"
+	connNone   = "none"
+)
+
+// linkType returns direct if a direct connection to the peer is open, else relay (or none), with the remote address.
+func linkType(h host.Host, pID peer.ID) (conn string, addr string) {
+	conn = connNone
+
+	for _, c := range h.Network().ConnsToPeer(pID) {
+		conn, addr = connRelay, c.RemoteMultiaddr().String()
+		if !c.Stat().Limited {
+			return connDirect, addr
+		}
+	}
+
+	return conn, addr
 }
 
 // counters returns the wire bytes sent to and received from each peer so far.

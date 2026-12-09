@@ -30,6 +30,7 @@ import (
 	"github.com/obolnetwork/charon/app/version"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/dkg/bcast"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/p2p"
 )
@@ -94,36 +95,11 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	key := conf.TestConfig.P2PKey
-	if key == nil {
-		if key, err = p2p.LoadPrivKey(conf.DataDir); err != nil {
-			return err
-		}
-
-		lockSvc, err := privkeylock.New(p2p.KeyPath(conf.DataDir), filepath.Join(conf.DataDir, lockFileName), "charon alpha pq dkg")
-		if err != nil {
-			return err
-		}
-		defer lockSvc.Close()
-
-		go func() {
-			if err := lockSvc.Run(); err != nil {
-				log.Error(ctx, "Failed to update the private key lock file, another process may be using it", err)
-			}
-		}()
-	}
-
-	pID, err := p2p.PeerIDFromKey(key.PubKey())
+	key, pID, self, unlock, err := loadKey(ctx, conf.DataDir, conf.TestConfig.P2PKey, def, "charon alpha pq dkg")
 	if err != nil {
 		return err
 	}
-
-	nodeIdx, err := def.NodeIdx(pID)
-	if err != nil {
-		return errors.Wrap(err, "private key not matching definition file")
-	}
-
-	self := nodeIdx.PeerIdx
+	defer unlock()
 
 	pqDir := filepath.Join(conf.DataDir, pqDirName)
 	if err := checkPQDir(pqDir); err != nil {
@@ -215,15 +191,36 @@ func Run(ctx context.Context, conf Config) (err error) {
 		peerIDs = append(peerIDs, p.ID)
 	}
 
-	tr := newTransport(p2pNode, self, peerIDs, newHello(def.DefinitionHash, paramsDigest(conf, t, n, numVals)))
+	// All operators agree via dkg/sync on the session: the definition hash and the PQ parameters.
+	session := newSession(string(ProtocolID), def.DefinitionHash, paramsDigest(conf, t, n, numVals))
 
-	tr.start(ctx)
-	defer tr.stop()
+	tr := newTransport(p2pNode, ProtocolID, self, peerIDs)
+	lockSigCaster := newLockSigs(peers, self, bcast.New(p2pNode, peerIDs, key, session))
 
 	// Snapshot the links before the p2p node shuts down.
 	defer func() { report.Peers = tr.peerReports() }()
 
 	log.Info(ctx, "Waiting to connect to all peers...")
+
+	connectCtx, cancelConnect := context.WithTimeout(ctx, connectWait)
+	defer cancelConnect()
+
+	syncer, reason, err := startSync(connectCtx, p2pNode, key, session, peerIDs, func(err error) {
+		tr.setFatal(errors.Wrap(err, "peer disconnected from the PQ DKG"))
+	})
+	if err != nil {
+		return fail(reason, err)
+	}
+
+	// Open the frame streams once all peers listen: sync step 2.
+	tr.listen(ctx)
+	defer tr.stop()
+
+	if err := syncer.nextStep(connectCtx); err != nil {
+		return fail(reasonConnect, errors.Wrap(err, "wait for peers to listen"))
+	}
+
+	tr.open(ctx)
 
 	if err := tr.awaitConnected(ctx, connectWait); err != nil {
 		return fail(reasonConnect, err)
@@ -271,9 +268,19 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	mismatch, err := tr.exchangeLockHash(ctx, lockHash, lockWait)
+	// The ceremonies are over: flush the frame streams, then sign and exchange the lock once all peers are done.
+	tr.finish(ctx)
+
+	stepCtx, cancelStep := context.WithTimeout(ctx, lockWait)
+	defer cancelStep()
+
+	if err := syncer.nextStep(stepCtx); err != nil {
+		return fail(reasonConnect, errors.Wrap(err, "wait for peers to finish"))
+	}
+
+	sigs, mismatch, err := lockSigCaster.exchange(ctx, key, lockHash, lockWait)
 	if err != nil {
-		return fail(reasonConnect, errors.Wrap(err, "exchange lock hashes"))
+		return fail(reasonLock, errors.Wrap(err, "exchange lock signatures"))
 	}
 
 	lockPath := filepath.Join(pqDir, lockFileName)
@@ -289,11 +296,19 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return fail(reasonLock, errors.New("PQ cluster lock differs from peers", z.Any("peers", names)))
 	}
 
+	lock = setNodeSigs(lock, sigs)
+
+	if err := verifyLock(lock); err != nil {
+		return fail(reasonLock, err)
+	}
+
 	if err := writeLock(lockPath, lock); err != nil {
 		return err
 	}
 
-	tr.finish(ctx)
+	if err := syncer.shutdown(ctx, lockWait); err != nil {
+		log.Warn(ctx, "Peers did not confirm the end of the PQ DKG; the lock is complete", err)
+	}
 
 	log.Info(ctx, "PQ DKG completed, all operators produced the same cluster lock",
 		z.Str("lock_hash", lock.LockHash),
@@ -536,6 +551,47 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir,
 	}
 
 	return val, nil
+}
+
+// loadKey returns the p2p key of the operator (testKey if set, else from the data dir under the same private key lock as
+// charon dkg), its peer ID and operator index, and a function releasing the key lock.
+func loadKey(ctx context.Context, dataDir string, testKey *k1.PrivateKey, def cluster.Definition, command string,
+) (*k1.PrivateKey, peer.ID, int, func(), error) {
+	key, unlock := testKey, func() {}
+
+	if key == nil {
+		var err error
+		if key, err = p2p.LoadPrivKey(dataDir); err != nil {
+			return nil, "", 0, nil, err
+		}
+
+		lockSvc, err := privkeylock.New(p2p.KeyPath(dataDir), filepath.Join(dataDir, lockFileName), command)
+		if err != nil {
+			return nil, "", 0, nil, err
+		}
+
+		unlock = lockSvc.Close
+
+		go func() {
+			if err := lockSvc.Run(); err != nil {
+				log.Error(ctx, "Failed to update the private key lock file, another process may be using it", err)
+			}
+		}()
+	}
+
+	pID, err := p2p.PeerIDFromKey(key.PubKey())
+	if err != nil {
+		unlock()
+		return nil, "", 0, nil, err
+	}
+
+	nodeIdx, err := def.NodeIdx(pID)
+	if err != nil {
+		unlock()
+		return nil, "", 0, nil, errors.Wrap(err, "private key not matching definition file")
+	}
+
+	return key, pID, nodeIdx.PeerIdx, unlock, nil
 }
 
 // paramsDigest is the digest of the parameters that all operators must share.
