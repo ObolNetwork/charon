@@ -303,6 +303,8 @@ func (h observerHook) Decided(_ context.Context, _ core.Duty, valueHash [32]byte
 
 func (observerHook) Observer(core.Duty) bool { return true }
 
+func (observerHook) Participating(context.Context, core.Duty) error { return nil }
+
 // TestQBFTConsensusObserver runs a 3-of-4 cluster in which one node is behind the restart barrier: it sends no QBFT
 // message of the instance, yet learns the decision from the other three, which decide without it.
 func TestQBFTConsensusObserver(t *testing.T) {

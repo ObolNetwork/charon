@@ -41,6 +41,11 @@ type PQHook interface {
 	// consensus then runs the instance as an observer: it sends none of its messages, not even to itself, and decides
 	// only from the peers' (a quorum of their COMMITs, or a DECIDED), so Decided still gets a real certificate.
 	Observer(duty core.Duty) bool
+	// Participating is called before every message this node sends in a duty's instance (any type, also to itself),
+	// after the Observer check. For a PQ duty it durably records (fsync) that this process takes part in the duty's
+	// slot before the first such message, so a later process observes the instance (the persisted participation
+	// fence). An error drops the message and ends the instance: no vote without the record.
+	Participating(ctx context.Context, duty core.Duty) error
 }
 
 // restartObserved counts the instances this node observed without voting, since it may have voted in them before a

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -115,6 +117,7 @@ func newTestComponent(t *testing.T, idx int, boot uint64) *Component {
 		CurrentSlot:   func() uint64 { return boot },
 		RhoWait:       time.Second,
 		Round0Timeout: 3 * time.Second,
+		FencePath:     filepath.Join(t.TempDir(), "pq-fence.json"),
 	})
 	require.NoError(t, err)
 
@@ -283,6 +286,91 @@ func TestRestartFenceFailsClosed(t *testing.T) {
 	conf.CurrentSlot, conf.EarliestStart = func() uint64 { return 0 }, nil
 	_, err = New(conf)
 	require.NoError(t, err)
+}
+
+// TestParticipationFence checks the persisted participation fence: a process records the slots it votes in before its
+// first message, and a later process on the same file observes every PQ instance at or below that mark, whatever the
+// clock, while it votes above it. The mark read at boot never moves with the new process's own votes.
+func TestParticipationFence(t *testing.T) {
+	ctx := t.Context()
+	conf := newTestComponent(t, 0, 0).conf // Boot slot 0: the clock fence covers slots 0 and 1 only.
+
+	first, err := New(conf)
+	require.NoError(t, err)
+	require.False(t, first.Observer(core.NewAttesterDuty(20)), "no mark yet")
+
+	_, err = os.Stat(conf.FencePath)
+	require.ErrorIs(t, err, os.ErrNotExist, "nothing is written before a vote")
+
+	require.NoError(t, first.Participating(ctx, core.NewAttesterDuty(20)))
+	require.NoError(t, first.Participating(ctx, core.NewAttesterDuty(18)), "a lower slot keeps the mark")
+	require.NoError(t, first.Participating(ctx, core.Duty{Slot: 50, Type: core.DutyProposer}), "BLS duties are not recorded")
+
+	mark, ok, err := readFence(conf.FencePath)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, uint64(20), mark)
+
+	// The process voting in slot 20 keeps voting there.
+	require.False(t, first.Observer(core.NewAttesterDuty(20)))
+
+	// A restart: the new process observes slots up to 20, and votes above.
+	second, err := New(conf)
+	require.NoError(t, err)
+
+	for slot, observer := range map[uint64]bool{5: true, 19: true, 20: true, 21: false, 40: false} {
+		require.Equal(t, observer, second.Observer(core.NewAttesterDuty(slot)), "slot %d", slot)
+	}
+
+	require.False(t, second.Observer(core.Duty{Slot: 20, Type: core.DutyProposer}), "BLS duties keep today's behaviour")
+
+	// Round >= 1 shares of a fenced slot are kept as round 0 only, never attached to a COMMIT.
+	r := make([]byte, 48)
+	require.NoError(t, second.SubmitShares(ctx, entry(20, r, r, r)))
+
+	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1)
+	require.NoError(t, err)
+	require.Empty(t, shares)
+
+	// Its own votes raise the recorded mark, not the boot mark it observes by.
+	require.NoError(t, second.Participating(ctx, core.NewAttesterDuty(30)))
+	require.False(t, second.Observer(core.NewAttesterDuty(25)))
+
+	third, err := New(conf)
+	require.NoError(t, err)
+	require.True(t, third.Observer(core.NewAttesterDuty(30)))
+	require.False(t, third.Observer(core.NewAttesterDuty(31)))
+}
+
+// TestParticipationFenceFailsClosed asserts the component refuses to run without a usable fence file: no path, a
+// missing directory, or a file that does not parse. A failed write refuses the vote.
+func TestParticipationFenceFailsClosed(t *testing.T) {
+	conf := newTestComponent(t, 0, 0).conf
+
+	bad := conf
+	bad.FencePath = ""
+	_, err := New(bad)
+	require.ErrorContains(t, err, "needs a file path")
+
+	bad.FencePath = filepath.Join(t.TempDir(), "missing", "pq-fence.json")
+	_, err = New(bad)
+	require.ErrorContains(t, err, "directory does not exist")
+
+	for _, content := range []string{"", "{", `{"version":2,"participated_slot":"1"}`, `{"version":1,"participated_slot":"x"}`} {
+		require.NoError(t, os.WriteFile(conf.FencePath, []byte(content), 0o600))
+		_, err = New(conf)
+		require.Error(t, err, "content %q", content)
+	}
+
+	require.NoError(t, os.Remove(conf.FencePath))
+
+	c, err := New(conf)
+	require.NoError(t, err)
+
+	// The directory disappears: the vote is refused.
+	c.conf.FencePath = filepath.Join(t.TempDir(), "gone", "pq-fence.json")
+	require.Error(t, c.Participating(t.Context(), core.NewAttesterDuty(20)))
+	require.Error(t, c.Participating(t.Context(), core.NewAttesterDuty(20)), "still unrecorded")
 }
 
 // TestRound0Fallback decides without COMMIT shares: rho forms from round 0, the node's own and the peers' that hold a

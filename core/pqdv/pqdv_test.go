@@ -245,6 +245,7 @@ type node struct {
 	idx       int
 	consensus *qbft.Consensus
 	comp      *pqdv.Component
+	combiner  pqdv.Key
 	db        *dutydb.MemDB
 	server    *httptest.Server
 	vc        *mockVC
@@ -272,6 +273,8 @@ type testCluster struct {
 	peerIDs []peer.ID
 	peerMap map[peer.ID]cluster.NodeIdx
 	hook    hookFunc
+	// fenceDirs hold each node's persisted participation fence, kept across its restarts (its data directory).
+	fenceDirs []string
 
 	sniffMu      sync.Mutex
 	shareCommits map[int64]int                    // COMMITs with round-1 shares, by QBFT round.
@@ -391,6 +394,10 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 
 	tc.p2pKeys, tc.files, tc.hosts, tc.peers, tc.peerIDs, tc.peerMap, tc.hook = p2pKeys, files, hosts, peers, peerIDs, peerMap, hook
 
+	for range operators {
+		tc.fenceDirs = append(tc.fenceDirs, t.TempDir())
+	}
+
 	for i := range operators {
 		if down[i] {
 			tc.nodes = append(tc.nodes, nil)
@@ -421,22 +428,9 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 		combiner.Close()
 	})
 
-	n.comp, err = pqdv.New(pqdv.Config{
-		Operators:     operators,
-		Threshold:     threshold,
-		Index:         i,
-		Layout:        tc.layout,
-		SlotsPerEpoch: slotsPerEpoch,
-		Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
-		Keys: map[core.PubKey]pqdv.ValidatorKey{
-			tc.pubkey: {Key: combiner, Index: valIdx, Context: tc.xmss},
-		},
-		SigningRoot:   tc.signingRoot,
-		Verify:        pqdv.Verify,
-		RhoWait:       time.Second,
-		Round0Timeout: 10 * time.Second,
-		CurrentSlot:   func() uint64 { return tc.currentSlot.Load() },
-	})
+	n.combiner = combiner
+
+	n.comp, err = pqdv.New(tc.config(i, combiner, tc.fencePath(i)))
 	require.NoError(t, err)
 
 	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
@@ -510,6 +504,32 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 	n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc}
 
 	return n
+}
+
+// fencePath is the participation fence file of node i.
+func (tc *testCluster) fencePath(i int) string {
+	return filepath.Join(tc.fenceDirs[i], "pq-fence.json")
+}
+
+// config returns the component config of node i.
+func (tc *testCluster) config(i int, combiner pqdv.Key, fencePath string) pqdv.Config {
+	return pqdv.Config{
+		Operators:     operators,
+		Threshold:     threshold,
+		Index:         i,
+		Layout:        tc.layout,
+		SlotsPerEpoch: slotsPerEpoch,
+		Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
+		Keys: map[core.PubKey]pqdv.ValidatorKey{
+			tc.pubkey: {Key: combiner, Index: valIdx, Context: tc.xmss},
+		},
+		SigningRoot:   tc.signingRoot,
+		Verify:        pqdv.Verify,
+		RhoWait:       time.Second,
+		Round0Timeout: 10 * time.Second,
+		CurrentSlot:   func() uint64 { return tc.currentSlot.Load() },
+		FencePath:     fencePath,
+	}
 }
 
 func (tc *testCluster) signingRoot(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error) {
@@ -1083,13 +1103,14 @@ func TestAttesterByzantineCommitShare(t *testing.T) {
 	tc.requireSharesOnlyOnCommits(t, 1)
 }
 
-// restartHook wraps a node's component in TestAttesterRestartAfterCommit.
+// restartHook wraps a node's component in TestAttesterRestart.
 type restartHook struct {
 	*pqdv.Component
 
 	slot      uint64
 	hold      chan struct{} // Blocks CommitShares of the slot until closed (a live peer).
 	committed chan struct{} // Signalled on CommitShares of the slot (the node before its crash).
+	stall     bool          // Blocks CommitShares of the slot until the crash, so the COMMIT is never sent.
 	decided   chan [32]byte // Gets the decided value hash of the slot (the restarted node).
 }
 
@@ -1108,6 +1129,11 @@ func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int
 		select {
 		case h.committed <- struct{}{}:
 		default:
+		}
+
+		if h.stall {
+			<-ctx.Done()
+			return nil, ctx.Err()
 		}
 	}
 
@@ -1138,11 +1164,30 @@ func fromPeer(inst *pbv1.SniffedConsensusInstance, peerIdx int) []qbftcore.MsgTy
 	return resp
 }
 
-// TestAttesterRestartAfterCommit covers the restart barrier: a node sends its round-1 COMMIT, crashes before it
-// decides, and restarts (a new process: new component, consensus and boot time) within the same duty. The restarted
-// node never votes in the instance again, as an observer it learns the decision from the other three, which decide
-// with its pre-crash COMMIT, and it serves round 0 for the decided value. Every node signs.
-func TestAttesterRestartAfterCommit(t *testing.T) {
+// TestAttesterRestart covers the persisted participation fence and the restart barrier through the real Propose
+// path: a node votes in a duty (a PREPARE, or a PREPARE and its round-1 COMMIT), crashes before it decides, and
+// restarts (a new process: new component, consensus and boot time) within the duty. The restart's clock is an epoch
+// earlier, so the clock-derived fence does not cover the duty: only the participation mark the crashed process synced
+// before its first message does. The restarted node sends no message of the instance; as an observer it learns the
+// decision from the other three, which decide with or without its pre-crash COMMIT, and it serves round 0 for the
+// decided value. Every node signs.
+func TestAttesterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		commit bool // Crash after the COMMIT, else after the PREPARE.
+	}{
+		{name: "after PREPARE", commit: false},
+		{name: "after COMMIT", commit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAttesterRestart(t, tc.commit)
+		})
+	}
+}
+
+func testAttesterRestart(t *testing.T, commit bool) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -1165,7 +1210,7 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 		case restarted.Load():
 			return restartHook{Component: comp, slot: slot, decided: decided}
 		default:
-			return restartHook{Component: comp, slot: slot, committed: committed}
+			return restartHook{Component: comp, slot: slot, committed: committed, stall: !commit}
 		}
 	})
 
@@ -1196,12 +1241,13 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 		}
 	}
 
-	// The node prepared and sends its round-1 COMMIT with its round-1 shares; it cannot decide (the peers hold
-	// theirs). Let the COMMIT reach the peers, then crash it: its instance stops undecided.
+	// The node prepared: it sent its PREPARE and is at its round-1 COMMIT. With commit, it sends the COMMIT with its
+	// round-1 shares, else it stalls there; it cannot decide (the peers hold their COMMITs). Let its messages reach the
+	// peers, then crash it: its instance stops undecided.
 	select {
 	case <-committed:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the node sent no COMMIT")
+		t.Fatal("the node did not prepare")
 	}
 
 	time.Sleep(100 * time.Millisecond)
@@ -1222,17 +1268,31 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 		return resp
 	}
 
+	voted := []qbftcore.MsgType{qbftcore.MsgPrepare}
+	if commit {
+		voted = append(voted, qbftcore.MsgCommit)
+	}
+
 	require.Eventually(t, func() bool { return len(sniffedX()) == 1 }, 5*time.Second, 5*time.Millisecond)
-	require.Contains(t, fromPeer(sniffedX()[0], x), qbftcore.MsgCommit, "the node committed before the crash")
+	require.ElementsMatch(t, voted, fromPeer(sniffedX()[0], x), "the node's votes before the crash")
 
 	tc.nodes[x].mu.Lock()
 	_, ok := tc.nodes[x].decided[slot]
 	tc.nodes[x].mu.Unlock()
 	require.False(t, ok, "the node decided before the crash")
 
-	// Restart within the duty: the boot slot is the duty's, so the instance is behind the barrier.
+	// The crashed process synced the slot before its first message.
+	_, err := os.Stat(tc.fencePath(x))
+	require.NoError(t, err)
+
+	// Control: the clock alone (an epoch before the duty) does not fence the duty; without the mark, a new process
+	// would vote.
+	fresh, err := pqdv.New(tc.config(x, tc.nodes[x].combiner, filepath.Join(t.TempDir(), "pq-fence.json")))
+	require.NoError(t, err)
+	require.False(t, fresh.Observer(duty))
+
+	// Restart within the duty, with the same clock: only the persisted mark puts the instance behind the barrier.
 	restarted.Store(true)
-	tc.currentSlot.Store(slot)
 	tc.nodes[x] = tc.startNode(t, ctx, x, tc.nodes[x].vc)
 	nx := tc.nodes[x]
 
@@ -1256,7 +1316,7 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 	signed := tc.requireSigned(t, slot)
 	require.NotZero(t, signed.Signature)
 
-	// The peers decided in round 1 with the pre-crash COMMIT; so did the observer, from theirs.
+	// The peers decided in round 1, with or without the pre-crash COMMIT; so did the observer, from theirs.
 	for _, n := range tc.nodes {
 		tc.requireDecidedRound(t, n, slot, 1)
 	}
@@ -1274,7 +1334,7 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 	require.True(t, resp.GetDecided())
 	require.Len(t, resp.GetShares(), 1)
 
-	// Every instance has ended: the node voted once before the crash (a PREPARE and a COMMIT) and never after.
+	// Every instance has ended: the node voted only before the crash, never after.
 	require.Eventually(t, func() bool {
 		tc.sniffMu.Lock()
 		defer tc.sniffMu.Unlock()
@@ -1298,7 +1358,7 @@ func TestAttesterRestartAfterCommit(t *testing.T) {
 			continue
 		}
 
-		require.ElementsMatch(t, []qbftcore.MsgType{qbftcore.MsgPrepare, qbftcore.MsgCommit}, fromPeer(inst, x), "peer %d", inst.GetPeerIdx())
+		require.ElementsMatch(t, voted, fromPeer(inst, x), "peer %d", inst.GetPeerIdx())
 	}
 
 	require.Equal(t, 2, seenX)

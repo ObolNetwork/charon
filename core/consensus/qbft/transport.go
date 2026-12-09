@@ -99,6 +99,14 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 		return nil
 	}
 
+	// The persisted participation fence: recorded before the first message of any kind, PRE-PREPARE, PREPARE, COMMIT,
+	// ROUND-CHANGE or DECIDED, and before the self-delivery, so no vote exists without the record.
+	if t.pqHook != nil {
+		if err := t.pqHook.Participating(ctx, duty); err != nil {
+			return errors.Wrap(err, "pq participation fence")
+		}
+	}
+
 	// Get all hashes
 	var hashes [][32]byte
 

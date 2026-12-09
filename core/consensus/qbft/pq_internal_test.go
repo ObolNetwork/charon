@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/core"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 	"github.com/obolnetwork/charon/core/qbft"
@@ -102,4 +103,75 @@ func TestObserverTransport(t *testing.T) {
 			require.Eventually(t, func() bool { return len(recv) == 5 }, time.Second, 5*time.Millisecond)
 		}
 	}
+}
+
+// fenceHook is a PQ hook whose participation fence fails or records the duties it was asked for.
+type fenceHook struct {
+	err   error
+	calls *[]core.Duty
+}
+
+func (fenceHook) CommitShares(context.Context, core.Duty, int64) ([]*pbv1.QBFTPQRound1, error) {
+	return nil, nil
+}
+
+func (fenceHook) Decided(context.Context, core.Duty, [32]byte, int64, map[int64][]*pbv1.QBFTPQRound1) {
+}
+
+func (fenceHook) Observer(core.Duty) bool { return false }
+
+func (h fenceHook) Participating(_ context.Context, duty core.Duty) error {
+	*h.calls = append(*h.calls, duty)
+	return h.err
+}
+
+// TestParticipationFenceTransport asserts the transport asks the participation fence before every message of any type,
+// and that a failed fence sends nothing, neither to the peers nor to itself.
+func TestParticipationFenceTransport(t *testing.T) {
+	key := testutil.GenerateInsecureK1Key(t, 0)
+	duty := core.NewAttesterDuty(1)
+	types := []qbft.MsgType{qbft.MsgPrePrepare, qbft.MsgPrepare, qbft.MsgCommit, qbft.MsgRoundChange, qbft.MsgDecided}
+
+	for _, fail := range []bool{true, false} {
+		var calls []core.Duty
+
+		b := new(countingBroadcaster)
+		recv := make(chan qbft.Msg[core.Duty, [32]byte, proto.Message], 8)
+		tr := newTransport(b, key, nil, recv, newSniffer(4, 0))
+
+		hook := fenceHook{calls: &calls}
+		if fail {
+			hook.err = errors.New("disk full")
+		}
+
+		tr.pqHook = hook
+
+		for _, typ := range types {
+			err := tr.Broadcast(t.Context(), typ, duty, 0, 1, [32]byte{}, 0, [32]byte{}, nil)
+			if fail {
+				require.ErrorContains(t, err, "pq participation fence")
+			} else {
+				require.NoError(t, err)
+			}
+		}
+
+		require.Len(t, calls, len(types), "the fence is asked before every message")
+
+		if fail {
+			require.Zero(t, b.n)
+			require.Never(t, func() bool { return len(recv) > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+		} else {
+			require.Equal(t, len(types), b.n)
+		}
+	}
+
+	// An observer never reaches the fence: it sends nothing anyway.
+	var calls []core.Duty
+
+	tr := newTransport(new(countingBroadcaster), key, nil, make(chan qbft.Msg[core.Duty, [32]byte, proto.Message], 8), newSniffer(4, 0))
+	tr.pqHook = fenceHook{calls: &calls, err: errors.New("unused")}
+	tr.observer = true
+
+	require.NoError(t, tr.Broadcast(t.Context(), qbft.MsgPrepare, duty, 0, 1, [32]byte{}, 0, [32]byte{}, nil))
+	require.Empty(t, calls)
 }

@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +69,11 @@ type Config struct {
 	SlotDuration time.Duration
 	// Now returns the wall clock; nil is time.Now. The component reads it once, as its boot time.
 	Now func() time.Time
+	// FencePath is the file of the persisted participation fence (see fence.go): the highest PQ duty slot this node
+	// has sent a consensus message in, synced to disk before the first such message. It is required: New refuses an
+	// empty path or a missing directory, so PQ signing never runs without the fence. Keep it in the node's data
+	// directory, never shared between nodes or processes.
+	FencePath string
 }
 
 // restartMargin widens the restart fence beyond the round timers' lead. A previous process of this node started a
@@ -159,6 +166,14 @@ type Component struct {
 	bootTime   time.Time
 	booted     bool
 	fenceSlots uint64
+	// bootMark is the participation mark read at boot (hasBootMark false without one): every PQ instance at or below it
+	// is observed. It never changes, unlike fenceMark, the mark this process records as it votes.
+	bootMark    uint64
+	hasBootMark bool
+
+	fenceMu   sync.Mutex
+	fenceMark uint64
+	fenceSet  bool
 
 	mu        sync.Mutex
 	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 16 bytes per quorum of this node, nil if absent.
@@ -179,6 +194,20 @@ func New(conf Config) (*Component, error) {
 	// The restart fence and barrier fail closed: without a clock for them, the component does not run.
 	if conf.EarliestStart == nil && conf.CurrentSlot == nil {
 		return nil, errors.New("pq restart fence needs EarliestStart or CurrentSlot")
+	}
+
+	// So does the persisted participation fence: without its file, the component does not run.
+	if conf.FencePath == "" {
+		return nil, errors.New("pq participation fence needs a file path")
+	}
+
+	if info, err := os.Stat(filepath.Dir(conf.FencePath)); err != nil || !info.IsDir() {
+		return nil, errors.New("pq participation fence directory does not exist", z.Str("path", conf.FencePath))
+	}
+
+	bootMark, hasBootMark, err := readFence(conf.FencePath)
+	if err != nil {
+		return nil, err
 	}
 
 	for typ, k := range conf.Rounds {
@@ -223,6 +252,11 @@ func New(conf Config) (*Component, error) {
 		leafSlots: make(map[leafKey]uint64),
 		slots:     make(map[uint64]*slotState),
 		broadcast: func(context.Context, core.Duty, core.ParSignedDataSet) error { return nil },
+
+		bootMark:    bootMark,
+		hasBootMark: hasBootMark,
+		fenceMark:   bootMark,
+		fenceSet:    hasBootMark,
 	}
 
 	for pubkey, key := range conf.Keys {
@@ -275,6 +309,37 @@ func (c *Component) restarted(duty core.Duty) bool {
 	}
 
 	return c.booted && duty.Slot <= c.bootSlot+c.fenceSlots
+}
+
+// fenced returns true for a PQ instance this node must not vote in or release round >= 1 shares to: one that may have
+// run before this process started, by the persisted participation mark read at boot (at or below it), or by the clock
+// (restarted: already running at boot).
+func (c *Component) fenced(duty core.Duty) bool {
+	return (c.hasBootMark && duty.Slot <= c.bootMark) || c.restarted(duty)
+}
+
+// Participating implements the consensus PQHook: the persisted participation fence. Before this node's first
+// consensus message of a PQ duty at a slot above the recorded mark, it durably records the slot (one write per new
+// slot). An error stops the message, so no vote is ever sent unrecorded.
+func (c *Component) Participating(_ context.Context, duty core.Duty) error {
+	if duty.Type != core.DutyAttester {
+		return nil
+	}
+
+	c.fenceMu.Lock()
+	defer c.fenceMu.Unlock()
+
+	if c.fenceSet && duty.Slot <= c.fenceMark {
+		return nil
+	}
+
+	if err := writeFence(c.conf.FencePath, duty.Slot); err != nil {
+		return err
+	}
+
+	c.fenceMark, c.fenceSet = duty.Slot, true
+
+	return nil
 }
 
 // RegisterRound0 registers the function that fetches a peer's round-0 shares (see Round0Protocol).
@@ -418,7 +483,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	// Round >= 1 shares of an instance that may have run before this node restarted are kept as round 0 only.
-	if c.restarted(core.NewAttesterDuty(slot)) {
+	if c.fenced(core.NewAttesterDuty(slot)) {
 		rounds = rounds[:1]
 	}
 
@@ -492,7 +557,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 // CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT. Round 0 never
 // rides on a COMMIT, nor does any round of an instance that may have run before a restart.
 func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
-	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.restarted(duty) {
+	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) {
 		return nil, nil
 	}
 
@@ -515,12 +580,13 @@ func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64)
 }
 
 // Observer implements the consensus PQHook: the restart barrier. This node does not vote in a PQ duty's instance that
-// may have started before it booted (restarted), whatever round: it may have voted in it before a crash, and a second
-// vote could equivocate. It still learns a decision it observes from the peers' messages: a quorum of their COMMITs
-// of its round, or a DECIDED. Peers end their instance once decided, so a node that restarts after the cluster decided
-// learns nothing and misses the duty; safety over uptime.
+// a previous process may have voted in (fenced): at or below the persisted participation mark, or already running at
+// boot by the clock, whatever round; a second vote could equivocate. It still learns a decision it observes from the
+// peers' messages: a quorum of their COMMITs of its round, or a DECIDED. Peers end their instance once decided, so a
+// node that restarts after the cluster decided learns nothing and misses the duty: safety over uptime. Recovering the
+// decision certificate from peers that already stopped is out of scope.
 func (c *Component) Observer(duty core.Duty) bool {
-	return duty.Type == core.DutyAttester && c.restarted(duty)
+	return duty.Type == core.DutyAttester && c.fenced(duty)
 }
 
 // Decided implements the consensus PQHook: it combines each DV's rho from the round-1 shares of the decided COMMITs,
