@@ -15,6 +15,7 @@ extern int pqSendCallback(void *ctx, uint32_t peer, uint64_t tag, uint64_t *word
 import "C"
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime/cgo"
@@ -64,6 +65,30 @@ func cbuf(buf []byte) *C.char {
 	return (*C.char)(unsafe.Pointer(&buf[0]))
 }
 
+// withPassword calls fn with password as the current header's `const char *password`: a NUL-terminated copy in Go
+// memory (cgo pins it for the call), zeroed when fn returns. No C allocation holds the password, and the caller
+// zeroes its own buffer.
+//
+// TODO(tlxmss byte-buffer ABI): once the header takes `const uint8_t *password, size_t password_len`, pass
+// unsafe.SliceData(password) and len(password) directly, drop the copy and the NUL check, and change the two call
+// sites (tlxmss_dkg_export, tlxmss_signer_open) to the new signature.
+func withPassword(password []byte, fn func(*C.char) C.int) (C.int, error) {
+	if len(password) == 0 {
+		return 0, errors.New("empty password")
+	}
+
+	if bytes.IndexByte(password, 0) >= 0 {
+		return 0, errors.New("password holds a NUL byte")
+	}
+
+	buf := make([]byte, len(password)+1)
+	defer clear(buf)
+
+	copy(buf, password)
+
+	return fn((*C.char)(unsafe.Pointer(&buf[0]))), nil
+}
+
 type tlxmssEngine struct{}
 
 // tlxmssCeremony is a running tlxmss_dkg handle.
@@ -96,7 +121,9 @@ func pqSendCallback(ctx unsafe.Pointer, peer C.uint32_t, tag C.uint64_t, words *
 }
 
 func (tlxmssEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error) {
-	dir := C.CString(params.Dir)
+	// TODO(tlxmss staging ABI): pass params.StagingDir as the new explicit staging directory once the header has it;
+	// until then it is out_dir, which the library fills with the unencrypted share.
+	dir := C.CString(params.StagingDir)
 	defer C.free(unsafe.Pointer(dir))
 
 	settings := C.TlxmssDkgSettings{
@@ -249,7 +276,7 @@ func (c *tlxmssCeremony) Close() {
 }
 
 func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
-	strs := []*C.char{C.CString(params.Dir), C.CString(params.Password), C.CString(params.Keystore), C.CString(params.Cache)}
+	strs := []*C.char{C.CString(params.StagingDir), C.CString(params.Keystore), C.CString(params.Cache)}
 	defer func() {
 		for _, s := range strs {
 			C.free(unsafe.Pointer(s))
@@ -266,15 +293,19 @@ func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
 		buf    = make([]byte, errLen)
 	)
 
-	code := C.tlxmss_dkg_export(strs[0], strs[1], kdf, kdfParam, strs[2], strs[3], (*C.uint8_t)(&pubkey[0]), cbuf(buf), errLen)
-	if code != C.TLXMSS_OK {
+	code, err := withPassword(params.Password, func(password *C.char) C.int {
+		return C.tlxmss_dkg_export(strs[0], password, kdf, kdfParam, strs[1], strs[2], (*C.uint8_t)(&pubkey[0]), cbuf(buf), errLen)
+	})
+	if err != nil {
+		return pubkey, err
+	} else if code != C.TLXMSS_OK {
 		return pubkey, ffiError(code, buf)
 	}
 
 	return pubkey, nil
 }
 
-func (tlxmssEngine) CheckKeystore(keystore, password, cache string) ([32]byte, error) {
+func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string) ([32]byte, error) {
 	records, err := os.MkdirTemp("", "pq-records-")
 	if err != nil {
 		return [32]byte{}, errors.Wrap(err, "create records dir")

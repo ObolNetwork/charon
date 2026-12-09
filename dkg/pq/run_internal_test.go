@@ -304,6 +304,11 @@ func (e fakeEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 		e.onNew(params)
 	}
 
+	// Stage a stand-in for the unencrypted share, as tlxmss does, so the tests see it wiped.
+	if err := os.WriteFile(filepath.Join(params.StagingDir, "share.bin"), []byte("secret share"), 0o600); err != nil {
+		return nil, errors.Wrap(err, "write staged share")
+	}
+
 	c := &fakeCeremony{
 		params: params,
 		frames: e.frames,
@@ -443,10 +448,14 @@ func (c *fakeCeremony) Close() {
 }
 
 func (fakeEngine) Export(params exportParams) ([32]byte, error) {
-	session := filepath.Base(filepath.Dir(params.Dir)) // validator_<i>
+	session := filepath.Base(filepath.Dir(params.StagingDir)) // validator_<i>
 	pubkey := sha256.Sum256(fmt.Appendf(nil, "pk%d", mustValidator(session)+1))
 
-	if err := os.WriteFile(params.Keystore, []byte(params.Password), 0o600); err != nil {
+	if _, err := os.Stat(filepath.Join(params.StagingDir, "share.bin")); err != nil {
+		return pubkey, errors.Wrap(err, "no staged share")
+	}
+
+	if err := os.WriteFile(params.Keystore, params.Password, 0o600); err != nil {
 		return pubkey, errors.Wrap(err, "write keystore")
 	}
 
@@ -457,7 +466,7 @@ func (fakeEngine) Export(params exportParams) ([32]byte, error) {
 	return pubkey, nil
 }
 
-func (fakeEngine) CheckKeystore(_, _, cache string) ([32]byte, error) {
+func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([32]byte, error) {
 	b, err := os.ReadFile(cache)
 	if err != nil {
 		return [32]byte{}, errors.Wrap(err, "read cache")
@@ -516,6 +525,7 @@ func runCluster(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, eng
 		defCopy := def
 		conf := Config{
 			DataDir:          dir,
+			StagingDir:       t.TempDir(),
 			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:              log.DefaultConfig(),
 			Leaves:           16,
@@ -581,8 +591,11 @@ func requireSameLocks(t *testing.T, dirs []string, validators int) Lock {
 		require.Equal(t, lock.LockHash, report.LockHash)
 		require.Len(t, report.Validators, validators)
 		require.Len(t, report.Peers, len(dirs)-1)
+		requireStagingWiped(t, report)
 
 		for _, peer := range report.Peers {
+			require.True(t, peer.Hybrid, "frame streams run over the hybrid transport")
+			require.Contains(t, []string{"/tls/1.0.0", "p2p-circuit"}, peer.Security)
 			require.NotEmpty(t, peer.RTTMillis)
 			require.NotZero(t, peer.SentBytes)
 			require.NotZero(t, peer.ReceivedBytes)
@@ -753,7 +766,20 @@ func TestRunPeerGone(t *testing.T) {
 		require.False(t, report.Success)
 		require.Equal(t, reasonPeerGone, report.FailureReason, report.Error)
 		require.Contains(t, report.Error, "peer disconnected")
+		requireStagingWiped(t, report)
 	}
+}
+
+// requireStagingWiped checks that the run reports its staging dir as wiped, and that it is gone.
+func requireStagingWiped(t *testing.T, report Report) {
+	t.Helper()
+
+	require.NotNil(t, report.Staging)
+	require.True(t, report.Staging.Wiped, report.Staging.Error)
+	require.Empty(t, report.Staging.Error)
+
+	_, err := os.Stat(report.Staging.Dir)
+	require.True(t, os.IsNotExist(err), "staging dir removed")
 }
 
 func lr(first, last uint32) LeafRange {

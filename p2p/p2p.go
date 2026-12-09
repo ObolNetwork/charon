@@ -64,6 +64,12 @@ func NewNode(ctx context.Context, cfg Config, key *k1.PrivateKey, connGater Conn
 		return nil, err
 	}
 
+	if cfg.HybridPQ && nodeType == NodeTypeQUIC {
+		log.Warn(ctx, "QUIC disabled: libp2p QUIC cannot enforce the hybrid post-quantum key exchange of --p2p-hybrid-pq", nil)
+
+		nodeType = NodeTypeTCP
+	}
+
 	transport := libp2p.Transport(tcp.NewTCPTransport, libP2POpts...)
 
 	// Use both QUIC and TCP transport when QUIC is enabled, as we are accommodating both connections in the cases where QUIC is enabled.
@@ -116,11 +122,23 @@ func NewNode(ctx context.Context, cfg Config, key *k1.PrivateKey, connGater Conn
 		libp2p.SwarmOpts(swarmOpts...),
 	}
 
+	if cfg.HybridPQ {
+		// The only security transport: TLS with X25519MLKEM768, see hybrid.go.
+		defaultOpts = append(defaultOpts, hybridSecurity())
+	}
+
 	defaultOpts = append(defaultOpts, opts...)
 
 	p2pNode, err := libp2p.New(defaultOpts...)
 	if err != nil {
 		return nil, errors.Wrap(err, "new libp2p node")
+	}
+
+	if cfg.HybridPQ {
+		if err := markHybrid(p2pNode); err != nil {
+			_ = p2pNode.Close()
+			return nil, err
+		}
 	}
 
 	return p2pNode, nil

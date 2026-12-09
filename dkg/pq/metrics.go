@@ -33,6 +33,13 @@ var (
 		Help:      "Bytes of PQ DKG frames received from each peer, headers included.",
 	}, []string{"peer"})
 
+	hybridRefusedCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "pq",
+		Subsystem: "dkg",
+		Name:      "non_hybrid_streams_total",
+		Help:      "PQ DKG and PQ test streams refused because their connection is not hybrid post-quantum, per peer.",
+	}, []string{"peer"})
+
 	ceremonyDuration = promauto.NewHistogram(prometheus.HistogramOpts{
 		Namespace: "pq",
 		Subsystem: "dkg",

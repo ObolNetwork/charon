@@ -231,6 +231,10 @@ type transport struct {
 	fatal error
 	rtts  [][]float64
 	links [][2]string // the last seen connection type and remote address of each peer
+	// security is the security protocol of the frame streams of each peer, and hybrid whether p2p.RequireHybrid
+	// accepted them.
+	security []string
+	hybrid   []bool
 }
 
 func newTransport(h host.Host, protoID protocol.ID, self int, peers []peer.ID) *transport {
@@ -245,6 +249,9 @@ func newTransport(h host.Host, protoID protocol.ID, self int, peers []peer.ID) *
 		recv:  make([]atomic.Uint64, len(peers)),
 		rtts:  make([][]float64, len(peers)),
 		links: make([][2]string, len(peers)),
+
+		security: make([]string, len(peers)),
+		hybrid:   make([]bool, len(peers)),
 	}
 
 	for i := range peers {
@@ -342,6 +349,15 @@ func (t *transport) runWriter(ctx context.Context, idx int) {
 		backoff()
 	}
 
+	if err := t.checkHybrid(idx, s); err != nil {
+		_ = s.Reset()
+
+		o.fail()
+		t.setFatal(err)
+
+		return
+	}
+
 	w := bufio.NewWriterSize(s, 1<<16)
 
 	o.setConnected()
@@ -400,6 +416,25 @@ func (t *transport) writeFailed(ctx context.Context, idx int, s network.Stream, 
 	}
 }
 
+// checkHybrid records the security protocol of a frame stream of a peer and returns an error unless it is the hybrid
+// transport: no ceremony frame is written to or read from such a stream.
+func (t *transport) checkHybrid(idx int, s network.Stream) error {
+	err := p2p.RequireHybrid(t.host, s)
+
+	t.mu.Lock()
+	if t.security[idx] == "" || err != nil {
+		t.security[idx], t.hybrid[idx] = p2p.ConnSecurity(s.Conn()), err == nil
+	}
+	t.mu.Unlock()
+
+	if err != nil {
+		hybridRefusedCounter.WithLabelValues(t.name(idx)).Inc()
+		return errors.Wrap(err, "PQ DKG stream", z.Str("peer", t.name(idx)))
+	}
+
+	return nil
+}
+
 func (t *transport) isFinal(idx int) bool {
 	in := t.in[idx]
 
@@ -413,6 +448,14 @@ func (t *transport) handle(ctx context.Context, s network.Stream) {
 	idx := t.index(s.Conn().RemotePeer())
 	if idx < 0 {
 		_ = s.Reset()
+		return
+	}
+
+	if err := t.checkHybrid(idx, s); err != nil {
+		_ = s.Reset()
+
+		t.setFatal(err)
+
 		return
 	}
 
@@ -748,6 +791,7 @@ func (t *transport) peerReports() []ReportPeer {
 
 		t.mu.Lock()
 		rp.Connection, rp.RemoteAddr = t.links[i][0], t.links[i][1]
+		rp.Security, rp.Hybrid = t.security[i], t.hybrid[i]
 		t.mu.Unlock()
 
 		if rp.Connection == "" {

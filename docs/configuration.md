@@ -355,6 +355,7 @@ Flags:
       --p2p-disable-reuseport[=true|false]                   Disables TCP port reuse for outgoing libp2p connections.
       --p2p-external-hostname string                         The DNS hostname advertised by libp2p. This may be used to advertise an external DNS.
       --p2p-external-ip string                               The IP address advertised by libp2p. This may be used to advertise an external IP.
+      --p2p-hybrid-pq[=true|false]                           Require the hybrid post-quantum key exchange X25519MLKEM768 on all libp2p connections: TLS 1.3 only, no Noise, no QUIC; peers and relays without it cannot connect. Peer authentication stays secp256k1. Set false for mainline-compatible libp2p security. (default true)
       --p2p-relays strings                                   Comma-separated list of libp2p relay URLs or multiaddrs. (default [https://0.relay.obol.tech,https://1.relay.obol.tech,https://2.relay.obol.dev])
       --p2p-tcp-address strings                              Comma-separated list of listening TCP addresses (ip and port) for libP2P traffic. Empty default doesn't bind to local port therefore only supports outgoing connections.
       --p2p-udp-address strings                              Comma-separated list of listening UDP addresses (ip and port) for libP2P traffic. Empty default doesn't bind to local port therefore only supports outgoing connections.

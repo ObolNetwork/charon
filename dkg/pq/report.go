@@ -33,6 +33,8 @@ type Report struct {
 	Host           ReportHost        `json:"host"`
 	Validators     []ReportValidator `json:"validators"`
 	Peers          []ReportPeer      `json:"peers"`
+	// Staging is the disposition of the staging dir of the unencrypted key shares, once created.
+	Staging *ReportStaging `json:"staging,omitempty"`
 }
 
 // ReportHost describes the machine of the operator.
@@ -68,6 +70,10 @@ type ReportPeer struct {
 	Connection    string    `json:"connection"` // direct, relay or none: the last connection seen during the run
 	RemoteAddr    string    `json:"remote_addr,omitempty"`
 	RTTMillis     []float64 `json:"rtt_ms_samples"`
+	// Security is the libp2p security protocol of the frame streams; Hybrid is true if p2p.RequireHybrid accepted them
+	// (X25519MLKEM768 key exchange), as frames need.
+	Security string `json:"security,omitempty"`
+	Hybrid   bool   `json:"hybrid_pq"`
 }
 
 func newReportHost() ReportHost {

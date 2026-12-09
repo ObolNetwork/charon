@@ -11,6 +11,7 @@ package pq
 import "C"
 
 import (
+	"sync"
 	"unsafe"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -22,6 +23,9 @@ const signatureSize = C.TLXMSS_SIGNATURE_SIZE
 // signer is a handle on one operator's threshold leanXMSS key share, from the signing steps of the tlxmss C ABI. The
 // command only uses it to reload a keystore; the signing path follows tlxmss examples/charon-spike.
 type signer struct {
+	// mu serialises Close with the calls on h, as the DKG wrapper does: calls hold it shared, Close exclusively, so no
+	// call runs on a freed handle.
+	mu        sync.RWMutex
 	h         *C.TlxmssSigner
 	ID        int
 	Threshold int
@@ -30,9 +34,10 @@ type signer struct {
 	PublicKey [32]byte
 }
 
-// openSigner loads a keystore with its public cache; records is the directory of the operator's leaf records.
-func openSigner(keystore, password, cache, records string) (*signer, error) {
-	cs := []*C.char{C.CString(keystore), C.CString(password), C.CString(cache), C.CString(records)}
+// openSigner loads a keystore with its public cache; records is the directory of the operator's leaf records. The
+// caller owns and zeroes password.
+func openSigner(keystore string, password []byte, cache, records string) (*signer, error) {
+	cs := []*C.char{C.CString(keystore), C.CString(cache), C.CString(records)}
 	defer func() {
 		for _, c := range cs {
 			C.free(unsafe.Pointer(c))
@@ -44,8 +49,12 @@ func openSigner(keystore, password, cache, records string) (*signer, error) {
 		buf = make([]byte, errLen)
 	)
 
-	//nolint:gocritic // cgo expands the call, a false dupSubExpr.
-	if code := C.tlxmss_signer_open(cs[0], cs[1], cs[2], cs[3], &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+	code, err := withPassword(password, func(password *C.char) C.int {
+		return C.tlxmss_signer_open(cs[0], password, cs[1], cs[2], &h, cbuf(buf), errLen)
+	})
+	if err != nil {
+		return nil, err
+	} else if code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
 
@@ -62,14 +71,30 @@ func openSigner(keystore, password, cache, records string) (*signer, error) {
 	return s, nil
 }
 
-// Close frees the handle.
+// Close frees the handle once no call runs on it; later calls fail. It is idempotent.
 func (s *signer) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.h == nil {
+		return
+	}
+
 	C.tlxmss_signer_free(s.h)
 	s.h = nil
 }
 
+var errSignerClosed = errors.NewSentinel("signer closed")
+
 // Round1Share returns this operator's 16-byte round-1 share of rho at leaf for quorum, masked under context.
 func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([16]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.h == nil {
+		return [16]byte{}, errSignerClosed
+	}
+
 	var (
 		share [16]byte
 		buf   = make([]byte, errLen)
@@ -87,6 +112,13 @@ func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([16]b
 
 // CombineRound1 returns rho from the quorum's round-1 shares, in quorum order, checked against the commitment.
 func (s *signer) CombineRound1(leaf uint32, quorum []int, shares [][16]byte) ([16]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.h == nil {
+		return [16]byte{}, errSignerClosed
+	}
+
 	var (
 		rho  [16]byte
 		buf  = make([]byte, errLen)
@@ -113,6 +145,13 @@ func (s *signer) CombineRound1(leaf uint32, quorum []int, shares [][16]byte) ([1
 
 // Round2Shares returns this operator's round-2 share for root at leaf; it records (leaf, root) first.
 func (s *signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [16]byte) ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.h == nil {
+		return nil, errSignerClosed
+	}
+
 	var (
 		out    = make([]byte, C.TLXMSS_ROUND2_MAX)
 		outLen C.size_t
@@ -131,6 +170,13 @@ func (s *signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [16]
 
 // CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 shares, in quorum order.
 func (s *signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [16]byte, shares [][]byte) ([signatureSize]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.h == nil {
+		return [signatureSize]byte{}, errSignerClosed
+	}
+
 	var (
 		sig  [signatureSize]byte
 		buf  = make([]byte, errLen)

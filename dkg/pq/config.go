@@ -65,6 +65,9 @@ type Config struct {
 	Validators int
 	// PasswordFile holds the keystore password; empty generates a random password per keystore.
 	PasswordFile string
+	// StagingDir is the base of the private directory where the ceremonies stage the unencrypted key shares until
+	// their export: RAM-backed (tmpfs) or encrypted storage outside DataDir. Empty uses /dev/shm if present.
+	StagingDir string
 	// CeremonyTimeout bounds each key ceremony.
 	CeremonyTimeout time.Duration
 	// Threads bounds the worker threads of a ceremony, 0 for the available parallelism.

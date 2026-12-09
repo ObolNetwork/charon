@@ -16,9 +16,11 @@ type ceremonyParams struct {
 	Ranges      []dvlayout.Range
 	VRFSlots    uint32
 	// Session is the same at all operators and new for each ceremony on one transport (validator index + 1).
-	Session   uint32
-	Dir       string
-	BatchSize int
+	Session uint32
+	// StagingDir is the ceremony's directory of the unencrypted key share, in the run's staging dir (RAM-backed or
+	// encrypted, outside the output). It is tlxmss_dkg_new_ranges' out_dir until the header takes a staging dir.
+	StagingDir string
+	BatchSize  int
 	// BatchesInFlight bounds the tlxmss batches in flight; 0 is the library default.
 	BatchesInFlight int
 	Threads         int
@@ -60,8 +62,10 @@ type ceremony interface {
 
 // exportParams are the parameters of a keystore export.
 type exportParams struct {
-	Dir      string
-	Password string
+	// StagingDir is the ceremony's staging directory of the unencrypted key share.
+	StagingDir string
+	// Password is owned by the caller, who zeroes it; engines must not keep it.
+	Password []byte
 	Keystore string
 	Cache    string
 	FastKDF  bool
@@ -73,5 +77,5 @@ type engine interface {
 	// Export writes the keystore and the public cache of a finished ceremony directory and returns the public key.
 	Export(params exportParams) ([32]byte, error)
 	// CheckKeystore loads a keystore with its cache, as a signer would, and returns its public key.
-	CheckKeystore(keystore, password, cache string) ([32]byte, error)
+	CheckKeystore(keystore string, password []byte, cache string) ([32]byte, error)
 }

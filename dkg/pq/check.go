@@ -119,7 +119,11 @@ type CheckPeer struct {
 	UploadBps     float64   `json:"upload_bytes_per_second"`
 	DownloadBytes uint64    `json:"download_bytes"`
 	DownloadBps   float64   `json:"download_bytes_per_second"`
-	Error         string    `json:"error,omitempty"`
+	// Security is the libp2p security protocol of the upload stream; Hybrid is true if p2p.RequireHybrid accepted the
+	// streams in both directions (X25519MLKEM768 key exchange), as the ceremony requires.
+	Security string `json:"security"`
+	Hybrid   bool   `json:"hybrid_pq"`
+	Error    string `json:"error,omitempty"`
 }
 
 // transfer is the outcome of one bulk transfer, measured by its receiver.
@@ -128,7 +132,10 @@ type transfer struct {
 	// timed are the bytes after the first frame, received in dur.
 	timed uint64
 	dur   time.Duration
-	err   error
+	// security is the security protocol of the stream's connection, and hybrid whether p2p.RequireHybrid accepted it.
+	security string
+	hybrid   bool
+	err      error
 }
 
 func (t transfer) rate() float64 {
@@ -452,6 +459,16 @@ func sendBulk(ctx context.Context, h host.Host, pID peer.ID, size int64) transfe
 		return transfer{err: errors.Wrap(err, "open stream")}
 	}
 
+	// The ceremony refuses a connection that is not hybrid post-quantum: so does its test.
+	security := p2p.ConnSecurity(s.Conn())
+	if err := p2p.RequireHybrid(h, s); err != nil {
+		_ = s.Reset()
+
+		hybridRefusedCounter.WithLabelValues(p2p.PeerName(pID)).Inc()
+
+		return transfer{security: security, err: err}
+	}
+
 	o := newOutbox()
 
 	go func() {
@@ -503,14 +520,17 @@ func sendBulk(ctx context.Context, h host.Host, pID peer.ID, size int64) transfe
 	_ = s.Close()
 
 	return transfer{
-		bytes: res.GetBytes(),
-		timed: res.GetBytes() - min(res.GetBytes(), 8*checkFrameWords),
-		dur:   time.Duration(res.GetDurationNanos()),
+		bytes:    res.GetBytes(),
+		timed:    res.GetBytes() - min(res.GetBytes(), 8*checkFrameWords),
+		dur:      time.Duration(res.GetDurationNanos()),
+		security: security,
+		hybrid:   true,
 	}
 }
 
 // checkReceiver receives the bulk transfers of the peers and answers each with its measurement.
 type checkReceiver struct {
+	host  host.Host
 	self  int
 	peers []peer.ID
 
@@ -521,6 +541,7 @@ type checkReceiver struct {
 
 func newCheckReceiver(h host.Host, self int, peers []peer.ID) *checkReceiver {
 	r := &checkReceiver{
+		host:  h,
 		self:  self,
 		peers: peers,
 		got:   make([]transfer, len(peers)),
@@ -539,7 +560,16 @@ func (r *checkReceiver) handle(s network.Stream) {
 		return
 	}
 
-	res := r.receive(s)
+	var res transfer
+	security := p2p.ConnSecurity(s.Conn())
+	if err := p2p.RequireHybrid(r.host, s); err != nil {
+		hybridRefusedCounter.WithLabelValues(p2p.PeerName(r.peers[idx])).Inc()
+
+		res = transfer{security: security, err: err}
+	} else {
+		res = r.receive(s)
+		res.security, res.hybrid = security, true
+	}
 
 	r.mu.Lock()
 	if !r.done[idx] {
@@ -643,8 +673,13 @@ func fillPeer(p CheckPeer, up, down transfer) CheckPeer {
 
 	p.UploadBytes, p.UploadBps = up.bytes, up.rate()
 	p.DownloadBytes, p.DownloadBps = down.bytes, down.rate()
+	p.Security = up.security
+	p.Hybrid = up.hybrid && down.hybrid
 
 	switch {
+	case !p.Hybrid:
+		p.Error = fmt.Sprintf("connection is not hybrid post-quantum (upload %s, download %s); the ceremony would refuse it",
+			orNone(up.security), orNone(down.security))
 	case up.err != nil:
 		p.Error = "upload: " + up.err.Error()
 	case down.err != nil:
@@ -657,6 +692,14 @@ func fillPeer(p CheckPeer, up, down transfer) CheckPeer {
 	}
 
 	return p
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+
+	return s
 }
 
 func setCheckGauges(report CheckReport) {
@@ -690,10 +733,15 @@ func setCheckGauges(report CheckReport) {
 func writeCheckTable(w io.Writer, report CheckReport) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 
-	_, _ = fmt.Fprint(tw, "PEER\tCONNECTION\tRTT MIN/MEDIAN/P90\tUPLOAD\tDOWNLOAD\tERROR\n")
+	_, _ = fmt.Fprint(tw, "PEER\tCONNECTION\tHYBRID PQ\tRTT MIN/MEDIAN/P90\tUPLOAD\tDOWNLOAD\tERROR\n")
 
 	for _, p := range report.Peers {
-		_, _ = fmt.Fprintf(tw, "%d %s\t%s\t%.1f/%.1f/%.1f ms\t%s/s\t%s/s\t%s\n", p.Index, p.Name, p.Connection,
+		hybrid := "yes"
+		if !p.Hybrid {
+			hybrid = "NO (" + orNone(p.Security) + ")"
+		}
+
+		_, _ = fmt.Fprintf(tw, "%d %s\t%s\t%s\t%.1f/%.1f/%.1f ms\t%s/s\t%s/s\t%s\n", p.Index, p.Name, p.Connection, hybrid,
 			p.RTTMinMs, p.RTTMedianMs, p.RTTP90Ms, formatBytes(p.UploadBps), formatBytes(p.DownloadBps), p.Error)
 	}
 

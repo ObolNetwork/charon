@@ -185,6 +185,8 @@ func TestRunCheck(t *testing.T) {
 
 		for _, peer := range report.Peers {
 			require.Empty(t, peer.Error)
+			require.True(t, peer.Hybrid, "PQ test hosts negotiate the hybrid transport")
+			require.Contains(t, []string{"/tls/1.0.0", "p2p-circuit"}, peer.Security)
 			require.Equal(t, "direct", peer.Connection, "localhost peers connect directly")
 			require.Len(t, peer.RTTMillis, 3)
 			require.Positive(t, peer.RTTMedianMs)

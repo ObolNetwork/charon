@@ -3,6 +3,7 @@
 package pq
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -116,6 +116,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	if err != nil {
 		return err
 	}
+	defer clear(password)
 
 	defHash := "0x" + hex.EncodeToString(def.DefinitionHash)
 
@@ -164,6 +165,23 @@ func Run(ctx context.Context, conf Config) (err error) {
 	if err != nil {
 		network = "unknown"
 	}
+
+	// The unencrypted key shares live only in the staging dir, which is wiped when Run returns, on success, failure or
+	// interrupt, after the ceremonies are closed and before the report is written. The output tree under pqDir only
+	// receives encrypted keystores, public caches, passwords (as keystore.txt) and the lock.
+	staging, err := newStaging(ctx, conf.StagingDir, conf.DataDir)
+	if err != nil {
+		return fail(reasonConfig, err)
+	}
+
+	report.Staging = &staging
+	defer finishStaging(ctx, &staging)
+	defer func() {
+		if err != nil {
+			log.Warn(ctx, "PQ DKG failed: the output dir holds only encrypted keystores, public caches and keystore "+
+				"passwords of finished ceremonies, and no lock; move it away before running again", nil, z.Str("pq_dir", pqDir))
+		}
+	}()
 
 	stopMonitoring := startMonitoring(ctx, conf.MonitoringAddr, map[string]string{
 		"cluster_hash":    defHash,
@@ -248,7 +266,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	var vals []LockValidator
 
 	for v := range numVals {
-		val, rv, reason, err := runValidator(ctx, conf, eng, tr, v, self, t, n, pqDir, password)
+		val, rv, reason, err := runValidator(ctx, conf, eng, tr, v, self, t, n, pqDir, staging.Dir, password)
 
 		report.Validators = append(report.Validators, rv)
 
@@ -326,16 +344,22 @@ func Run(ctx context.Context, conf Config) (err error) {
 }
 
 // runValidator runs the key ceremony of validator v and exports its keystore.
-func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v, self, t, n int, pqDir, password string,
+func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v, self, t, n int, pqDir, stagingDir string,
+	password []byte,
 ) (LockValidator, ReportValidator, string, error) {
 	ctx = log.WithCtx(ctx, z.Int("validator", v))
 	rv := ReportValidator{Index: v}
 
-	dir := filepath.Join(pqDir, fmt.Sprintf("validator_%d", v))
-	shareDir := filepath.Join(dir, "share")
+	name := fmt.Sprintf("validator_%d", v)
+	dir := filepath.Join(pqDir, name)
+	shareDir := filepath.Join(stagingDir, name, "share")
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return LockValidator{}, rv, reasonExport, errors.Wrap(err, "create validator dir")
+	}
 
 	if err := os.MkdirAll(shareDir, 0o700); err != nil {
-		return LockValidator{}, rv, reasonExport, errors.Wrap(err, "create validator dir")
+		return LockValidator{}, rv, reasonExport, errors.Wrap(err, "create staging share dir")
 	}
 
 	sent0, recv0 := tr.counters()
@@ -348,7 +372,7 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		Ranges:          conf.ranges,
 		VRFSlots:        conf.VRFSlots,
 		Session:         uint32(v + 1),
-		Dir:             shareDir,
+		StagingDir:      shareDir,
 		BatchSize:       conf.TestConfig.BatchSize,
 		BatchesInFlight: conf.BatchesInFlight,
 		Threads:         conf.Threads,
@@ -494,15 +518,17 @@ func logProgress(ctx context.Context, stats ceremonyStats, elapsed time.Duration
 	)
 }
 
-// exportValidator writes the keystore and the cache of a finished ceremony, reloads them, and removes the unencrypted share.
-func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir, password string, t, n int) (LockValidator, error) {
-	if password == "" {
+// exportValidator writes the keystore and the cache of a finished ceremony from its staged share to dir, reloads them,
+// and wipes the staged share.
+func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir string, password []byte, t, n int) (LockValidator, error) {
+	if len(password) == 0 {
 		var err error
 		if password, err = randomPassword(); err != nil {
 			return LockValidator{}, err
 		}
+		defer clear(password)
 
-		if err := os.WriteFile(filepath.Join(dir, passwordName), []byte(password), 0o400); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, passwordName), password, 0o400); err != nil {
 			return LockValidator{}, errors.Wrap(err, "write keystore password")
 		}
 	}
@@ -510,11 +536,11 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir,
 	keystore, cache := filepath.Join(dir, keystoreName), filepath.Join(dir, cacheName)
 
 	pubkey, err := eng.Export(exportParams{
-		Dir:      shareDir,
-		Password: password,
-		Keystore: keystore,
-		Cache:    cache,
-		FastKDF:  conf.TestConfig.FastKDF,
+		StagingDir: shareDir,
+		Password:   password,
+		Keystore:   keystore,
+		Cache:      cache,
+		FastKDF:    conf.TestConfig.FastKDF,
 	})
 	if err != nil {
 		return LockValidator{}, err
@@ -533,8 +559,8 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir,
 		return LockValidator{}, errors.New("reloaded public key differs from the ceremony")
 	}
 
-	if err := os.RemoveAll(shareDir); err != nil {
-		return LockValidator{}, errors.Wrap(err, "remove unencrypted share")
+	if err := wipeDir(shareDir); err != nil {
+		return LockValidator{}, errors.Wrap(err, "wipe unencrypted share")
 	}
 
 	cacheBytes, err := os.ReadFile(cache)
@@ -630,31 +656,42 @@ func checkPQDir(dir string) error {
 	return nil
 }
 
-func readPassword(path string) (string, error) {
+// readPassword returns the password of the file, nil for no file. The caller zeroes it.
+func readPassword(path string) ([]byte, error) {
 	if path == "" {
-		return "", nil
+		return nil, nil
 	}
 
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", errors.Wrap(err, "read password file")
+		return nil, errors.Wrap(err, "read password file")
 	}
 
-	password := strings.TrimRight(string(b), "\r\n")
-	if password == "" {
-		return "", errors.New("empty password file")
+	password := bytes.TrimRight(b, "\r\n")
+	clear(b[len(password):])
+
+	if len(password) == 0 {
+		return nil, errors.New("empty password file")
+	}
+
+	if bytes.IndexByte(password, 0) >= 0 {
+		clear(b)
+		return nil, errors.New("password file holds a NUL byte")
 	}
 
 	return password, nil
 }
 
-func randomPassword() (string, error) {
+// randomPassword returns a random hex password. The caller zeroes it.
+func randomPassword() ([]byte, error) {
 	var b [32]byte
+	defer clear(b[:])
+
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", errors.Wrap(err, "random password")
+		return nil, errors.Wrap(err, "random password")
 	}
 
-	return hex.EncodeToString(b[:]), nil
+	return hex.AppendEncode(nil, b[:]), nil
 }
 
 // loadDefinition returns the definition of the lock file if given, else of the definition file or URL.
@@ -778,7 +815,12 @@ func setupP2P(ctx context.Context, key *k1.PrivateKey, conf Config, peers []p2p.
 		return nil, nil, err
 	}
 
-	p2pNode, err := p2p.NewNode(ctx, conf.P2P, key, connGater, false, p2p.NodeTypeTCP, nil)
+	// The ceremony needs post-quantum confidentiality whatever --p2p-hybrid-pq says: its host is always hybrid, and the
+	// transport checks each frame stream with p2p.RequireHybrid.
+	p2pConf := conf.P2P
+	p2pConf.HybridPQ = true
+
+	p2pNode, err := p2p.NewNode(ctx, p2pConf, key, connGater, false, p2p.NodeTypeTCP, nil)
 	if err != nil {
 		return nil, nil, err
 	}

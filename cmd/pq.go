@@ -35,7 +35,9 @@ func newPQDKGCmd(runFunc func(context.Context, pq.Config) error) *cobra.Command 
 		Long: `Participate in a dealerless threshold leanXMSS key ceremony (tlxmss DKG) for the operators, threshold and validators
 of an existing cluster definition or cluster lock. The BLS key material is not used or changed. It writes a keystore
 and a public cache per validator and a v2.0.0 (experimental) PQ cluster lock under <data-dir>/pq. All other operators
-must run this command at the same time with the same --pq-* flags.`,
+must run this command at the same time with the same --pq-* flags. The ceremony runs only over libp2p connections with
+the hybrid post-quantum key exchange X25519MLKEM768, whatever --p2p-hybrid-pq says; peer authentication stays secp256k1.
+The unencrypted key shares are staged under --pq-staging-dir (tmpfs by default), never in the output.`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("definition-file") && config.LockFile != "" {
@@ -79,6 +81,7 @@ must run this command at the same time with the same --pq-* flags.`,
 	flags.Uint32Var(&config.VRFSlots, "pq-vrf-slots", 0, "VRF slots per validator key; 0 for none.")
 	flags.IntVar(&config.Threshold, "pq-threshold", 0, "Threshold of the PQ keys; 0 uses the definition threshold. The DKG supports 2-of-3, 3-of-4, 3-of-5 and other t-of-(2t-1) shapes, not 5-of-7 or 5-of-6.")
 	flags.IntVar(&config.Validators, "pq-validators", 0, "Validator keys to generate, one ceremony after another; 0 uses the definition validator count.")
+	flags.StringVar(&config.StagingDir, "pq-staging-dir", "", "Directory for the unencrypted key shares during the ceremony, until their encrypted export. It must be RAM-backed (tmpfs) or encrypted storage outside --data-dir; a run gets its own subdirectory, wiped when the run ends, also on failure. Empty uses /dev/shm if present, else the system temp dir. A path that is not tmpfs only logs a warning.")
 	flags.StringVar(&config.PasswordFile, "pq-password-file", "", "File with the keystore password for all PQ keystores; empty generates a random password per keystore (keystore.txt).")
 	flags.IntVar(&config.Threads, "pq-threads", 0, "Worker threads of a ceremony; 0 uses all CPUs.")
 	flags.DurationVar(&config.CeremonyTimeout, "timeout", 24*time.Hour, "Time limit of each key ceremony.")
@@ -97,7 +100,8 @@ func newPQTestCmd(runFunc func(context.Context, pq.CheckConfig, io.Writer) error
 operators run this command at the same time, from the same cluster definition or lock and with the --pq-* flags they
 plan to use. Per peer, it measures the connection type (direct or relayed), the round-trip time, and the throughput in
 both directions with all links busy at once, using the framing and backpressure of the ceremony. It then estimates the
-ceremony time and gives a go or no-go against --max-hours. It exits with an error on a no-go, and, with
+ceremony time and gives a go or no-go against --max-hours. A peer link without the hybrid post-quantum key exchange
+X25519MLKEM768, which the ceremony requires, is a no-go. It exits with an error on a no-go, and, with
 --require-direct, if a peer is reachable only via a relay. It works without the pq build tag.`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
