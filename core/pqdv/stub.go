@@ -15,6 +15,14 @@ func OpenSigner(_, _, _, _ string) (*Signer, error) {
 	return nil, ErrUnsupported
 }
 
+// Combiner is unavailable without the `pq` build tag.
+type Combiner struct{}
+
+// OpenCombiner returns ErrUnsupported without the `pq` build tag.
+func OpenCombiner(_, _ string) (*Combiner, error) {
+	return nil, ErrUnsupported
+}
+
 // Verify returns false without the `pq` build tag.
 func Verify(_, _ [32]byte, _ []byte) bool {
 	return false

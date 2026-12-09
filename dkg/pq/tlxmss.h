@@ -4,7 +4,7 @@
  *
  * Link the static library of `cargo build --release` (target/release/libtlxmss.a) with -lm -ldl -lpthread.
  *
- * Each function but tlxmss_signer_free and tlxmss_verify returns TLXMSS_OK or an error code, and writes the error
+ * Each function but tlxmss_signer_free, tlxmss_combiner_free and tlxmss_verify returns TLXMSS_OK or an error code, and writes the error
  * text, NUL-terminated and cut to fit, to `err` of `err_len` bytes if `err` is not null. A handle is safe to use from
  * several threads at once.
  *
@@ -14,6 +14,11 @@
  *   rho     = tlxmss_combine_round1(leaf, J, the parts in the order of J), checked against the commitment c_e;
  *   round 2: each member of J sends tlxmss_round2_shares(leaf, root, J, rho), which first records root at leaf;
  *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 1,556 bytes, verified.
+ *
+ * Combining needs no secret. A host that only combines, such as a DV client next to the validator clients that hold the
+ * shares, opens a TlxmssCombiner (tlxmss_combiner_open) from the public cache and the clear fields of a keystore (or
+ * of its public part, the keystore without `crypto`): it takes no password, never reads `crypto`, and checks rho,
+ * combines both rounds and verifies exactly as a signer does, with the same results.
  */
 #ifndef TLXMSS_H
 #define TLXMSS_H
@@ -74,6 +79,44 @@ int tlxmss_round2_shares(const TlxmssSigner *signer, uint32_t leaf, const uint8_
 int tlxmss_combine_round2(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[32], const uint32_t *quorum,
                           size_t quorum_len, const uint8_t rho[16], const uint8_t *shares, size_t share_len,
                           uint8_t signature[TLXMSS_SIGNATURE_SIZE], char *err, size_t err_len);
+
+/*
+ * The combiner: public data only.
+ *
+ * `public` is the path of a keystore JSON or of its public part. Only the clear fields `version`, `scheme`, `pubkey`,
+ * `threshold`, `operators`, `leaves` and `cache_checksum` are read; `crypto` may be absent or anything, and `index` is
+ * not needed. The SHA-256 of `cache` must be `cache_checksum`, its chain ends must give the root of `pubkey`, and its
+ * leaves must be `leaves` (TLXMSS_LOAD otherwise). Any operator's keystore of a key gives the same combiner.
+ */
+typedef struct TlxmssCombiner TlxmssCombiner;
+
+int tlxmss_combiner_open(const char *public_json, const char *cache, TlxmssCombiner **out, char *err, size_t err_len);
+
+void tlxmss_combiner_free(TlxmssCombiner *combiner);
+
+/* As tlxmss_signer_info, without an operator number. */
+int tlxmss_combiner_info(const TlxmssCombiner *combiner, uint32_t *threshold, uint32_t *operators, uint32_t *leaves,
+                         uint8_t public_key[32], char *err, size_t err_len);
+
+/* As tlxmss_signer_ranges. */
+int tlxmss_combiner_ranges(const TlxmssCombiner *combiner, TlxmssRange *ranges, size_t cap, size_t *len, char *err,
+                           size_t err_len);
+
+/* TLXMSS_OK if `rho` is the value of the commitment c_e of `leaf`, TLXMSS_FAILED if not, TLXMSS_REFUSED for a leaf with
+ * no key. */
+int tlxmss_combiner_check_rho(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t rho[16], char *err,
+                              size_t err_len);
+
+/* As tlxmss_combine_round1. */
+int tlxmss_combiner_combine_round1(const TlxmssCombiner *combiner, uint32_t leaf, const uint32_t *quorum,
+                                   size_t quorum_len, const uint8_t *shares, uint8_t rho[16], char *err,
+                                   size_t err_len);
+
+/* As tlxmss_combine_round2: the same signature for the same parts, verified. */
+int tlxmss_combiner_combine_round2(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t root[32],
+                                   const uint32_t *quorum, size_t quorum_len, const uint8_t rho[16],
+                                   const uint8_t *shares, size_t share_len, uint8_t signature[TLXMSS_SIGNATURE_SIZE],
+                                   char *err, size_t err_len);
 
 /* 1 if the signature passes the leanVM verifier, else 0. */
 int tlxmss_verify(const uint8_t public_key[32], const uint8_t message[32], const uint8_t *signature,

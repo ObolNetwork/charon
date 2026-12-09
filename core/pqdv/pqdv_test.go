@@ -67,9 +67,10 @@ const (
 	valIdx        = 42
 )
 
-// keyFiles are the PQ key files of one operator.
+// keyFiles are the PQ key files of one operator: public is the keystore without its crypto section, all that
+// charon's combiner gets.
 type keyFiles struct {
-	keystore, password, cache string
+	keystore, password, cache, public string
 }
 
 // generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny dv-v1 key: the reserved
@@ -151,20 +152,43 @@ func generateKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey
 		password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
 		require.NoError(t, err)
 
+		keystore := filepath.Join(vdir, "keystore.json")
 		files = append(files, keyFiles{
-			keystore: filepath.Join(vdir, "keystore.json"),
+			keystore: keystore,
 			password: string(password),
 			cache:    filepath.Join(vdir, "cache.ssz"),
+			public:   publicKeystore(t, keystore),
 		})
 	}
 
-	s, err := pqdv.OpenSigner(files[0].keystore, files[0].password, files[0].cache, t.TempDir())
+	c, err := pqdv.OpenCombiner(files[0].public, files[0].cache)
 	require.NoError(t, err)
 
-	pubkey = s.PublicKey()
-	s.Close()
+	pubkey = c.PublicKey()
+	c.Close()
 
 	return files, pubkey
+}
+
+// publicKeystore writes the keystore with its crypto section removed next to it and returns its path.
+func publicKeystore(t *testing.T, keystore string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(keystore)
+	require.NoError(t, err)
+
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(b, &fields))
+	require.Contains(t, fields, "crypto")
+	delete(fields, "crypto")
+
+	b, err = json.Marshal(fields)
+	require.NoError(t, err)
+
+	public := filepath.Join(t.TempDir(), "keystore-public.json")
+	require.NoError(t, os.WriteFile(public, b, 0o600))
+
+	return public
 }
 
 // node is one in-process charon node of the PQ attester path: real QBFT consensus, parsigex and validator API router,
@@ -302,8 +326,8 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 
 		n := &node{idx: i, signed: make(map[uint64]pqdv.Signed), decided: make(map[uint64]int64)}
 
-		// charon's combining handle (keystore with its public cache; it never computes shares).
-		combiner, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir())
+		// charon's combining handle: the public part of the keystore and its public cache, no password, no share.
+		combiner, err := pqdv.OpenCombiner(files[i].public, files[i].cache)
 		require.NoError(t, err)
 		t.Cleanup(combiner.Close)
 

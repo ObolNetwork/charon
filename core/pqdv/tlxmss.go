@@ -25,8 +25,8 @@ const Supported = true
 const errLen = 512
 
 // Signer is a handle on one operator's threshold leanXMSS key share with its public cache and leaf records, from the
-// signing steps of the tlxmss C ABI. A VC computes round-1 shares and round-2 outputs with it; charon only combines
-// and verifies with it (a cache-only handle is not in the C ABI yet).
+// signing steps of the tlxmss C ABI. A VC computes round-1 shares and round-2 outputs with it; charon never opens one:
+// it combines with a Combiner.
 type Signer struct {
 	h         *C.TlxmssSigner
 	id        int
@@ -126,12 +126,8 @@ func (s *Signer) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]by
 		rho  [ShareSize]byte
 		buf  = make([]byte, errLen)
 		q    = cquorum(quorum)
-		flat = make([]byte, 0, ShareSize*len(shares))
+		flat = flattenRound1(shares)
 	)
-
-	for _, share := range shares {
-		flat = append(flat, share[:]...)
-	}
 
 	if len(flat) == 0 {
 		return rho, errors.New("no shares")
@@ -168,22 +164,14 @@ func (s *Signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [Sha
 // CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 outputs, in quorum order.
 func (s *Signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
 	var (
-		sig  [SignatureSize]byte
-		buf  = make([]byte, errLen)
-		q    = cquorum(quorum)
-		flat []byte
+		sig [SignatureSize]byte
+		buf = make([]byte, errLen)
+		q   = cquorum(quorum)
 	)
 
-	if len(shares) != len(quorum) || len(shares) == 0 {
-		return sig, errors.New("one share per quorum member")
-	}
-
-	for _, share := range shares {
-		if len(share) != len(shares[0]) || len(share) == 0 {
-			return sig, errors.New("invalid round-2 output lengths")
-		}
-
-		flat = append(flat, share...)
+	flat, err := flattenRound2(quorum, shares)
+	if err != nil {
+		return sig, err
 	}
 
 	code := C.tlxmss_combine_round2(s.h, C.uint32_t(leaf), (*C.uint8_t)(&root[0]), unsafe.SliceData(q), C.size_t(len(q)),
@@ -193,6 +181,164 @@ func (s *Signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [Sh
 	}
 
 	return sig, nil
+}
+
+// Combiner is charon's handle on a DV key: the public cache and the clear fields of a keystore, from the combiner of
+// the tlxmss C ABI. It checks rho, combines round-1 shares and round-2 outputs and verifies, and holds no key share:
+// it takes no password and never reads the keystore's crypto section.
+type Combiner struct {
+	h         *C.TlxmssCombiner
+	threshold int
+	operators int
+	publicKey [32]byte
+	ranges    []dvlayout.Range
+}
+
+// OpenCombiner loads a combiner from public data: public is a keystore JSON, or its public part without the crypto
+// section, and cache is its public cache.
+func OpenCombiner(public, cache string) (*Combiner, error) {
+	cs := []*C.char{C.CString(public), C.CString(cache)}
+	defer func() {
+		for _, c := range cs {
+			C.free(unsafe.Pointer(c))
+		}
+	}()
+
+	var (
+		h   *C.TlxmssCombiner
+		buf = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_combiner_open(cs[0], cs[1], &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return nil, ffiError(code, buf)
+	}
+
+	var t, n, leaves C.uint32_t
+
+	c := &Combiner{h: h}
+	if code := C.tlxmss_combiner_info(h, &t, &n, &leaves, (*C.uint8_t)(&c.publicKey[0]), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_combiner_free(h)
+		return nil, ffiError(code, buf)
+	}
+
+	var (
+		ranges [dvlayout.MaxRanges]C.TlxmssRange
+		count  C.size_t
+	)
+
+	if code := C.tlxmss_combiner_ranges(h, &ranges[0], C.size_t(len(ranges)), &count, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_combiner_free(h)
+		return nil, ffiError(code, buf)
+	}
+
+	for _, r := range ranges[:count] {
+		c.ranges = append(c.ranges, dvlayout.Range{First: uint32(r.first), Last: uint32(r.last)})
+	}
+
+	c.threshold, c.operators = int(t), int(n)
+
+	return c, nil
+}
+
+// Close frees the handle.
+func (c *Combiner) Close() {
+	C.tlxmss_combiner_free(c.h)
+	c.h = nil
+}
+
+// Threshold returns t.
+func (c *Combiner) Threshold() int { return c.threshold }
+
+// Operators returns n.
+func (c *Combiner) Operators() int { return c.operators }
+
+// PublicKey returns the 32-byte group public key.
+func (c *Combiner) PublicKey() [32]byte { return c.publicKey }
+
+// Ranges returns the leaf ranges of the key.
+func (c *Combiner) Ranges() []dvlayout.Range { return c.ranges }
+
+// CheckRho checks rho against the commitment c_e of the leaf.
+func (c *Combiner) CheckRho(leaf uint32, rho [ShareSize]byte) error {
+	buf := make([]byte, errLen)
+	if code := C.tlxmss_combiner_check_rho(c.h, C.uint32_t(leaf), (*C.uint8_t)(&rho[0]), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return ffiError(code, buf)
+	}
+
+	return nil
+}
+
+// CombineRound1 returns rho from the quorum's round-1 shares, in quorum order, checked against the commitment c_e.
+func (c *Combiner) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]byte) ([ShareSize]byte, error) {
+	var (
+		rho  [ShareSize]byte
+		buf  = make([]byte, errLen)
+		q    = cquorum(quorum)
+		flat = flattenRound1(shares)
+	)
+
+	if len(flat) == 0 {
+		return rho, errors.New("no shares")
+	}
+
+	code := C.tlxmss_combiner_combine_round1(c.h, C.uint32_t(leaf), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&flat[0]), (*C.uint8_t)(&rho[0]), cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return rho, ffiError(code, buf)
+	}
+
+	return rho, nil
+}
+
+// CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 outputs, in quorum order.
+func (c *Combiner) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
+	var (
+		sig [SignatureSize]byte
+		buf = make([]byte, errLen)
+		q   = cquorum(quorum)
+	)
+
+	flat, err := flattenRound2(quorum, shares)
+	if err != nil {
+		return sig, err
+	}
+
+	code := C.tlxmss_combiner_combine_round2(c.h, C.uint32_t(leaf), (*C.uint8_t)(&root[0]), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&rho[0]), (*C.uint8_t)(&flat[0]), C.size_t(len(shares[0])), (*C.uint8_t)(&sig[0]), cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return sig, ffiError(code, buf)
+	}
+
+	return sig, nil
+}
+
+// flattenRound1 concatenates round-1 shares.
+func flattenRound1(shares [][ShareSize]byte) []byte {
+	flat := make([]byte, 0, ShareSize*len(shares))
+	for _, share := range shares {
+		flat = append(flat, share[:]...)
+	}
+
+	return flat
+}
+
+// flattenRound2 concatenates round-2 outputs of one length, one per quorum member.
+func flattenRound2(quorum []int, shares [][]byte) ([]byte, error) {
+	if len(shares) != len(quorum) || len(shares) == 0 {
+		return nil, errors.New("one share per quorum member")
+	}
+
+	var flat []byte
+
+	for _, share := range shares {
+		if len(share) != len(shares[0]) || len(share) == 0 {
+			return nil, errors.New("invalid round-2 output lengths")
+		}
+
+		flat = append(flat, share...)
+	}
+
+	return flat, nil
 }
 
 // Verify checks a leanXMSS signature with the unmodified leanVM verifier.
