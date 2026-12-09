@@ -1,0 +1,163 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package validatorapi
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	eth2api "github.com/attestantio/go-eth2-client/api"
+	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/core/pqdv"
+)
+
+// fakePQ is a PQ handler that records the submitted attestations.
+type fakePQ struct {
+	submitted int
+}
+
+func (*fakePQ) SubmitShares(context.Context, []byte) error { return nil }
+
+func (*fakePQ) SelectionHeader(context.Context, uint64) (string, error) { return "[]", nil }
+
+func (f *fakePQ) SubmitAttestations(_ context.Context, body []byte) error {
+	f.submitted++
+
+	if !bytes.HasPrefix(body, []byte("[")) {
+		return pqdv.RequestError{Message: "invalid attestations body"}
+	}
+
+	if strings.Contains(string(body), "bls") {
+		return pqdv.RequestError{Message: "some attestations failed", Failures: []pqdv.Failure{{Index: 0, Message: "BAD_PARTIAL: not a pq partial attestation"}}}
+	}
+
+	return nil
+}
+
+// TestPQCarrier covers the PQ listener: every response is no-store (an empty 200, a 400, a 415 and a proxied
+// response), submitted attestations never reach the BLS handler, unsupported media types are refused, and a request
+// on a non-local listener is refused. A router without WithPQ is unchanged.
+func TestPQCarrier(t *testing.T) {
+	handler := testHandler{
+		ProxyFunc: func(context.Context, *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+		},
+	}
+
+	pq := new(fakePQ)
+
+	router, err := NewRouter(handler, false, WithPQ(pq))
+	require.NoError(t, err)
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	post := func(path, contentType, body string) *http.Response {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", contentType)
+
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+
+		_ = resp.Body.Close()
+
+		return resp
+	}
+
+	const submit = "/eth/v2/beacon/pool/attestations"
+
+	for _, tc := range []struct {
+		name, path, contentType, body string
+		status                        int
+	}{
+		{name: "empty 200", path: "/eth/v1/validator/distributed_validator_selections", contentType: "application/json", body: "[]", status: http.StatusOK},
+		{name: "pq partials", path: submit, contentType: "application/json", body: "[]", status: http.StatusOK},
+		{name: "bls signature on the pq path", path: submit, contentType: "application/json", body: `[{"signature":"bls"}]`, status: http.StatusBadRequest},
+		{name: "malformed body", path: submit, contentType: "application/json", body: "{", status: http.StatusBadRequest},
+		{name: "ssz", path: submit, contentType: "application/octet-stream", body: "\x00", status: http.StatusUnsupportedMediaType},
+		{name: "unknown media type", path: submit, contentType: "text/plain", body: "[]", status: http.StatusUnsupportedMediaType},
+		{name: "ssz selections", path: "/eth/v1/validator/distributed_validator_selections", contentType: "application/octet-stream", body: "\x00", status: http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := post(tc.path, tc.contentType, tc.body)
+			require.Equal(t, tc.status, resp.StatusCode)
+			require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		})
+	}
+
+	require.Equal(t, 3, pq.submitted, "every JSON submission goes to the PQ handler")
+
+	// A proxied response is no-store too.
+	resp, err := http.Get(server.URL + "/eth/v1/node/syncing")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+
+	// A request that did not arrive on a local listener is refused.
+	for _, addr := range []net.Addr{
+		&net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 3600},
+		&net.TCPAddr{IP: net.IPv4zero, Port: 3600},
+		nil,
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))
+		if addr != nil {
+			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, addr))
+		}
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, "%v", addr)
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	}
+
+	for _, addr := range []net.Addr{
+		&net.TCPAddr{IP: net.IPv6loopback, Port: 3600},
+		&net.UnixAddr{Name: "/run/charon/pq.sock", Net: "unix"},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))
+		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, addr))
+		req.Header.Set("Content-Type", "application/json")
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "%v", addr)
+	}
+
+	// Without WithPQ: no no-store, and the BLS submit handler gets the attestations. (The PQ router has no BLS submit
+	// function: a call would have failed above.)
+	var bls int
+
+	handler.SubmitAttestationsFunc = func(context.Context, *eth2api.SubmitAttestationsOpts) error {
+		bls++
+		return nil
+	}
+
+	plain, err := NewRouter(handler, false)
+	require.NoError(t, err)
+
+	plainServer := httptest.NewServer(plain)
+	defer plainServer.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, plainServer.URL+submit, strings.NewReader("[]"))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Eth-Consensus-Version", "electra")
+
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, resp.Header.Get("Cache-Control"))
+	require.Equal(t, 1, bls)
+}

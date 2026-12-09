@@ -4,10 +4,12 @@ package validatorapi
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/core/pqdv"
 )
 
@@ -33,6 +35,14 @@ type routerOptions struct {
 
 // WithPQ enables the post-quantum DV endpoints and extensions: the distributed_validator_selections endpoint, the
 // Eth-DV-Selections header of attestation_data, and PQ partial signatures in submitted attestations.
+//
+// Deployment scope: a router with WithPQ serves exactly one PQ validator client on a dedicated local listener (a
+// loopback address or a unix socket that only the VC can reach), never a shared or LAN-facing one, and never the
+// listener of BLS validator clients. The selections and the randomness they carry are not scoped per caller: any client
+// that reaches the listener gets every validator's. The router enforces what it can see: it refuses requests that did
+// not arrive on a loopback or unix listener, sends Cache-Control: no-store on every response, and routes every
+// submitted attestation to the PQ path. One VC per listener remains an operator requirement; a shared deployment needs
+// authenticated per-caller scoping first.
 func WithPQ(h PQHandler) RouterOption {
 	return func(o *routerOptions) {
 		o.pq = h
@@ -93,11 +103,13 @@ func pqAttestationData(h PQHandler, next handlerFunc) handlerFunc {
 	}
 }
 
-// pqSubmitAttestations routes submitted attestations with PQ partial signatures to the PQ handler, others to next.
-func pqSubmitAttestations(h PQHandler, next handlerFunc) handlerFunc {
-	return func(ctx context.Context, params map[string]string, header http.Header, query url.Values, typ contentType, body []byte) (any, http.Header, error) {
-		if typ != contentTypeJSON || !pqdv.IsPartialBody(body) {
-			return next(ctx, params, header, query, typ, body)
+// pqSubmitAttestations handles every submitted attestation of the PQ listener: JSON PQ partials only. There is no
+// fallback to the BLS submit handler; an unsupported media type is refused with 415, and a malformed body or an entry
+// that is not a PQ partial with 400.
+func pqSubmitAttestations(h PQHandler) handlerFunc {
+	return func(ctx context.Context, _ map[string]string, _ http.Header, _ url.Values, typ contentType, body []byte) (any, http.Header, error) {
+		if typ != contentTypeJSON {
+			return nil, nil, apiError{StatusCode: http.StatusUnsupportedMediaType, Message: "the pq validator api accepts json attestations only"}
 		}
 
 		if err := h.SubmitAttestations(ctx, body); err != nil {
@@ -105,5 +117,42 @@ func pqSubmitAttestations(h PQHandler, next handlerFunc) handlerFunc {
 		}
 
 		return nil, nil, nil
+	}
+}
+
+// pqListener is the middleware of a router with WithPQ: it refuses a request that did not arrive on a local listener
+// (loopback or unix socket), and marks every response Cache-Control: no-store, so no proxy or client caches the
+// selections or partial results.
+func pqListener(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+
+		if !localListener(r) {
+			writeError(log.WithTopic(r.Context(), "vapi"), w, "pq_listener", apiError{
+				StatusCode: http.StatusForbidden,
+				Message:    "the pq validator api serves only a dedicated local listener",
+			})
+
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// localListener returns true if the request arrived on a unix socket or a loopback address.
+func localListener(r *http.Request) bool {
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok {
+		return false
+	}
+
+	switch a := addr.(type) {
+	case *net.UnixAddr:
+		return true
+	case *net.TCPAddr:
+		return a.IP.IsLoopback()
+	default:
+		return false
 	}
 }

@@ -1294,26 +1294,6 @@ type submittedAttestation struct {
 	Signature      string                  `json:"signature"`
 }
 
-// IsPartialBody returns true if a submit attestations body carries PQ partial signatures.
-func IsPartialBody(body []byte) bool {
-	var atts []struct {
-		Signature string `json:"signature"`
-	}
-
-	if err := json.Unmarshal(body, &atts); err != nil || len(atts) == 0 {
-		return false
-	}
-
-	for _, a := range atts {
-		b, err := hex.DecodeString(strings.TrimPrefix(a.Signature, "0x"))
-		if err == nil && core.IsPQPartial(b) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // SubmitAttestations handles a POST /eth/v2/beacon/pool/attestations body of PQ partials: it checks each against the
 // decided duty, exchanges it with the peers and combines. It returns a RequestError with the failed entries.
 func (c *Component) SubmitAttestations(ctx context.Context, body []byte) error {

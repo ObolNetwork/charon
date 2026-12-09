@@ -423,7 +423,7 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 			case "attestation_data":
 				endpoints[i].Handler = pqAttestationData(o.pq, e.Handler)
 			case "submit_attestations_v2":
-				endpoints[i].Handler = pqSubmitAttestations(o.pq, e.Handler)
+				endpoints[i].Handler = pqSubmitAttestations(o.pq)
 			default:
 			}
 		}
@@ -459,6 +459,12 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 
 	// Everything else is proxied
 	r.PathPrefix("/").Handler(proxy(h))
+
+	if o.pq != nil {
+		// The PQ listener: local only, no caching (see WithPQ). The catch-all proxy route matches every request, so
+		// this covers every response.
+		r.Use(pqListener)
+	}
 
 	return r, nil
 }
