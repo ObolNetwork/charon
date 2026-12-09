@@ -21,6 +21,16 @@ message QBFTMsg {
   reserved                                               10;
   bytes                          value_hash            = 11;
   bytes                          prepared_value_hash   = 12;
+  // pq_round1 carries the PQ (threshold leanXMSS) round-1 randomness shares of the sender's validator client, per DV.
+  // It is set only on a COMMIT, so the message signature covers it; empty otherwise and in BLS clusters.
+  repeated QBFTPQRound1          pq_round1             = 13;
+}
+
+// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 16 bytes for each quorum that contains the sender, in
+// ascending order of the quorum bitmask, under the mask context of the COMMIT's duty and round.
+message QBFTPQRound1 {
+  bytes pubkey = 1; // core.PubKey of the DV
+  bytes shares = 2;
 }
 
 message QBFTConsensusMsg {

@@ -80,7 +80,7 @@ func testSniffedInstance(ctx context.Context, t *testing.T, instance *pbv1.Sniff
 
 			return nil
 		}}
-	}, timer.NewIncreasingForT(t, clockwork.NewRealClock()), func(int64) {}, false)
+	}, timer.NewIncreasingForT(t, clockwork.NewRealClock()), func(int64) {}, false, nil)
 
 	recvBuffer := make(chan qbft.Msg[core.Duty, [32]byte, proto.Message], len(instance.GetMsgs()))
 

@@ -49,7 +49,7 @@ var supportedCompareDuties = []core.DutyType{core.DutyAttester}
 
 // newDefinition returns a qbft definition (this is constant across all consensus instances).
 func newDefinition(nodes int, subs func() []subscriber, roundTimer timer.RoundTimer,
-	decideCallback func(round int64), compareAttestations bool,
+	decideCallback func(round int64), compareAttestations bool, pqHook PQHook,
 ) qbft.Definition[core.Duty, [32]byte, proto.Message] {
 	quorum := qbft.Definition[core.Duty, [32]byte, proto.Message]{Nodes: nodes}.Quorum()
 
@@ -80,6 +80,11 @@ func newDefinition(nodes int, subs func() []subscriber, roundTimer timer.RoundTi
 			}
 
 			decideCallback(round)
+
+			// The PQ hook combines the signing randomness before dutydb serves the value to the VC.
+			if pqHook != nil {
+				pqHook.Decided(ctx, duty, round, decidedPQRound1(valueHash, round, qcommit))
+			}
 
 			for _, sub := range subs() {
 				if err := sub(ctx, duty, value); err != nil {
@@ -369,6 +374,7 @@ type Consensus struct {
 	metrics             metrics.ConsensusMetrics
 	compareAttestations bool
 	dutyStartFunc       func(core.Duty) time.Time
+	pqHook              PQHook
 
 	// Mutable state
 	mutable struct {
@@ -665,7 +671,7 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	}
 
 	// Create a new qbft definition for this instance.
-	def := newDefinition(len(c.peers), c.subscribers, roundTimer, decideCallback, c.compareAttestations)
+	def := newDefinition(len(c.peers), c.subscribers, roundTimer, decideCallback, c.compareAttestations, c.pqHook)
 	origLogRoundChange := def.LogRoundChange
 	origLogUponRule := def.LogUponRule
 
@@ -711,6 +717,7 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 
 	// Create a new transport that handles sending and receiving for this instance.
 	t := newTransport(c, c.privkey, inst.ValueCh, make(chan qbft.Msg[core.Duty, [32]byte, proto.Message]), newSniffer(int64(def.Nodes), peerIdx))
+	t.pqHook = c.pqHook
 
 	// Provide sniffed buffer to snifferFunc at the end.
 	defer func() {
@@ -927,6 +934,10 @@ func verifyMsg(msg *pbv1.QBFTMsg, pubkeys map[int64]*k1.PublicKey) error {
 
 	if msg.GetPreparedRound() < 0 {
 		return errors.New("invalid consensus message prepared round")
+	}
+
+	if err := verifyPQRound1(msg); err != nil {
+		return err
 	}
 
 	msgPubkey, exists := pubkeys[msg.GetPeerIdx()]

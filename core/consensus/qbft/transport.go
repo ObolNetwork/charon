@@ -30,6 +30,7 @@ type transport struct {
 	privkey     *k1.PrivateKey
 	recvBuffer  chan qbft.Msg[core.Duty, [32]byte, proto.Message] // Instance inner receive buffer.
 	sniffer     *sniffer
+	pqHook      PQHook // Optional PQ signing hook, attaches round-1 shares to COMMITs.
 
 	// Mutable state
 	valueMu sync.Mutex
@@ -121,9 +122,22 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 		values[hash] = value
 	}
 
+	// A COMMIT is broadcast only once this node is prepared on the value in this round: the one place where the PQ
+	// round-1 shares of the round are released, under the COMMIT's signature.
+	var pqRound1 []*pbv1.QBFTPQRound1
+
+	if typ == qbft.MsgCommit && t.pqHook != nil {
+		var err error
+
+		pqRound1, err = t.pqHook.CommitShares(ctx, duty, round)
+		if err != nil {
+			return errors.Wrap(err, "pq commit shares")
+		}
+	}
+
 	// Make the message
 	msg, err := createMsg(typ, duty, peerIdx, round, valueHash, pr,
-		pvHash, values, justification, t.privkey)
+		pvHash, values, justification, t.privkey, pqRound1)
 	if err != nil {
 		return err
 	}
@@ -174,7 +188,7 @@ func (t *transport) RecvBuffer() chan qbft.Msg[core.Duty, [32]byte, proto.Messag
 func createMsg(typ qbft.MsgType, duty core.Duty,
 	peerIdx int64, round int64, vHash [32]byte, pr int64, pvHash [32]byte,
 	values map[[32]byte]*anypb.Any, justification []qbft.Msg[core.Duty, [32]byte, proto.Message],
-	privkey *k1.PrivateKey,
+	privkey *k1.PrivateKey, pqRound1 []*pbv1.QBFTPQRound1,
 ) (Msg, error) {
 	pbMsg := &pbv1.QBFTMsg{
 		Type:              int64(typ),
@@ -184,6 +198,7 @@ func createMsg(typ qbft.MsgType, duty core.Duty,
 		ValueHash:         vHash[:],
 		PreparedRound:     pr,
 		PreparedValueHash: pvHash[:],
+		PqRound1:          pqRound1,
 	}
 
 	pbMsg, err := signMsg(pbMsg, privkey)

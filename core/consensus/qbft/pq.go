@@ -1,0 +1,83 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package qbft
+
+import (
+	"context"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/core"
+	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
+	"github.com/obolnetwork/charon/core/qbft"
+)
+
+const (
+	// maxPQRound1Entries bounds the DVs of the round-1 shares of one COMMIT.
+	maxPQRound1Entries = 1 << 14
+	// maxPQRound1Shares bounds the round-1 share bytes of one DV: 16 bytes for each of at most 128 quorums.
+	maxPQRound1Shares = 16 * 128
+)
+
+// PQHook is the post-quantum (threshold leanXMSS) signing hook of the consensus. A PRAWNS round-1 share opens the
+// signing randomness of a leaf; it is released only inside this node's COMMIT, which the node broadcasts only once it
+// holds a prepared certificate for the value in that round, and the COMMIT's signature covers it. On the decision the
+// hook gets the shares of the decided COMMITs, before the subscribers (dutydb) see the value. A nil hook (BLS
+// clusters) changes nothing.
+type PQHook interface {
+	// CommitShares returns the round-1 shares to attach to this node's COMMIT of the round of the duty, or nil.
+	CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error)
+	// Decided is called with the decided round and the round-1 shares of the decided COMMITs (of that round and
+	// value) by peer index.
+	Decided(ctx context.Context, duty core.Duty, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
+}
+
+// RegisterPQHook registers the PQ signing hook.
+// Note: This is not thread safe and should only be called *before* Start.
+func (c *Consensus) RegisterPQHook(h PQHook) {
+	c.pqHook = h
+}
+
+// verifyPQRound1 returns an error if a message carries round-1 shares but is not a COMMIT, or carries too many.
+func verifyPQRound1(msg *pbv1.QBFTMsg) error {
+	entries := msg.GetPqRound1()
+	if len(entries) == 0 {
+		return nil
+	}
+
+	if qbft.MsgType(msg.GetType()) != qbft.MsgCommit {
+		return errors.New("pq round-1 shares on a non-commit message", z.Int("type", int(msg.GetType())))
+	}
+
+	if len(entries) > maxPQRound1Entries {
+		return errors.New("too many pq round-1 entries", z.Int("count", len(entries)))
+	}
+
+	for _, e := range entries {
+		if n := len(e.GetShares()); n == 0 || n > maxPQRound1Shares || n%16 != 0 {
+			return errors.New("invalid pq round-1 shares length", z.Int("length", n))
+		}
+	}
+
+	return nil
+}
+
+// decidedPQRound1 returns the round-1 shares of the COMMITs of the decided round and value, by peer index.
+func decidedPQRound1(valueHash [32]byte, round int64, qcommit []qbft.Msg[core.Duty, [32]byte, proto.Message]) map[int64][]*pbv1.QBFTPQRound1 {
+	resp := make(map[int64][]*pbv1.QBFTPQRound1)
+
+	for _, q := range qcommit {
+		m, ok := q.(Msg)
+		if !ok || m.Type() != qbft.MsgCommit || m.Round() != round || m.Value() != valueHash {
+			continue
+		}
+
+		if entries := m.Msg().GetPqRound1(); len(entries) > 0 {
+			resp[m.Source()] = entries
+		}
+	}
+
+	return resp
+}

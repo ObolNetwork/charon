@@ -33,8 +33,11 @@ type QBFTMsg struct {
 	Signature         []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`
 	ValueHash         []byte                 `protobuf:"bytes,11,opt,name=value_hash,json=valueHash,proto3" json:"value_hash,omitempty"`
 	PreparedValueHash []byte                 `protobuf:"bytes,12,opt,name=prepared_value_hash,json=preparedValueHash,proto3" json:"prepared_value_hash,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// pq_round1 carries the PQ (threshold leanXMSS) round-1 randomness shares of the sender's validator client, per DV.
+	// It is set only on a COMMIT, so the message signature covers it; empty otherwise and in BLS clusters.
+	PqRound1      []*QBFTPQRound1 `protobuf:"bytes,13,rep,name=pq_round1,json=pqRound1,proto3" json:"pq_round1,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QBFTMsg) Reset() {
@@ -123,6 +126,67 @@ func (x *QBFTMsg) GetPreparedValueHash() []byte {
 	return nil
 }
 
+func (x *QBFTMsg) GetPqRound1() []*QBFTPQRound1 {
+	if x != nil {
+		return x.PqRound1
+	}
+	return nil
+}
+
+// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 16 bytes for each quorum that contains the sender, in
+// ascending order of the quorum bitmask, under the mask context of the COMMIT's duty and round.
+type QBFTPQRound1 struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pubkey        []byte                 `protobuf:"bytes,1,opt,name=pubkey,proto3" json:"pubkey,omitempty"` // core.PubKey of the DV
+	Shares        []byte                 `protobuf:"bytes,2,opt,name=shares,proto3" json:"shares,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QBFTPQRound1) Reset() {
+	*x = QBFTPQRound1{}
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QBFTPQRound1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QBFTPQRound1) ProtoMessage() {}
+
+func (x *QBFTPQRound1) ProtoReflect() protoreflect.Message {
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QBFTPQRound1.ProtoReflect.Descriptor instead.
+func (*QBFTPQRound1) Descriptor() ([]byte, []int) {
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *QBFTPQRound1) GetPubkey() []byte {
+	if x != nil {
+		return x.Pubkey
+	}
+	return nil
+}
+
+func (x *QBFTPQRound1) GetShares() []byte {
+	if x != nil {
+		return x.Shares
+	}
+	return nil
+}
+
 type QBFTConsensusMsg struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Msg           *QBFTMsg               `protobuf:"bytes,1,opt,name=msg,proto3" json:"msg,omitempty"`                     // msg is the message that we send
@@ -134,7 +198,7 @@ type QBFTConsensusMsg struct {
 
 func (x *QBFTConsensusMsg) Reset() {
 	*x = QBFTConsensusMsg{}
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[1]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -146,7 +210,7 @@ func (x *QBFTConsensusMsg) String() string {
 func (*QBFTConsensusMsg) ProtoMessage() {}
 
 func (x *QBFTConsensusMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[1]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -159,7 +223,7 @@ func (x *QBFTConsensusMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QBFTConsensusMsg.ProtoReflect.Descriptor instead.
 func (*QBFTConsensusMsg) Descriptor() ([]byte, []int) {
-	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{1}
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *QBFTConsensusMsg) GetMsg() *QBFTMsg {
@@ -193,7 +257,7 @@ type SniffedConsensusMsg struct {
 
 func (x *SniffedConsensusMsg) Reset() {
 	*x = SniffedConsensusMsg{}
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[2]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -205,7 +269,7 @@ func (x *SniffedConsensusMsg) String() string {
 func (*SniffedConsensusMsg) ProtoMessage() {}
 
 func (x *SniffedConsensusMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[2]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -218,7 +282,7 @@ func (x *SniffedConsensusMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SniffedConsensusMsg.ProtoReflect.Descriptor instead.
 func (*SniffedConsensusMsg) Descriptor() ([]byte, []int) {
-	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{2}
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SniffedConsensusMsg) GetTimestamp() *timestamppb.Timestamp {
@@ -248,7 +312,7 @@ type SniffedConsensusInstance struct {
 
 func (x *SniffedConsensusInstance) Reset() {
 	*x = SniffedConsensusInstance{}
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[3]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -260,7 +324,7 @@ func (x *SniffedConsensusInstance) String() string {
 func (*SniffedConsensusInstance) ProtoMessage() {}
 
 func (x *SniffedConsensusInstance) ProtoReflect() protoreflect.Message {
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[3]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -273,7 +337,7 @@ func (x *SniffedConsensusInstance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SniffedConsensusInstance.ProtoReflect.Descriptor instead.
 func (*SniffedConsensusInstance) Descriptor() ([]byte, []int) {
-	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{3}
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SniffedConsensusInstance) GetStartedAt() *timestamppb.Timestamp {
@@ -321,7 +385,7 @@ type SniffedConsensusInstances struct {
 
 func (x *SniffedConsensusInstances) Reset() {
 	*x = SniffedConsensusInstances{}
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[4]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -333,7 +397,7 @@ func (x *SniffedConsensusInstances) String() string {
 func (*SniffedConsensusInstances) ProtoMessage() {}
 
 func (x *SniffedConsensusInstances) ProtoReflect() protoreflect.Message {
-	mi := &file_core_corepb_v1_consensus_proto_msgTypes[4]
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -346,7 +410,7 @@ func (x *SniffedConsensusInstances) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SniffedConsensusInstances.ProtoReflect.Descriptor instead.
 func (*SniffedConsensusInstances) Descriptor() ([]byte, []int) {
-	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{4}
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SniffedConsensusInstances) GetInstances() []*SniffedConsensusInstance {
@@ -367,7 +431,7 @@ var File_core_corepb_v1_consensus_proto protoreflect.FileDescriptor
 
 const file_core_corepb_v1_consensus_proto_rawDesc = "" +
 	"\n" +
-	"\x1ecore/corepb/v1/consensus.proto\x12\x0ecore.corepb.v1\x1a\x19core/corepb/v1/core.proto\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa4\x02\n" +
+	"\x1ecore/corepb/v1/consensus.proto\x12\x0ecore.corepb.v1\x1a\x19core/corepb/v1/core.proto\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xdf\x02\n" +
 	"\aQBFTMsg\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\x03R\x04type\x12(\n" +
 	"\x04duty\x18\x02 \x01(\v2\x14.core.corepb.v1.DutyR\x04duty\x12\x19\n" +
@@ -377,9 +441,13 @@ const file_core_corepb_v1_consensus_proto_rawDesc = "" +
 	"\tsignature\x18\b \x01(\fR\tsignature\x12\x1d\n" +
 	"\n" +
 	"value_hash\x18\v \x01(\fR\tvalueHash\x12.\n" +
-	"\x13prepared_value_hash\x18\f \x01(\fR\x11preparedValueHashJ\x04\b\x05\x10\x06J\x04\b\a\x10\bJ\x04\b\t\x10\n" +
+	"\x13prepared_value_hash\x18\f \x01(\fR\x11preparedValueHash\x129\n" +
+	"\tpq_round1\x18\r \x03(\v2\x1c.core.corepb.v1.QBFTPQRound1R\bpqRound1J\x04\b\x05\x10\x06J\x04\b\a\x10\bJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
-	"\x10\v\"\xaa\x01\n" +
+	"\x10\v\">\n" +
+	"\fQBFTPQRound1\x12\x16\n" +
+	"\x06pubkey\x18\x01 \x01(\fR\x06pubkey\x12\x16\n" +
+	"\x06shares\x18\x02 \x01(\fR\x06shares\"\xaa\x01\n" +
 	"\x10QBFTConsensusMsg\x12)\n" +
 	"\x03msg\x18\x01 \x01(\v2\x17.core.corepb.v1.QBFTMsgR\x03msg\x12=\n" +
 	"\rjustification\x18\x02 \x03(\v2\x17.core.corepb.v1.QBFTMsgR\rjustification\x12,\n" +
@@ -411,32 +479,34 @@ func file_core_corepb_v1_consensus_proto_rawDescGZIP() []byte {
 	return file_core_corepb_v1_consensus_proto_rawDescData
 }
 
-var file_core_corepb_v1_consensus_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_core_corepb_v1_consensus_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_core_corepb_v1_consensus_proto_goTypes = []any{
 	(*QBFTMsg)(nil),                   // 0: core.corepb.v1.QBFTMsg
-	(*QBFTConsensusMsg)(nil),          // 1: core.corepb.v1.QBFTConsensusMsg
-	(*SniffedConsensusMsg)(nil),       // 2: core.corepb.v1.SniffedConsensusMsg
-	(*SniffedConsensusInstance)(nil),  // 3: core.corepb.v1.SniffedConsensusInstance
-	(*SniffedConsensusInstances)(nil), // 4: core.corepb.v1.SniffedConsensusInstances
-	(*Duty)(nil),                      // 5: core.corepb.v1.Duty
-	(*anypb.Any)(nil),                 // 6: google.protobuf.Any
-	(*timestamppb.Timestamp)(nil),     // 7: google.protobuf.Timestamp
+	(*QBFTPQRound1)(nil),              // 1: core.corepb.v1.QBFTPQRound1
+	(*QBFTConsensusMsg)(nil),          // 2: core.corepb.v1.QBFTConsensusMsg
+	(*SniffedConsensusMsg)(nil),       // 3: core.corepb.v1.SniffedConsensusMsg
+	(*SniffedConsensusInstance)(nil),  // 4: core.corepb.v1.SniffedConsensusInstance
+	(*SniffedConsensusInstances)(nil), // 5: core.corepb.v1.SniffedConsensusInstances
+	(*Duty)(nil),                      // 6: core.corepb.v1.Duty
+	(*anypb.Any)(nil),                 // 7: google.protobuf.Any
+	(*timestamppb.Timestamp)(nil),     // 8: google.protobuf.Timestamp
 }
 var file_core_corepb_v1_consensus_proto_depIdxs = []int32{
-	5, // 0: core.corepb.v1.QBFTMsg.duty:type_name -> core.corepb.v1.Duty
-	0, // 1: core.corepb.v1.QBFTConsensusMsg.msg:type_name -> core.corepb.v1.QBFTMsg
-	0, // 2: core.corepb.v1.QBFTConsensusMsg.justification:type_name -> core.corepb.v1.QBFTMsg
-	6, // 3: core.corepb.v1.QBFTConsensusMsg.values:type_name -> google.protobuf.Any
-	7, // 4: core.corepb.v1.SniffedConsensusMsg.timestamp:type_name -> google.protobuf.Timestamp
-	1, // 5: core.corepb.v1.SniffedConsensusMsg.msg:type_name -> core.corepb.v1.QBFTConsensusMsg
-	7, // 6: core.corepb.v1.SniffedConsensusInstance.started_at:type_name -> google.protobuf.Timestamp
-	2, // 7: core.corepb.v1.SniffedConsensusInstance.msgs:type_name -> core.corepb.v1.SniffedConsensusMsg
-	3, // 8: core.corepb.v1.SniffedConsensusInstances.instances:type_name -> core.corepb.v1.SniffedConsensusInstance
-	9, // [9:9] is the sub-list for method output_type
-	9, // [9:9] is the sub-list for method input_type
-	9, // [9:9] is the sub-list for extension type_name
-	9, // [9:9] is the sub-list for extension extendee
-	0, // [0:9] is the sub-list for field type_name
+	6,  // 0: core.corepb.v1.QBFTMsg.duty:type_name -> core.corepb.v1.Duty
+	1,  // 1: core.corepb.v1.QBFTMsg.pq_round1:type_name -> core.corepb.v1.QBFTPQRound1
+	0,  // 2: core.corepb.v1.QBFTConsensusMsg.msg:type_name -> core.corepb.v1.QBFTMsg
+	0,  // 3: core.corepb.v1.QBFTConsensusMsg.justification:type_name -> core.corepb.v1.QBFTMsg
+	7,  // 4: core.corepb.v1.QBFTConsensusMsg.values:type_name -> google.protobuf.Any
+	8,  // 5: core.corepb.v1.SniffedConsensusMsg.timestamp:type_name -> google.protobuf.Timestamp
+	2,  // 6: core.corepb.v1.SniffedConsensusMsg.msg:type_name -> core.corepb.v1.QBFTConsensusMsg
+	8,  // 7: core.corepb.v1.SniffedConsensusInstance.started_at:type_name -> google.protobuf.Timestamp
+	3,  // 8: core.corepb.v1.SniffedConsensusInstance.msgs:type_name -> core.corepb.v1.SniffedConsensusMsg
+	4,  // 9: core.corepb.v1.SniffedConsensusInstances.instances:type_name -> core.corepb.v1.SniffedConsensusInstance
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_core_corepb_v1_consensus_proto_init() }
@@ -451,7 +521,7 @@ func file_core_corepb_v1_consensus_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_corepb_v1_consensus_proto_rawDesc), len(file_core_corepb_v1_consensus_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
