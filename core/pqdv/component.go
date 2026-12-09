@@ -19,6 +19,7 @@ import (
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/core/consensus/timer"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
@@ -57,6 +58,27 @@ type Config struct {
 	RhoWait time.Duration
 	// Round0Timeout bounds the fetch of peers' round-0 shares after a decision; 0 is a slot (12 s).
 	Round0Timeout time.Duration
+	// EarliestStart returns the earliest time a duty's QBFT instance can start: its slot start plus its offset minus
+	// its round timer's lead (EarliestStartFunc). It sets the restart fence; nil falls back to whole slots from
+	// timer.MaxLead and SlotDuration.
+	EarliestStart func(core.Duty) time.Time
+	// SlotDuration of the network for the fallback fence; 0 is 12 s.
+	SlotDuration time.Duration
+	// Now returns the wall clock; nil is time.Now. The component reads it once, as its boot time.
+	Now func() time.Time
+}
+
+// EarliestStartFunc returns Config.EarliestStart from the slot timing and the round timer's lead per duty
+// (timer.Lead with the duty's fork and agreed proposer timer).
+func EarliestStartFunc(genesis time.Time, slotDuration time.Duration, offset core.SlotOffsetFunc, lead func(core.Duty) time.Duration) func(core.Duty) time.Time {
+	return func(duty core.Duty) time.Time {
+		start := genesis.Add(slotDuration * time.Duration(duty.Slot))
+		if offset != nil {
+			start = start.Add(offset(duty))
+		}
+
+		return start.Add(-lead(duty))
+	}
 }
 
 // Signed is a combined and verified leanXMSS signature of a DV.
@@ -124,10 +146,12 @@ type Component struct {
 
 	// fetchRound0 asks a peer (by 0-based operator index) for its round-0 shares; nil disables the fallback.
 	fetchRound0 func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error)
-	// bootSlot is the wall clock slot when the component started: it never attaches round >= 1 shares for an instance
-	// of this slot or earlier, which may have run before a restart.
-	bootSlot uint64
-	booted   bool
+	// bootSlot and bootTime are the wall clock when the component started: it never attaches round >= 1 shares to an
+	// instance that may have started before then, which may have run before a restart.
+	bootSlot   uint64
+	bootTime   time.Time
+	booted     bool
+	fenceSlots uint64
 
 	mu        sync.Mutex
 	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 16 bytes per quorum of this node, nil if absent.
@@ -197,6 +221,20 @@ func New(conf Config) (*Component, error) {
 		c.quorums = append(c.quorums, Quorums(conf.Operators, conf.Threshold, i))
 	}
 
+	if conf.SlotDuration == 0 {
+		conf.SlotDuration = 12 * time.Second
+	}
+
+	if conf.Now == nil {
+		conf.Now = time.Now
+	}
+
+	c.conf = conf
+	c.bootTime = conf.Now()
+
+	// The fallback fence covers every duty whose instance can start up to timer.MaxLead before its slot.
+	c.fenceSlots = uint64((timer.MaxLead() + conf.SlotDuration - 1) / conf.SlotDuration)
+
 	if conf.CurrentSlot != nil {
 		c.bootSlot, c.booted = conf.CurrentSlot(), true
 	}
@@ -213,11 +251,17 @@ func (c *Component) rounds(typ core.DutyType) int {
 	return DefaultRounds(typ)
 }
 
-// restarted returns true for an instance that may have run before this node (re)started: a slot at or before the boot
-// slot. Such an instance never gets round >= 1 shares from this node, so a restart cannot reopen a decided instance
-// with fresh randomness shares; it may still observe the decision and combine via round 0.
-func (c *Component) restarted(slot uint64) bool {
-	return c.booted && slot <= c.bootSlot
+// restarted returns true for an instance that may have run before this node (re)started: its earliest start, from the
+// round timer's lead (Config.EarliestStart), is not after the boot time; without EarliestStart, its slot is at most
+// the boot slot plus the slots that timer.MaxLead spans. Such an instance never gets round >= 1 shares from this node,
+// so a restart cannot reopen a decided instance with fresh randomness shares; it may still observe the decision and,
+// once it holds the certificate, release and combine round 0.
+func (c *Component) restarted(duty core.Duty) bool {
+	if c.conf.EarliestStart != nil {
+		return !c.conf.EarliestStart(duty).After(c.bootTime)
+	}
+
+	return c.booted && duty.Slot <= c.bootSlot+c.fenceSlots
 }
 
 // RegisterRound0 registers the function that fetches a peer's round-0 shares (see Round0Protocol).
@@ -361,7 +405,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	// Round >= 1 shares of an instance that may have run before this node restarted are kept as round 0 only.
-	if c.restarted(slot) {
+	if c.restarted(core.NewAttesterDuty(slot)) {
 		rounds = rounds[:1]
 	}
 
@@ -435,7 +479,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 // CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT. Round 0 never
 // rides on a COMMIT, nor does any round of an instance that may have run before a restart.
 func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
-	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.restarted(duty.Slot) {
+	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.restarted(duty) {
 		return nil, nil
 	}
 

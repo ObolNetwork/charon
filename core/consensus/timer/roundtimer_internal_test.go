@@ -614,3 +614,48 @@ func TestParseProposerTimer(t *testing.T) {
 		})
 	}
 }
+
+// TestEarliestRoundStartWithinMaxLead asserts that no timer starts its first round more than MaxLead before the duty
+// start, for every duty type, fork, proposer timer and timer feature: a restart fence derived from MaxLead (core/pqdv)
+// stays safe if a timer's anchor changes.
+func TestEarliestRoundStartWithinMaxLead(t *testing.T) {
+	const slotDuration = 12 * time.Second
+
+	var (
+		genesisTime = time.Unix(1_000_000, 0)
+		timing      = slotTiming{
+			genesisTime:  genesisTime,
+			slotDuration: slotDuration,
+			slotOffset:   func(core.Duty) time.Duration { return 4 * time.Second },
+		}
+	)
+
+	for _, features := range [][]featureset.Feature{nil, {featureset.Linear}, {featureset.EagerDoubleLinear}, {featureset.Linear, featureset.EagerDoubleLinear}} {
+		t.Run(fmt.Sprint(features), func(t *testing.T) {
+			for _, f := range features {
+				featureset.EnableForT(t, f)
+			}
+
+			maxLead := MaxLead()
+			require.Positive(t, maxLead, "the gloas attester timer anchors ahead of the duty")
+			require.Less(t, maxLead, slotDuration, "the fence is at most one slot")
+
+			for _, typ := range core.AllDutyTypes() {
+				for _, gloas := range []bool{false, true} {
+					for _, proposerTimer := range proposerTimers() {
+						duty := core.Duty{Slot: 10, Type: typ}
+						def := selectTimer(duty, gloas, func(uint64) string { return proposerTimer })
+						dutyStart := timing.dutyStart(duty)
+
+						// Armed as early as the duty start minus the anchor's lead (when a node triggers early).
+						armed := dutyStart.Add(-def.anchor.lead())
+						first := def.anchor.start(duty, timing, armed, 0)
+
+						require.False(t, first.Before(dutyStart.Add(-maxLead)), "%s gloas=%v %q", typ, gloas, proposerTimer)
+						require.LessOrEqual(t, Lead(duty, gloas, proposerTimer), maxLead)
+					}
+				}
+			}
+		})
+	}
+}

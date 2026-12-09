@@ -385,3 +385,32 @@ func (t *roundTimer) end(round int64) time.Duration {
 
 	return end
 }
+
+// proposerTimers are the encodings of every gloas proposer timer a cluster can agree on, with the empty default.
+func proposerTimers() []string {
+	return []string{"", ProposerTimerProposal(false), ProposerTimerProposal(true)}
+}
+
+// Lead returns how long before the duty start (its slot start plus its offset into the slot) the first round of the
+// duty's timer starts, given whether gloas is active at the duty's slot and the agreed proposer timer: the lead of the
+// timer's anchor. A QBFT instance of the duty never starts earlier than this before its duty start.
+func Lead(duty core.Duty, gloas bool, proposerTimer string) time.Duration {
+	return selectTimer(duty, gloas, func(uint64) string { return proposerTimer }).anchor.lead()
+}
+
+// MaxLead returns the longest Lead of any duty type, fork and proposer timer under the current feature set. A node
+// that restarts must treat every duty whose start is less than MaxLead after its restart as possibly begun before it
+// (core/pqdv's restart fence).
+func MaxLead() time.Duration {
+	var resp time.Duration
+
+	for _, typ := range core.AllDutyTypes() {
+		for _, gloas := range []bool{false, true} {
+			for _, proposerTimer := range proposerTimers() {
+				resp = max(resp, Lead(core.Duty{Type: typ}, gloas, proposerTimer))
+			}
+		}
+	}
+
+	return resp
+}

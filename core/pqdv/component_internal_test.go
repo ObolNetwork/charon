@@ -171,19 +171,46 @@ func TestRound0NeverOnCommit(t *testing.T) {
 	}
 }
 
-// TestRestartedInstance checks that a node never attaches shares to an instance of its boot slot or earlier.
+// TestRestartedInstance checks the restart fence: a node never attaches shares to an instance that may have started
+// before it booted, as the round timer's lead (timer.Lead, here the Gloas attester's 3 s) defines it.
 func TestRestartedInstance(t *testing.T) {
-	c := newTestComponent(t, 0, 20)
-	ctx := t.Context()
-	r := make([]byte, 48)
+	const slotDuration = 12 * time.Second
 
-	for _, slot := range []uint64{20, 36} { // Distinct epochs, so distinct leaves.
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, r, r, r)))
+	genesis := time.Unix(1_000_000, 0)
+	slotStart := func(slot uint64) time.Time { return genesis.Add(slotDuration * time.Duration(slot)) }
+	earliest := EarliestStartFunc(genesis, slotDuration, nil, func(core.Duty) time.Duration { return 3 * time.Second })
 
-		resp, err := c.CommitShares(ctx, core.NewAttesterDuty(slot), 1)
-		require.NoError(t, err)
-		require.Equal(t, slot > 20, len(resp) == 1, "slot %d", slot)
+	for _, tc := range []struct {
+		name    string
+		boot    time.Time
+		slot    uint64
+		precise bool
+		fenced  bool
+	}{
+		{name: "fallback: boot slot", slot: 15, fenced: true},
+		{name: "fallback: next slot within MaxLead", slot: 16, fenced: true},
+		{name: "fallback: later slot", slot: 17, fenced: false},
+		{name: "booted after the lead began", precise: true, boot: slotStart(16).Add(-2 * time.Second), slot: 16, fenced: true},
+		{name: "booted before the lead began", precise: true, boot: slotStart(16).Add(-4 * time.Second), slot: 16, fenced: false},
+		{name: "booted in the previous slot, next duty", precise: true, boot: slotStart(15).Add(time.Second), slot: 17, fenced: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestComponent(t, 0, 15)
+			if tc.precise {
+				c.conf.EarliestStart = earliest
+				c.bootTime = tc.boot
+			}
+
+			r := make([]byte, 48)
+			require.NoError(t, c.SubmitShares(t.Context(), entry(tc.slot, r, r, r)))
+
+			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1)
+			require.NoError(t, err)
+			require.Equal(t, tc.fenced, len(resp) == 0)
+		})
 	}
+
+	require.Equal(t, uint64(1), newTestComponent(t, 0, 0).fenceSlots, "the 3 s lead spans one slot")
 }
 
 // TestRound0Fallback decides without COMMIT shares: rho forms from round 0, the node's own and the peers' that hold a
