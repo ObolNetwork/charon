@@ -21,6 +21,7 @@ package pqdv
 
 import (
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 // SignatureSize is the size of a leanXMSS signature.
@@ -40,6 +41,8 @@ var ErrRefused = errors.NewSentinel("tlxmss refused")
 // both checked against the public cache.
 type Key interface {
 	PublicKey() [32]byte
+	// Ranges are the leaf ranges of the key.
+	Ranges() []dvlayout.Range
 	CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]byte) ([ShareSize]byte, error)
 	CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error)
 }
@@ -67,6 +70,7 @@ const (
 	codeLate          = "LATE"
 	codeUnknownDuty   = "UNKNOWN_DUTY"
 	codeLeafMismatch  = "LEAF_MISMATCH"
+	codeLeafRange     = "LEAF_OUT_OF_RANGE"
 	codeLeafBound     = "LEAF_BOUND_ELSEWHERE"
 	codeBadShares     = "BAD_SHARES"
 	codeDuplicate     = "DUPLICATE"

@@ -330,10 +330,6 @@ func (t *transport) runWriter(ctx context.Context, idx int) {
 		err error
 	)
 
-	// A relay circuit is limited in data and time, and recycling it resets the stream, which fails the run, so give
-	// the direct connection (which p2p tries to upgrade to) a moment first; NewStream prefers it once it exists.
-	awaitDirect(ctx, t.host, t.peers[idx], directWait)
-
 	for {
 		s, err = t.host.NewStream(network.WithAllowLimitedConn(ctx, "pqdkg"), t.peers[idx], t.proto)
 		if ctx.Err() != nil {
@@ -369,27 +365,6 @@ func (t *transport) runWriter(ctx context.Context, idx int) {
 	}
 
 	_ = s.CloseWrite()
-}
-
-// directWait bounds the wait for a direct connection before a frame stream opens over a relay.
-const directWait = 10 * time.Second
-
-// awaitDirect waits until the host has a direct (not relayed) connection to the peer, up to timeout.
-func awaitDirect(ctx context.Context, h host.Host, p peer.ID, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
-
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		for _, conn := range h.Network().ConnsToPeer(p) {
-			if !conn.Stat().Limited {
-				return
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
 }
 
 // drain writes the queued frames of o to w, flushing after each batch, until o is closed and empty or broken. It

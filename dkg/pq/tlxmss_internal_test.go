@@ -65,6 +65,7 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 		conf.StartEpoch = 102
 		conf.LifetimeEpochs = 8
 		conf.ClassLeaves = 1
+		conf.BatchesInFlight = 96 // The flag default.
 		conf.Threads = 2
 	})
 

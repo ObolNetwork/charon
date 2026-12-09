@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,6 +190,8 @@ type testCluster struct {
 	eth2Cl eth2wrap.Client
 	layout dvlayout.Layout
 
+	currentSlot atomic.Uint64 // The wall clock slot of the share posts.
+
 	sniffMu      sync.Mutex
 	shareCommits map[int64]int // COMMITs with round-1 shares, by QBFT round.
 	violations   []string      // Round-1 shares seen outside a COMMIT.
@@ -286,6 +289,11 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 		}
 	}
 
+	peerMap := make(map[peer.ID]cluster.NodeIdx)
+	for i, id := range peerIDs {
+		peerMap[id] = cluster.NodeIdx{PeerIdx: i, ShareIdx: i + 1}
+	}
+
 	for i := range operators {
 		if down[i] {
 			tc.nodes = append(tc.nodes, nil)
@@ -312,6 +320,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 			SigningRoot: tc.signingRoot,
 			Verify:      pqdv.Verify,
 			RhoWait:     time.Second,
+			CurrentSlot: func() uint64 { return tc.currentSlot.Load() },
 		})
 		require.NoError(t, err)
 
@@ -346,7 +355,11 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 		n.consensus.Start(ctx)
 
 		psx := parsigex.NewParSigEx(hosts[i], p2p.Send, i, peerIDs,
-			func(_ context.Context, _ peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
+			func(_ context.Context, sender peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
+				if err := parsigex.VerifyPeerShareIdx(peerMap, sender, data); err != nil {
+					return err
+				}
+
 				return pqdv.VerifyPeerPartial(data)
 			}, gater)
 		psx.Subscribe(n.comp.HandlePeerPartials)
@@ -628,11 +641,23 @@ func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 	return *first
 }
 
-func (tc *testCluster) decidedRound(n *node, slot uint64) int64 {
+// requireDecidedRound waits for the decided subscriber, which fires once the instance returns.
+func (tc *testCluster) requireDecidedRound(t *testing.T, n *node, slot uint64, round int64) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+
+		_, ok := n.decided[slot]
+
+		return ok
+	}, 10*time.Second, 10*time.Millisecond)
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	return n.decided[slot]
+	require.Equal(t, round, n.decided[slot])
 }
 
 // runEpochs attests the given slots, one per epoch: the VCs post the round-1 shares, the nodes decide, the VCs sign.
@@ -640,6 +665,9 @@ func (tc *testCluster) runSlots(t *testing.T, ctx context.Context, slots []uint6
 	t.Helper()
 
 	for _, slot := range slots {
+		// The VC posts in the epoch before the duty.
+		tc.currentSlot.Store(slot - slotsPerEpoch)
+
 		for _, n := range tc.nodes {
 			if n == nil {
 				continue
@@ -683,7 +711,7 @@ func TestAttesterHappyPath(t *testing.T) {
 
 	for _, slot := range slots {
 		for _, n := range tc.nodes {
-			require.EqualValues(t, 1, tc.decidedRound(n, slot))
+			tc.requireDecidedRound(t, n, slot, 1)
 		}
 	}
 
@@ -698,11 +726,32 @@ func TestAttesterHappyPath(t *testing.T) {
 	short := vc.shares(5*slotsPerEpoch + 2)
 	short.RandomnessShares = short.RandomnessShares[:1]
 
-	status, body := vc.postShares(vc.shares(5*slotsPerEpoch+3), wrongLeaf, short)
+	tc.currentSlot.Store(4 * slotsPerEpoch)
+
+	status, body := vc.postShares(vc.shares(5*slotsPerEpoch+3), wrongLeaf, short, vc.shares(7*slotsPerEpoch))
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, `"index":1,"message":"LEAF_MISMATCH: expected=`)
 	require.Contains(t, body, `"index":2,"message":"BAD_SHARES`)
+	require.Contains(t, body, `"index":3,"message":"WRONG_EPOCH`)
 	require.NotContains(t, body, `"index":0`)
+
+	// The key covers 8 attestation epochs from the anchor: epoch anchor+8 has no leaf. The VC's signer refuses to
+	// compute shares there, so post filler shares of the right size.
+	tc.currentSlot.Store((anchorEpoch + lifetime) * slotsPerEpoch)
+	outside := pqdv.SharesEntry{
+		ValidatorIndex: strconv.Itoa(valIdx),
+		Duty:           "ATTESTATION",
+		Slot:           strconv.FormatUint((anchorEpoch+lifetime)*slotsPerEpoch+1, 10),
+		LeafIndex:      strconv.FormatUint(uint64(dvlayout.AttestationBase+lifetime), 10),
+	}
+
+	for range maxRound {
+		outside.RandomnessShares = append(outside.RandomnessShares, "0x"+strings.Repeat("00", 3*pqdv.ShareSize))
+	}
+
+	status, body = vc.postShares(outside)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, `"index":0,"message":"LEAF_OUT_OF_RANGE`)
 
 	// A BLS attestation body is not routed to the PQ path.
 	require.False(t, pqdv.IsPartialBody([]byte(`[{"signature":"0x`+strings.Repeat("ab", 96)+`"}]`)))
@@ -724,7 +773,7 @@ func TestAttesterFaults(t *testing.T) {
 
 	for _, n := range tc.nodes {
 		if n != nil {
-			require.EqualValues(t, 2, tc.decidedRound(n, slot))
+			tc.requireDecidedRound(t, n, slot, 2)
 		}
 	}
 

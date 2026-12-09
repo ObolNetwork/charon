@@ -261,6 +261,10 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		return codeLeafMismatch, "expected=" + strconv.FormatUint(uint64(want), 10)
 	}
 
+	if !dvlayout.Contains(c.conf.Keys[pubkey].Key.Ranges(), want) {
+		return codeLeafRange, "the key has no leaf " + strconv.FormatUint(uint64(want), 10)
+	}
+
 	q1 := len(c.quorums[c.conf.Index])
 	if len(e.RandomnessShares) != c.conf.MaxRound {
 		return codeBadShares, "expected " + strconv.Itoa(c.conf.MaxRound) + " rounds"
@@ -795,7 +799,9 @@ func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set 
 	return nil
 }
 
-// VerifyPeerPartial checks a PQ partial from a peer before it is accepted: its operator is the sender's.
+// VerifyPeerPartial checks a PQ partial from a peer: it decodes and its operator matches the claimed share index.
+// It does not authenticate the sender: combine it with parsigex.VerifyPeerShareIdx, which binds the share index to
+// the sending peer.
 func VerifyPeerPartial(data core.ParSignedData) error {
 	pq, ok := data.SignedData.(core.PQPartial)
 	if !ok {
