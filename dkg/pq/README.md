@@ -23,11 +23,42 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 
 `tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version.
 
+## Protocol
+
+The ceremony follows charon's DKG conventions:
+
+1. **Sync.** `dkg/sync` (`/charon/dkg/sync/1.0.0/`) connects all operators. Each operator signs a session hash,
+   `sha256` over the protocol ID, the definition hash and a digest of the PQ parameters (lock version, scheme, t, n,
+   validators, leaves, VRF slots, batch size). A peer with another definition or other `--pq-*` flags is refused
+   before any frame: "peer runs another PQ DKG: the definition and the --pq-* flags must match at all operators".
+   The sync wire format is unchanged. Sync steps: 1 connected, 2 all listen on the frame protocol, 3 all ceremonies
+   done, 4 shutdown.
+2. **Frames.** `/charon/dkg/tlxmss/0.1.0` is one long-lived, ordered, outbound stream per peer, as per-message
+   streams would not scale to millions of frames. It carries varint length-delimited `dkg.dkgpb.v1.TlxmssFrame`
+   messages (pbio framing): `validator`, `tag`, `payload` (the opaque tlxmss words, little endian) and, on the last
+   message, `done`. A stream that ends without `done` means the peer is gone and fails the run. Frames are capped at
+   256 MiB, the outbound queue per peer at 64 MiB (backpressure), and frames of validators that have not started here
+   at 256 MiB.
+3. **Lock signatures.** `dkg/bcast` (`/charon/dkg/bcast/2.0.0`, message ID `/charon/dkg/tlxmss/lock_sig`) broadcasts
+   `TlxmssLockSig{lock_hash, signature, peer_index}`: the k1 (ENR key) signature of each operator over the v2 lock hash.
+   A different lock hash fails the run (`lock_mismatch`, `cluster-lock.json.mismatch`); otherwise the signatures go
+   into the lock's `node_signatures` in operator order, and loading a lock verifies them.
+
+## Pre-check
+
+`charon alpha pq test` runs with all operators at the same time, before a long ceremony, and needs no `pq` build tag.
+It syncs as above (its own session domain), tries to upgrade each peer link to a direct connection, samples the RTT
+(libp2p ping), then sends `--transfer-bytes` to all peers at once over `/charon/dkg/tlxmss-test/0.1.0`, with the
+frames and the bounded queue of the ceremony. The receiver times the transfer and answers with a `TlxmssTestResult`.
+It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go for `--max-hours`.
+
 ## Files
 
 - `config.go`, `run.go`: the command, definition/lock loading, p2p setup and the ceremony loop (one ceremony per
   validator, sequentially).
-- `transport.go`: the `/charon/pq/dkg/0.1.0` libp2p protocol carrying the opaque tlxmss frames.
-- `lock.go`: the experimental v2.0.0 PQ cluster lock.
-- `metrics.go`, `report.go`: Prometheus metrics and the JSON report.
+- `sync.go`: the dkg/sync session of the run.
+- `transport.go`: the `/charon/dkg/tlxmss/0.1.0` libp2p protocol carrying the opaque tlxmss frames.
+- `locksig.go`, `lock.go`: the lock signature broadcast and the experimental v2.0.0 PQ cluster lock.
+- `check.go`, `estimate.go`: `charon alpha pq test` and its ceremony time model.
+- `metrics.go`, `report.go`: Prometheus metrics and the JSON reports.
 - `tlxmss.go`, `signer.go` (tag `pq`): the cgo bindings; `stub.go` (no tag): the unsupported build.
