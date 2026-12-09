@@ -56,10 +56,11 @@ type syncer struct {
 	onFatal         func(error)
 }
 
-// startSync connects to all peers via the sync protocol and returns once all agreed on the session (step 1). It returns
-// the failure reason with an error. onFatal is called once with a sync failure after the start, as a peer that left.
-func startSync(ctx context.Context, h host.Host, key *k1.PrivateKey, session []byte, peerIDs []peer.ID,
-	onFatal func(error),
+// startSync connects to all peers via the sync protocol and returns once all agreed on the session (step 1), waiting at
+// most timeout. The sync clients and server run until ctx ends. It returns the failure reason with an error. onFatal
+// is called once with a sync failure after the start, as a peer that left.
+func startSync(ctx context.Context, timeout time.Duration, h host.Host, key *k1.PrivateKey, session []byte,
+	peerIDs []peer.ID, onFatal func(error),
 ) (*syncer, string, error) {
 	// Note: libp2p signing does another hash of the session.
 	hashSig, err := (*libp2pcrypto.Secp256k1PrivateKey)(key).Sign(session)
@@ -93,13 +94,16 @@ func startSync(ctx context.Context, h host.Host, key *k1.PrivateKey, session []b
 		}()
 	}
 
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	lastLog := time.Now()
 
 	for {
 		if err := s.server.Err(); err != nil {
 			// Keep answering for a moment, so the refused peer gets the error too instead of waiting for us.
 			select {
-			case <-ctx.Done():
+			case <-waitCtx.Done():
 			case <-time.After(refuseGrace):
 			}
 
@@ -114,8 +118,8 @@ func startSync(ctx context.Context, h host.Host, key *k1.PrivateKey, session []b
 			return nil, reasonConnect, err
 		}
 
-		if ctx.Err() != nil {
-			return nil, reasonConnect, errors.Wrap(ctx.Err(), "connect to peers")
+		if waitCtx.Err() != nil {
+			return nil, reasonConnect, errors.Wrap(waitCtx.Err(), "connect to peers")
 		}
 
 		var missing []string
@@ -139,7 +143,7 @@ func startSync(ctx context.Context, h host.Host, key *k1.PrivateKey, session []b
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	if err := s.server.AwaitAllConnected(ctx); err != nil {
+	if err := s.server.AwaitAllConnected(waitCtx); err != nil {
 		return nil, reasonConfig, errors.Wrap(err, errMismatch)
 	}
 
@@ -166,7 +170,7 @@ func startSync(ctx context.Context, h host.Host, key *k1.PrivateKey, session []b
 	}()
 
 	// All peers start at step 0; step 1 means all agreed on the session.
-	if err := s.nextStep(ctx); err != nil {
+	if err := s.nextStep(waitCtx); err != nil {
 		if ferr := s.err(); ferr != nil {
 			return nil, reasonConnect, ferr
 		}

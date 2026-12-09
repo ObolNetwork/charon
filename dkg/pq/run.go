@@ -202,10 +202,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	log.Info(ctx, "Waiting to connect to all peers...")
 
-	connectCtx, cancelConnect := context.WithTimeout(ctx, connectWait)
-	defer cancelConnect()
-
-	syncer, reason, err := startSync(connectCtx, p2pNode, key, session, peerIDs, func(err error) {
+	syncer, reason, err := startSync(ctx, connectWait, p2pNode, key, session, peerIDs, func(err error) {
 		tr.setFatal(errors.Wrap(err, "peer disconnected from the PQ DKG"))
 	})
 	if err != nil {
@@ -216,7 +213,10 @@ func Run(ctx context.Context, conf Config) (err error) {
 	tr.listen(ctx)
 	defer tr.stop()
 
-	if err := syncer.nextStep(connectCtx); err != nil {
+	listenCtx, cancelListen := context.WithTimeout(ctx, connectWait)
+	defer cancelListen()
+
+	if err := syncer.nextStep(listenCtx); err != nil {
 		return fail(reasonConnect, errors.Wrap(err, "wait for peers to listen"))
 	}
 

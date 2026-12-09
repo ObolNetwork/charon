@@ -275,7 +275,7 @@ func RunCheck(ctx context.Context, conf CheckConfig, w io.Writer) (err error) {
 
 	session := newSession(string(TestProtocolID), def.DefinitionHash, [32]byte{})
 
-	syncer, _, err := startSync(ctx, p2pNode, key, session, peerIDs, func(err error) {
+	syncer, _, err := startSync(ctx, conf.Timeout, p2pNode, key, session, peerIDs, func(err error) {
 		log.Warn(ctx, "Sync with peer failed", err)
 	})
 	if err != nil {
