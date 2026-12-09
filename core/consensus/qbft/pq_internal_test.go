@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/core"
@@ -111,11 +112,11 @@ type fenceHook struct {
 	calls *[]core.Duty
 }
 
-func (fenceHook) CommitShares(context.Context, core.Duty, int64) ([]*pbv1.QBFTPQRound1, error) {
+func (fenceHook) CommitShares(context.Context, core.Duty, int64, proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	return nil, nil
 }
 
-func (fenceHook) Decided(context.Context, core.Duty, [32]byte, int64, map[int64][]*pbv1.QBFTPQRound1) {
+func (fenceHook) Decided(context.Context, core.Duty, [32]byte, proto.Message, int64, map[int64][]*pbv1.QBFTPQRound1) {
 }
 
 func (fenceHook) Observer(core.Duty) bool { return false }
@@ -146,8 +147,14 @@ func TestParticipationFenceTransport(t *testing.T) {
 
 		tr.pqHook = hook
 
+		value, err := anypb.New(&pbv1.Duty{Slot: 1})
+		require.NoError(t, err)
+
+		hash := [32]byte{1}
+		tr.values[hash] = value
+
 		for _, typ := range types {
-			err := tr.Broadcast(t.Context(), typ, duty, 0, 1, [32]byte{}, 0, [32]byte{}, nil)
+			err := tr.Broadcast(t.Context(), typ, duty, 0, 1, hash, 0, [32]byte{}, nil)
 			if fail {
 				require.ErrorContains(t, err, "pq participation fence")
 			} else {

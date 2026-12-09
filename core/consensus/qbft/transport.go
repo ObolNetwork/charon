@@ -143,9 +143,18 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 	var pqRound1 []*pbv1.QBFTPQRound1
 
 	if typ == qbft.MsgCommit && t.pqHook != nil {
-		var err error
+		// The prepared value of the COMMIT: the hook releases shares only for the validators it lists.
+		prepared, ok := values[valueHash]
+		if !ok {
+			return errors.New("pq commit without its value")
+		}
 
-		pqRound1, err = t.pqHook.CommitShares(ctx, duty, round)
+		value, err := prepared.UnmarshalNew()
+		if err != nil {
+			return errors.Wrap(err, "unmarshal pq commit value")
+		}
+
+		pqRound1, err = t.pqHook.CommitShares(ctx, duty, round, value)
 		if err != nil {
 			return errors.Wrap(err, "pq commit shares")
 		}

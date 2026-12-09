@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
@@ -421,9 +422,16 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 	combiner, err := pqdv.OpenCombiner(tc.files[i].public, tc.files[i].cache, tc.files[i].pin)
 	require.NoError(t, err)
 
-	// Close the host first: a late peer partial must not reach a closed combiner.
+	// Close the host first, then stop the component's combines in flight: a late peer partial must not reach a closed
+	// combiner.
+	var comp atomic.Pointer[pqdv.Component]
+
 	t.Cleanup(func() {
 		_ = tc.hosts[i].Close()
+
+		if c := comp.Load(); c != nil {
+			c.Close()
+		}
 
 		combiner.Close()
 	})
@@ -432,6 +440,7 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 
 	n.comp, err = pqdv.New(tc.config(i, combiner, tc.fencePath(i)))
 	require.NoError(t, err)
+	comp.Store(n.comp)
 
 	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
 		n.mu.Lock()
@@ -459,7 +468,6 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 	}
 
 	pqdv.RegisterRound0P2P(tc.hosts[i], tc.peerIDs, n.comp)
-	n.consensus.Subscribe(n.comp.DecidedValue)
 	n.consensus.Subscribe(n.db.Store)
 	n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
 		n.mu.Lock()
@@ -1018,8 +1026,8 @@ type badShares struct {
 	bySlot map[uint64][]*pbv1.QBFTPQRound1
 }
 
-func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
-	resp, err := h.Component.CommitShares(ctx, duty, round)
+func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
+	resp, err := h.Component.CommitShares(ctx, duty, round, value)
 	if err != nil || h.victim {
 		return resp, err
 	}
@@ -1038,7 +1046,7 @@ func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round i
 	return resp, nil
 }
 
-func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if h.victim {
 		view := make(map[int64][]*pbv1.QBFTPQRound1)
 
@@ -1058,7 +1066,7 @@ func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [3
 		commits = view
 	}
 
-	h.Component.Decided(ctx, duty, valueHash, round, commits)
+	h.Component.Decided(ctx, duty, valueHash, value, round, commits)
 }
 
 // TestAttesterByzantineCommitShare covers a node that sends bad round-1 shares on its COMMITs: every node still signs,
@@ -1114,7 +1122,7 @@ type restartHook struct {
 	decided   chan [32]byte // Gets the decided value hash of the slot (the restarted node).
 }
 
-func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
+func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	if duty.Slot == h.slot && h.hold != nil {
 		select {
 		case <-h.hold:
@@ -1123,7 +1131,7 @@ func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int
 		}
 	}
 
-	resp, err := h.Component.CommitShares(ctx, duty, round)
+	resp, err := h.Component.CommitShares(ctx, duty, round, value)
 
 	if duty.Slot == h.slot && h.committed != nil {
 		select {
@@ -1140,7 +1148,7 @@ func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int
 	return resp, err
 }
 
-func (h restartHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+func (h restartHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if duty.Slot == h.slot && h.decided != nil {
 		select {
 		case h.decided <- valueHash:
@@ -1148,7 +1156,7 @@ func (h restartHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]
 		}
 	}
 
-	h.Component.Decided(ctx, duty, valueHash, round, commits)
+	h.Component.Decided(ctx, duty, valueHash, value, round, commits)
 }
 
 // fromPeer returns the types of the messages of a peer in a sniffed instance (not their justifications).
@@ -1302,7 +1310,10 @@ func testAttesterRestart(t *testing.T, commit bool) {
 	status, body := nx.vc.postShares(nx.vc.shares(slot))
 	require.Equal(t, http.StatusOK, status, body)
 
-	shares, err := nx.comp.CommitShares(ctx, duty, 1)
+	value, err := core.UnsignedDataSetToProto(data)
+	require.NoError(t, err)
+
+	shares, err := nx.comp.CommitShares(ctx, duty, 1, value)
 	require.NoError(t, err)
 	require.Empty(t, shares)
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
@@ -175,6 +176,10 @@ type Component struct {
 	fenceMark uint64
 	fenceSet  bool
 
+	// keysMu guards the use of the combining keys against Close: the keys' handles may be freed once Close returns.
+	keysMu     sync.RWMutex
+	keysClosed bool
+
 	mu        sync.Mutex
 	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 16 bytes per quorum of this node, nil if absent.
 	leafSlots map[leafKey]uint64
@@ -286,6 +291,32 @@ func New(conf Config) (*Component, error) {
 	}
 
 	return c, nil
+}
+
+// errClosed is returned by a combine after Close.
+var errClosed = errors.New("pq component closed")
+
+// useKeys runs fn, which uses the combining keys, unless Close was called; it returns false then.
+func (c *Component) useKeys(fn func()) bool {
+	c.keysMu.RLock()
+	defer c.keysMu.RUnlock()
+
+	if c.keysClosed {
+		return false
+	}
+
+	fn()
+
+	return true
+}
+
+// Close stops every use of the combining keys and waits for the combines in flight: the caller may then close the
+// keys. Peer partials and decisions that arrive later no longer combine.
+func (c *Component) Close() {
+	c.keysMu.Lock()
+	defer c.keysMu.Unlock()
+
+	c.keysClosed = true
 }
 
 // rounds returns K of a duty type.
@@ -494,7 +525,12 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	decided = decided && s.decided
 
 	if decided {
-		// After the decision only round 0 matters, and only while rho is missing.
+		// After the decision only the decided DVs matter (their validated entries), and only round 0, while rho is
+		// missing.
+		if _, ok := s.roots[pubkey]; !ok {
+			return codeUnknownDuty, "validator not in the decided duty"
+		}
+
 		if sel, ok := s.selections[pubkey]; ok && sel.Rho != nil {
 			return codeLate, "duty already decided"
 		}
@@ -554,10 +590,16 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	return "", ""
 }
 
-// CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT. Round 0 never
-// rides on a COMMIT, nor does any round of an instance that may have run before a restart.
-func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
+// CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT of the
+// prepared value, only for the DVs whose entries the value holds and that validate (members). Round 0 never rides on
+// a COMMIT, nor does any round of an instance that may have run before a restart.
+func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) {
+		return nil, nil
+	}
+
+	members := c.members(ctx, duty, value)
+	if len(members) == 0 {
 		return nil, nil
 	}
 
@@ -571,12 +613,59 @@ func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64)
 			continue
 		}
 
+		if _, ok := members[dk.pubkey]; !ok {
+			continue
+		}
+
 		resp = append(resp, &pbv1.QBFTPQRound1{Pubkey: []byte(dk.pubkey), Shares: bytes.Clone(rounds[round])})
 	}
 
 	slices.SortFunc(resp, func(a, b *pbv1.QBFTPQRound1) int { return bytes.Compare(a.GetPubkey(), b.GetPubkey()) })
 
 	return resp, nil
+}
+
+// members returns the attestation data of the DVs of this cluster in a QBFT value of the duty whose entries validate:
+// attestation data of the duty's slot for the DV's validator index, at a leaf the DV's key holds. Other entries and an
+// invalid value give no member: nothing is released for them.
+func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]eth2p0.AttestationData {
+	pb, ok := value.(*pbv1.UnsignedDataSet)
+	if !ok {
+		log.Warn(ctx, "PQ duty value is not an unsigned data set", nil, z.Any("duty", duty))
+		return nil
+	}
+
+	set, err := core.UnsignedDataSetFromProto(duty.Type, pb)
+	if err != nil {
+		log.Warn(ctx, "Invalid PQ duty value", err, z.Any("duty", duty))
+		return nil
+	}
+
+	leaf, err := c.leaf(duty.Slot)
+	if err != nil {
+		log.Warn(ctx, "No PQ attestation leaf", err, z.Any("duty", duty))
+		return nil
+	}
+
+	resp := make(map[core.PubKey]eth2p0.AttestationData)
+
+	for pubkey, data := range set {
+		key, ok := c.conf.Keys[pubkey]
+		if !ok {
+			continue
+		}
+
+		att, ok := data.(core.AttestationData)
+		if !ok || uint64(att.Data.Slot) != duty.Slot || att.Duty.ValidatorIndex != key.Index ||
+			att.Data.Source == nil || att.Data.Target == nil || !dvlayout.Contains(key.Key.Ranges(), leaf) {
+			log.Warn(ctx, "Invalid PQ duty value entry, nothing released for it", nil, z.Any("duty", duty), z.Any("pubkey", pubkey))
+			continue
+		}
+
+		resp[pubkey] = att.Data
+	}
+
+	return resp
 }
 
 // Observer implements the consensus PQHook: the restart barrier. This node does not vote in a PQ duty's instance that
@@ -589,17 +678,34 @@ func (c *Component) Observer(duty core.Duty) bool {
 	return duty.Type == core.DutyAttester && c.fenced(duty)
 }
 
-// Decided implements the consensus PQHook: it combines each DV's rho from the round-1 shares of the decided COMMITs,
+// Decided implements the consensus PQHook. It installs the decision atomically: the value hash, and for each DV
+// whose entry in the decided value validates (members), its signing root and leaf. Only those DVs get a selection,
+// round-0 service and partial acceptance. It combines each one's rho from the round-1 shares of the decided COMMITs,
 // and falls back to the peers' round-0 shares for the DVs whose rho does not form.
-func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if duty.Type != core.DutyAttester {
 		return
 	}
+
+	// The consensus cancels the instance context on the decision, before the hook runs.
+	ctx = context.WithoutCancel(ctx)
 
 	leaf, err := c.leaf(duty.Slot)
 	if err != nil {
 		log.Warn(ctx, "No PQ attestation leaf", err)
 		return
+	}
+
+	roots := make(map[core.PubKey][32]byte)
+
+	for pubkey, data := range c.members(ctx, duty, value) {
+		root, err := c.conf.SigningRoot(ctx, data)
+		if err != nil {
+			log.Warn(ctx, "No PQ signing root, nothing released for the validator", err, z.Any("pubkey", pubkey))
+			continue
+		}
+
+		roots[pubkey] = root
 	}
 
 	// The shares of each source, by pubkey.
@@ -620,17 +726,20 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	s := c.slot(duty.Slot)
 	if s.decided {
+		c.mu.Unlock()
 		return
 	}
 
 	s.decided, s.valueHash, s.committers = true, valueHash, committers
+	s.roots = roots
 
-	for pubkey, key := range c.conf.Keys {
-		// A DV with no shares here or in the commits does not attest in this slot.
+	for pubkey := range roots {
+		key := c.conf.Keys[pubkey]
+
+		// A DV with no shares here or in the commits does not attest in this slot (until a just-in-time round-0 post).
 		if _, ok := c.shares[dutyKey{pubkey: pubkey, slot: duty.Slot}]; !ok && !anyShares(bySource, pubkey) {
 			continue
 		}
@@ -659,6 +768,12 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	c.startRound0Unsafe(duty.Slot, s)
 
 	c.pruneUnsafe(duty.Slot)
+	c.mu.Unlock()
+
+	// Peers' partials may have arrived first.
+	for pubkey := range roots {
+		c.tryCombine(ctx, duty, pubkey)
+	}
 }
 
 // pendingUnsafe returns the DVs of a decided slot without rho; the caller holds the lock.
@@ -857,8 +972,9 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 }
 
 // HandleRound0 answers a peer's round-0 request (peer is its 0-based operator index): this node's VC round-0 shares
-// of the requested DVs, only if this node holds the decision certificate of the duty for the same value hash. It never
-// answers on the requester's word: an undecided instance, or one decided for another value, gets decided=false.
+// of the requested DVs, only if this node holds the decision certificate of the duty for the same value hash, and only
+// for the DVs whose entries it validated in that decision. It never answers on the requester's word: an undecided
+// instance, or one decided for another value, gets decided=false.
 func (c *Component) HandleRound0(_ context.Context, peer int, req *pbv1.QBFTPQRound0Request) *pbv1.QBFTPQRound0Response {
 	resp := &pbv1.QBFTPQRound0Response{}
 
@@ -881,6 +997,12 @@ func (c *Component) HandleRound0(_ context.Context, peer int, req *pbv1.QBFTPQRo
 
 	for _, pk := range req.GetPubkeys() {
 		pubkey := core.PubKey(pk)
+
+		// Only for a DV whose entry this node validated in its own decision.
+		if _, ok := s.roots[pubkey]; !ok {
+			continue
+		}
+
 		if rounds := c.shares[dutyKey{pubkey: pubkey, slot: slot}]; len(rounds) > 0 && rounds[0] != nil {
 			resp.Shares = append(resp.Shares, &pbv1.QBFTPQRound1{Pubkey: bytes.Clone(pk), Shares: bytes.Clone(rounds[0])})
 		}
@@ -949,7 +1071,14 @@ func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySourc
 			continue
 		}
 
-		rho, cerr := key.CombineRound1(leaf, members, shares)
+		var (
+			rho  [ShareSize]byte
+			cerr error
+		)
+
+		if !c.useKeys(func() { rho, cerr = key.CombineRound1(leaf, members, shares) }) {
+			return [ShareSize]byte{}, 0, errClosed
+		}
 		if cerr == nil {
 			return rho, set, nil
 		}
@@ -983,49 +1112,6 @@ func (c *Component) preference(decided uint16, committers map[int]bool) []uint16
 	slices.SortStableFunc(resp, func(a, b uint16) int { return score(b) - score(a) })
 
 	return resp
-}
-
-// DecidedValue is a consensus subscriber: it records the signing root of each DV's decided attestation data.
-func (c *Component) DecidedValue(ctx context.Context, duty core.Duty, set core.UnsignedDataSet) error {
-	if duty.Type != core.DutyAttester {
-		return nil
-	}
-
-	// The consensus cancels the instance context on the decision, before the subscribers run.
-	ctx = context.WithoutCancel(ctx)
-	roots := make(map[core.PubKey][32]byte)
-
-	for pubkey, data := range set {
-		if _, ok := c.conf.Keys[pubkey]; !ok {
-			continue
-		}
-
-		att, ok := data.(core.AttestationData)
-		if !ok {
-			return errors.New("invalid attestation data")
-		}
-
-		root, err := c.conf.SigningRoot(ctx, att.Data)
-		if err != nil {
-			return err
-		}
-
-		roots[pubkey] = root
-	}
-
-	c.mu.Lock()
-	s := c.slot(duty.Slot)
-	for pubkey, root := range roots {
-		s.roots[pubkey] = root
-	}
-	c.mu.Unlock()
-
-	// Peers' partials may have arrived first.
-	for pubkey := range roots {
-		c.tryCombine(ctx, duty, pubkey)
-	}
-
-	return nil
 }
 
 // selectionJSON is an entry of the Eth-DV-Selections header.
@@ -1318,6 +1404,9 @@ func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set 
 		if root, ok := s.roots[pubkey]; ok && root != pq.Root {
 			c.mu.Unlock()
 			return errors.New("pq partial signs another root than the decided one", z.Int("share_idx", data.ShareIdx))
+		} else if !ok && s.decided {
+			c.mu.Unlock()
+			return errors.New("pq partial for a validator not in the decided duty", z.Int("share_idx", data.ShareIdx))
 		}
 
 		_, err = c.mergePartialUnsafe(s, pubkey, partial)
@@ -1402,7 +1491,14 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 			continue
 		}
 
-		sig, err := key.Key.CombineRound2(sel.Leaf, root, members, *sel.Rho, shares)
+		var (
+			sig [SignatureSize]byte
+			err error
+		)
+
+		if !c.useKeys(func() { sig, err = key.Key.CombineRound2(sel.Leaf, root, members, *sel.Rho, shares) }) {
+			return
+		}
 		if err != nil {
 			log.Warn(ctx, "PQ combine failed, trying another quorum", err, z.U64("quorum", uint64(set)))
 			continue

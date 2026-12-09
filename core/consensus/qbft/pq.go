@@ -30,12 +30,14 @@ const (
 // hook gets the shares of the decided COMMITs, before the subscribers (dutydb) see the value. A nil hook (BLS
 // clusters) changes nothing.
 type PQHook interface {
-	// CommitShares returns the round-1 shares to attach to this node's COMMIT of the round of the duty, or nil.
-	CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error)
-	// Decided is called with the decided value hash and round and the round-1 shares of the decided COMMITs (of that
-	// round and value) by peer index. It is called only with a decision certificate (a quorum of COMMITs), so the
-	// hook may release post-decision (round-0) material for exactly this value hash.
-	Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
+	// CommitShares returns the round-1 shares to attach to this node's COMMIT of the round of the duty, or nil. value
+	// is the prepared value the COMMIT is for: the hook attaches shares only for the validators whose entries it holds.
+	CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error)
+	// Decided is called with the decided value and its hash and round and the round-1 shares of the decided COMMITs
+	// (of that round and value) by peer index. It is called only with a decision certificate (a quorum of COMMITs), so
+	// the hook may release post-decision (round-0) material for exactly this value, and only for its entries. It runs
+	// before the subscribers (dutydb) see the value.
+	Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
 	// Observer returns true if this node must not vote in the duty's instance: the instance may have started before
 	// this process did, so a previous process may have voted in it before a crash (the hook's restart fence). The
 	// consensus then runs the instance as an observer: it sends none of its messages, not even to itself, and decides

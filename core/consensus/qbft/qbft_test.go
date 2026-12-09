@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
@@ -293,11 +294,11 @@ type observerHook struct {
 	decided chan [32]byte
 }
 
-func (observerHook) CommitShares(context.Context, core.Duty, int64) ([]*pbv1.QBFTPQRound1, error) {
+func (observerHook) CommitShares(context.Context, core.Duty, int64, proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	return nil, nil
 }
 
-func (h observerHook) Decided(_ context.Context, _ core.Duty, valueHash [32]byte, _ int64, _ map[int64][]*pbv1.QBFTPQRound1) {
+func (h observerHook) Decided(_ context.Context, _ core.Duty, valueHash [32]byte, _ proto.Message, _ int64, _ map[int64][]*pbv1.QBFTPQRound1) {
 	h.decided <- valueHash
 }
 

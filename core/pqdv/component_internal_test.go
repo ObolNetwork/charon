@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/core"
@@ -58,7 +60,12 @@ const (
 	testVal = 7
 )
 
-var testPubkey = core.PubKey("0xaa")
+var (
+	testPubkey = core.PubKey("0xaa")
+	// testOther is a second DV of the cluster, only in tests that add it (newTestComponentKeys).
+	testOther   = core.PubKey("0xbb")
+	testIndices = map[core.PubKey]eth2p0.ValidatorIndex{testPubkey: testVal, testOther: testVal + 1}
+)
 
 // testShares returns each operator's round-0 blob (16 bytes per quorum containing it, canonical order), such that
 // every quorum XORs to rho: member k < t-1 of J takes a fixed value per (member, J), the last member the remainder.
@@ -101,6 +108,18 @@ func testShares(rho [ShareSize]byte) map[int][]byte {
 func newTestComponent(t *testing.T, idx int, boot uint64) *Component {
 	t.Helper()
 
+	return newTestComponentKeys(t, idx, boot, testPubkey)
+}
+
+// newTestComponentKeys returns a test component with the given DVs (testPubkey, testOther), all with rho {9}.
+func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.PubKey) *Component {
+	t.Helper()
+
+	keys := make(map[core.PubKey]ValidatorKey)
+	for _, pubkey := range pubkeys {
+		keys[pubkey] = ValidatorKey{Key: xorKey{rho: [ShareSize]byte{9}}, Index: testIndices[pubkey]}
+	}
+
 	layout, err := dvlayout.New(0, 1)
 	require.NoError(t, err)
 
@@ -111,7 +130,7 @@ func newTestComponent(t *testing.T, idx int, boot uint64) *Component {
 		Layout:        layout,
 		SlotsPerEpoch: 16,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: testK},
-		Keys:          map[core.PubKey]ValidatorKey{testPubkey: {Key: xorKey{rho: [ShareSize]byte{9}}, Index: testVal}},
+		Keys:          keys,
 		SigningRoot:   func(context.Context, eth2p0.AttestationData) ([32]byte, error) { return [32]byte{}, nil },
 		Verify:        func(_, _ [32]byte, _ []byte) bool { return true },
 		CurrentSlot:   func() uint64 { return boot },
@@ -124,9 +143,36 @@ func newTestComponent(t *testing.T, idx int, boot uint64) *Component {
 	return c
 }
 
+// testValue returns the QBFT value of the attester duty of a slot with entries for the given DVs.
+func testValue(t *testing.T, slot uint64, pubkeys ...core.PubKey) proto.Message {
+	t.Helper()
+
+	set := make(core.UnsignedDataSet)
+
+	for _, pubkey := range pubkeys {
+		set[pubkey] = core.AttestationData{
+			Data: eth2p0.AttestationData{
+				Slot:   eth2p0.Slot(slot),
+				Source: &eth2p0.Checkpoint{},
+				Target: &eth2p0.Checkpoint{Epoch: eth2p0.Epoch(slot / 16)},
+			},
+			Duty: eth2v1.AttesterDuty{Slot: eth2p0.Slot(slot), ValidatorIndex: testIndices[pubkey]},
+		}
+	}
+
+	pb, err := core.UnsignedDataSetToProto(set)
+	require.NoError(t, err)
+
+	return pb
+}
+
 func entry(slot uint64, rounds ...[]byte) []byte {
+	return entryFor(testVal, slot, rounds...)
+}
+
+func entryFor(vIdx eth2p0.ValidatorIndex, slot uint64, rounds ...[]byte) []byte {
 	e := SharesEntry{
-		ValidatorIndex: strconv.Itoa(testVal),
+		ValidatorIndex: strconv.FormatUint(uint64(vIdx), 10),
 		Duty:           dutyAttestationJS,
 		Slot:           strconv.FormatUint(slot, 10),
 		LeafIndex:      strconv.FormatUint(uint64(dvlayout.AttestationBase+uint32(slot/16)), 10),
@@ -162,7 +208,7 @@ func TestRound0NeverOnCommit(t *testing.T) {
 	require.NoError(t, c.SubmitShares(ctx, entry(slot, r0))) // A duplicate round 0.
 
 	for round, want := range map[int64][]byte{0: nil, 1: r1, 2: r2, 3: nil} {
-		resp, err := c.CommitShares(ctx, core.NewAttesterDuty(slot), round)
+		resp, err := c.CommitShares(ctx, core.NewAttesterDuty(slot), round, testValue(t, slot, testPubkey))
 		require.NoError(t, err)
 
 		if want == nil {
@@ -208,7 +254,7 @@ func TestRestartedInstance(t *testing.T) {
 			r := make([]byte, 48)
 			require.NoError(t, c.SubmitShares(t.Context(), entry(tc.slot, r, r, r)))
 
-			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1)
+			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1, testValue(t, tc.slot, testPubkey))
 			require.NoError(t, err)
 			require.Equal(t, tc.fenced, len(resp) == 0)
 		})
@@ -328,7 +374,7 @@ func TestParticipationFence(t *testing.T) {
 	r := make([]byte, 48)
 	require.NoError(t, second.SubmitShares(ctx, entry(20, r, r, r)))
 
-	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1)
+	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1, testValue(t, 20, testPubkey))
 	require.NoError(t, err)
 	require.Empty(t, shares)
 
@@ -382,6 +428,7 @@ func TestRound0Fallback(t *testing.T) {
 	shares := testShares(rho)
 	hash := [32]byte{1}
 	duty := core.NewAttesterDuty(slot)
+	value := testValue(t, slot, testPubkey)
 
 	var nodes []*Component
 	for i := range testN {
@@ -402,9 +449,9 @@ func TestRound0Fallback(t *testing.T) {
 	require.False(t, nodes[1].HandleRound0(ctx, 0, req).GetDecided())
 
 	// Nodes 1 and 2 decide the value; node 3 decides another one (a faulty view).
-	nodes[1].Decided(ctx, duty, hash, 5, nil)
-	nodes[2].Decided(ctx, duty, hash, 5, nil)
-	nodes[3].Decided(ctx, duty, [32]byte{2}, 5, nil)
+	nodes[1].Decided(ctx, duty, hash, value, 5, nil)
+	nodes[2].Decided(ctx, duty, hash, value, 5, nil)
+	nodes[3].Decided(ctx, duty, [32]byte{2}, value, 5, nil)
 
 	resp := nodes[1].HandleRound0(ctx, 0, req)
 	require.True(t, resp.GetDecided())
@@ -416,7 +463,7 @@ func TestRound0Fallback(t *testing.T) {
 	require.False(t, nodes[1].HandleRound0(ctx, 0, other).GetDecided(), "another value requested")
 
 	// Node 0 decides (round 5 > K: no COMMIT shares) and forms rho from its own round 0 and nodes 1 and 2.
-	nodes[0].Decided(ctx, duty, hash, 5, nil)
+	nodes[0].Decided(ctx, duty, hash, value, 5, nil)
 
 	sels, err := nodes[0].Selections(ctx, slot)
 	require.NoError(t, err)
@@ -466,4 +513,116 @@ func TestSupplementaryPartials(t *testing.T) {
 	b, ok := stored.Block(11)
 	require.True(t, ok)
 	require.Equal(t, []byte{2, 2}, b)
+}
+
+// TestDecidedMembership covers two different duty views: node 0 prepares a value with entries for two DVs, the others
+// a value with the first only, and the cluster decides the latter. Randomness leaves a node only for a DV whose entry
+// is in the value: round-1 shares on a COMMIT for the prepared value's entries, round 0 and the selections for the
+// decided value's entries that the node validated itself. The DV missing from the decided value gets nothing released.
+func TestDecidedMembership(t *testing.T) {
+	ctx := t.Context()
+	slot := uint64(20)
+	duty := core.NewAttesterDuty(slot)
+	hash := [32]byte{1}
+	shares := testShares([ShareSize]byte{9})
+	r1 := make([]byte, 48)
+
+	both := testValue(t, slot, testPubkey, testOther)
+	onlyFirst := testValue(t, slot, testPubkey)
+
+	var nodes []*Component
+
+	for i := range testN {
+		c := newTestComponentKeys(t, i, 0, testPubkey, testOther)
+		require.NoError(t, c.SubmitShares(ctx, entryFor(testVal, slot, shares[i], r1, r1)))
+		require.NoError(t, c.SubmitShares(ctx, entryFor(testVal+1, slot, shares[i], r1, r1)))
+		nodes = append(nodes, c)
+	}
+
+	pubkeys := func(entries []*pbv1.QBFTPQRound1) []core.PubKey {
+		var resp []core.PubKey
+		for _, e := range entries {
+			resp = append(resp, core.PubKey(e.GetPubkey()))
+		}
+
+		return resp
+	}
+
+	// COMMIT shares follow the prepared value of each view.
+	resp, err := nodes[0].CommitShares(ctx, duty, 1, both)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []core.PubKey{testPubkey, testOther}, pubkeys(resp))
+
+	resp, err = nodes[1].CommitShares(ctx, duty, 1, onlyFirst)
+	require.NoError(t, err)
+	require.Equal(t, []core.PubKey{testPubkey}, pubkeys(resp))
+
+	// An entry that does not validate (another validator index for the DV) releases nothing for it.
+	bad := testValue(t, slot, testPubkey, testOther).(*pbv1.UnsignedDataSet)
+	bad.Set[string(testOther)] = onlyFirst.(*pbv1.UnsignedDataSet).GetSet()[string(testPubkey)]
+
+	resp, err = nodes[0].CommitShares(ctx, duty, 1, bad)
+	require.NoError(t, err)
+	require.Equal(t, []core.PubKey{testPubkey}, pubkeys(resp))
+
+	// Not an unsigned data set: nothing.
+	resp, err = nodes[0].CommitShares(ctx, duty, 1, &pbv1.Duty{})
+	require.NoError(t, err)
+	require.Empty(t, resp)
+
+	for i, c := range nodes {
+		c.RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
+			return nodes[peer].HandleRound0(ctx, i, req), nil
+		})
+	}
+
+	// The decided value is the one without the second DV; a round above K, so rho comes from round 0. Node 0's COMMIT
+	// view even carries shares of the second DV: they are ignored.
+	for i := 1; i < testN; i++ {
+		nodes[i].Decided(ctx, duty, hash, onlyFirst, 5, nil)
+	}
+
+	nodes[0].Decided(ctx, duty, hash, onlyFirst, 5, map[int64][]*pbv1.QBFTPQRound1{
+		0: {{Pubkey: []byte(testOther), Shares: shares[0]}},
+	})
+
+	// The round-0 responder answers only for the DV of its own validated decision.
+	req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(testPubkey), []byte(testOther)}}
+	answer := nodes[1].HandleRound0(ctx, 0, req)
+	require.True(t, answer.GetDecided())
+	require.Equal(t, []core.PubKey{testPubkey}, pubkeys(answer.GetShares()))
+
+	// The selection gate serves the first DV only.
+	sels, err := nodes[0].Selections(ctx, slot)
+	require.NoError(t, err)
+	require.Len(t, sels, 1)
+	require.Equal(t, testPubkey, sels[0].PubKey)
+	require.NotNil(t, sels[0].Rho)
+
+	// A just-in-time post for the missing DV does not open a selection.
+	err = nodes[0].SubmitShares(ctx, entryFor(testVal+1, slot, shares[0]))
+	require.ErrorContains(t, err, "some entries failed")
+
+	nodes[0].mu.Lock()
+	_, ok := nodes[0].slots[slot].selections[testOther]
+	nodes[0].mu.Unlock()
+	require.False(t, ok)
+
+	// A partial for the missing DV is refused.
+	code, _ := nodes[0].submitAttestation(ctx, submittedAttestation{
+		AttesterIndex: strconv.Itoa(testVal + 1),
+		Data:          &eth2p0.AttestationData{Slot: eth2p0.Slot(slot), Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{}},
+		Signature:     "0x" + hex.EncodeToString(testPartial(t, 0)),
+	})
+	require.Equal(t, codeNoSelection, code)
+}
+
+// testPartial returns an encoded partial of an operator for the test leaf of slot 20.
+func testPartial(t *testing.T, op int) []byte {
+	t.Helper()
+
+	b, err := EncodePartial(Partial{Operator: op, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b0111, Shares: make([]byte, ShareSize)}}})
+	require.NoError(t, err)
+
+	return b
 }
