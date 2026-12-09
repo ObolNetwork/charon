@@ -287,3 +287,165 @@ func decidedTotal(t *testing.T, dutyType string) float64 {
 
 	return total
 }
+
+// observerHook is a PQ hook that marks every instance as one the node may have voted in before a restart.
+type observerHook struct {
+	decided chan [32]byte
+}
+
+func (observerHook) CommitShares(context.Context, core.Duty, int64) ([]*pbv1.QBFTPQRound1, error) {
+	return nil, nil
+}
+
+func (h observerHook) Decided(_ context.Context, _ core.Duty, valueHash [32]byte, _ int64, _ map[int64][]*pbv1.QBFTPQRound1) {
+	h.decided <- valueHash
+}
+
+func (observerHook) Observer(core.Duty) bool { return true }
+
+// TestQBFTConsensusObserver runs a 3-of-4 cluster in which one node is behind the restart barrier: it sends no QBFT
+// message of the instance, yet learns the decision from the other three, which decide without it.
+func TestQBFTConsensusObserver(t *testing.T) {
+	const nodes = 4
+
+	duty := core.NewAttesterDuty(1)
+	observer := int((int64(duty.Slot)+int64(duty.Type)+1)%nodes+1) % nodes // Not the round-1 leader.
+
+	random := rand.New(rand.NewSource(0))
+	lock, p2pkeys, _ := cluster.NewForT(t, 1, 3, nodes, 0, random)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	var (
+		peers   []p2p.Peer
+		hosts   []host.Host
+		infos   []peer.AddrInfo
+		sniffed = make(chan *pbv1.SniffedConsensusInstance, nodes)
+		values  = make(chan core.UnsignedDataSet, nodes)
+		hook    = observerHook{decided: make(chan [32]byte, 1)}
+	)
+
+	for i := range nodes {
+		addr := testutil.AvailableAddr(t)
+		mAddr, err := multiaddr.NewMultiaddr(fmt.Sprintf("/ip4/%s/tcp/%d", addr.IP, addr.Port))
+		require.NoError(t, err)
+
+		h, err := libp2p.New(libp2p.Identity((*libp2pcrypto.Secp256k1PrivateKey)(p2pkeys[i])), libp2p.ListenAddrs(mAddr))
+		testutil.SkipIfBindErr(t, err)
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = h.Close() })
+
+		record, err := enr.Parse(lock.Operators[i].ENR)
+		require.NoError(t, err)
+
+		p, err := p2p.NewPeerFromENR(record, i)
+		require.NoError(t, err)
+
+		peers = append(peers, p)
+		hosts = append(hosts, h)
+		infos = append(infos, peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()})
+	}
+
+	for i := range nodes {
+		for j := range nodes {
+			if i != j {
+				require.NoError(t, hosts[i].Connect(ctx, infos[j]))
+			}
+		}
+	}
+
+	observedBefore := counterTotal(t, "core_consensus_restart_skipped_total", duty.Type.String())
+
+	pubkey := testutil.RandomCorePubKey(t)
+	value := core.UnsignedDataSet{pubkey: testutil.RandomCoreAttestationData(t)}
+	errs := make(chan error, nodes)
+
+	for i := range nodes {
+		deadliner := coremocks.NewDeadliner(t)
+		deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled)
+		deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty)))
+
+		bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
+		require.NoError(t, err)
+
+		c, err := qbft.NewConsensus(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return nil }, hosts[i], new(p2p.Sender),
+			peers, p2pkeys[i], deadliner, func(core.Duty) bool { return true },
+			func(inst *pbv1.SniffedConsensusInstance) { sniffed <- inst }, false)
+		require.NoError(t, err)
+
+		if i == observer {
+			c.RegisterPQHook(hook)
+		}
+
+		c.Subscribe(func(_ context.Context, _ core.Duty, set core.UnsignedDataSet) error {
+			values <- set
+			return nil
+		})
+		c.Start(ctx)
+
+		go func() { errs <- c.Propose(ctx, duty, value) }()
+	}
+
+	// Every node decides the value, the observer from the others' COMMITs, a real certificate.
+	for range nodes {
+		select {
+		case set := <-values:
+			require.Equal(t, value, set)
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for decisions")
+		}
+	}
+
+	select {
+	case <-hook.decided:
+	case <-ctx.Done():
+		t.Fatal("the observer's hook got no decision")
+	}
+
+	for range nodes {
+		require.NoError(t, <-errs)
+	}
+
+	// No node, the observer included, saw a message from the observer.
+	cancel()
+
+	for range nodes {
+		inst := <-sniffed
+		for _, m := range inst.GetMsgs() {
+			require.NotEqual(t, int64(observer), m.GetMsg().GetMsg().GetPeerIdx(), "node %d saw a message of the observer", inst.GetPeerIdx())
+		}
+	}
+
+	require.InDelta(t, 1, counterTotal(t, "core_consensus_restart_skipped_total", duty.Type.String())-observedBefore, 0.0001)
+}
+
+// counterTotal returns the sum of a counter of the duty type.
+func counterTotal(t *testing.T, name, dutyType string) float64 {
+	t.Helper()
+
+	registry, err := promauto.NewRegistry(prometheus.Labels{})
+	require.NoError(t, err)
+
+	mfa, err := registry.Gather()
+	require.NoError(t, err)
+
+	var total float64
+
+	for _, mf := range mfa {
+		if mf.GetName() != name {
+			continue
+		}
+
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "duty" && l.GetValue() == dutyType {
+					total += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+
+	return total
+}

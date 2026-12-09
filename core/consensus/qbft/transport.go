@@ -31,6 +31,9 @@ type transport struct {
 	recvBuffer  chan qbft.Msg[core.Duty, [32]byte, proto.Message] // Instance inner receive buffer.
 	sniffer     *sniffer
 	pqHook      PQHook // Optional PQ signing hook, attaches round-1 shares to COMMITs.
+	// observer drops every message this node would send, also to itself: it never votes in the instance, which it may
+	// have voted in before a restart (PQHook.Observer).
+	observer bool
 
 	// Mutable state
 	valueMu sync.Mutex
@@ -91,6 +94,11 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 	peerIdx int64, round int64, valueHash [32]byte, pr int64, pvHash [32]byte,
 	justification []qbft.Msg[core.Duty, [32]byte, proto.Message],
 ) error {
+	if t.observer {
+		// Not even to self: its own vote must not count towards a quorum of this node either.
+		return nil
+	}
+
 	// Get all hashes
 	var hashes [][32]byte
 

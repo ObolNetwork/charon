@@ -3,7 +3,9 @@
 package qbft
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -65,4 +67,39 @@ func TestPQRound1Signed(t *testing.T) {
 	h2, err := hashProto(empty)
 	require.NoError(t, err)
 	require.Equal(t, h1, h2)
+}
+
+// countingBroadcaster counts the messages broadcast to peers.
+type countingBroadcaster struct{ n int }
+
+func (b *countingBroadcaster) Broadcast(context.Context, *pbv1.QBFTConsensusMsg) error {
+	b.n++
+	return nil
+}
+
+// TestObserverTransport asserts an observer's transport sends nothing of any message type, neither to the peers nor
+// to itself, while a voting node's sends.
+func TestObserverTransport(t *testing.T) {
+	key := testutil.GenerateInsecureK1Key(t, 0)
+	duty := core.NewAttesterDuty(1)
+
+	for _, observer := range []bool{true, false} {
+		b := new(countingBroadcaster)
+		recv := make(chan qbft.Msg[core.Duty, [32]byte, proto.Message], 8)
+		tr := newTransport(b, key, nil, recv, newSniffer(4, 0))
+		tr.observer = observer
+
+		for _, typ := range []qbft.MsgType{qbft.MsgPrePrepare, qbft.MsgPrepare, qbft.MsgCommit, qbft.MsgRoundChange, qbft.MsgDecided} {
+			require.NoError(t, tr.Broadcast(t.Context(), typ, duty, 0, 1, [32]byte{}, 0, [32]byte{}, nil))
+		}
+
+		if observer {
+			require.Zero(t, b.n)
+			require.Never(t, func() bool { return len(recv) > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+			require.Empty(t, tr.SnifferInstance().GetMsgs())
+		} else {
+			require.Equal(t, 5, b.n)
+			require.Eventually(t, func() bool { return len(recv) == 5 }, time.Second, 5*time.Millisecond)
+		}
+	}
 }

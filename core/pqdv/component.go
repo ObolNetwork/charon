@@ -52,7 +52,8 @@ type Config struct {
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
 	// Verify checks a full leanXMSS signature.
 	Verify func(pubkey, msg [32]byte, sig []byte) bool
-	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares.
+	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares. New refuses a config with
+	// neither CurrentSlot nor EarliestStart: the restart fence and barrier fail closed.
 	CurrentSlot func() uint64
 	// RhoWait bounds the wait of the selections header for rho after the decision.
 	RhoWait time.Duration
@@ -60,13 +61,19 @@ type Config struct {
 	Round0Timeout time.Duration
 	// EarliestStart returns the earliest time a duty's QBFT instance can start: its slot start plus its offset minus
 	// its round timer's lead (EarliestStartFunc). It sets the restart fence; nil falls back to whole slots from
-	// timer.MaxLead and SlotDuration.
+	// timer.MaxLead and SlotDuration (then CurrentSlot is required).
 	EarliestStart func(core.Duty) time.Time
 	// SlotDuration of the network for the fallback fence; 0 is 12 s.
 	SlotDuration time.Duration
 	// Now returns the wall clock; nil is time.Now. The component reads it once, as its boot time.
 	Now func() time.Time
 }
+
+// restartMargin widens the restart fence beyond the round timers' lead. A previous process of this node started a
+// duty's instance no earlier than its earliest start on the same clock, but that clock may be stepped back after a
+// restart (an NTP correction), and the scheduler's trigger may fire slightly ahead of the anchor; 1 s covers both with
+// room, at the cost of fencing duties starting within 1 s more of boot.
+const restartMargin = time.Second
 
 // EarliestStartFunc returns Config.EarliestStart from the slot timing and the round timer's lead per duty
 // (timer.Lead with the duty's fork and agreed proposer timer).
@@ -169,6 +176,11 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("invalid pq config")
 	}
 
+	// The restart fence and barrier fail closed: without a clock for them, the component does not run.
+	if conf.EarliestStart == nil && conf.CurrentSlot == nil {
+		return nil, errors.New("pq restart fence needs EarliestStart or CurrentSlot")
+	}
+
 	for typ, k := range conf.Rounds {
 		if k < 1 || k > maxRounds {
 			return nil, errors.New("invalid pq rounds", z.Any("duty", typ), z.Int("rounds", k))
@@ -233,7 +245,7 @@ func New(conf Config) (*Component, error) {
 	c.bootTime = conf.Now()
 
 	// The fallback fence covers every duty whose instance can start up to timer.MaxLead before its slot.
-	c.fenceSlots = uint64((timer.MaxLead() + conf.SlotDuration - 1) / conf.SlotDuration)
+	c.fenceSlots = uint64((timer.MaxLead() + restartMargin + conf.SlotDuration - 1) / conf.SlotDuration)
 
 	if conf.CurrentSlot != nil {
 		c.bootSlot, c.booted = conf.CurrentSlot(), true
@@ -252,13 +264,14 @@ func (c *Component) rounds(typ core.DutyType) int {
 }
 
 // restarted returns true for an instance that may have run before this node (re)started: its earliest start, from the
-// round timer's lead (Config.EarliestStart), is not after the boot time; without EarliestStart, its slot is at most
-// the boot slot plus the slots that timer.MaxLead spans. Such an instance never gets round >= 1 shares from this node,
-// so a restart cannot reopen a decided instance with fresh randomness shares; it may still observe the decision and,
-// once it holds the certificate, release and combine round 0.
+// round timer's lead (Config.EarliestStart), is not after the boot time plus restartMargin; without EarliestStart, its
+// slot is at most the boot slot plus the slots that timer.MaxLead and the margin span. Such an instance never gets
+// round >= 1 shares from this node, and the consensus never votes in it (Observer), so a restart cannot reopen a
+// decided instance with fresh randomness shares or a second vote; it may still observe the decision and, once it holds
+// the certificate, release and combine round 0.
 func (c *Component) restarted(duty core.Duty) bool {
 	if c.conf.EarliestStart != nil {
-		return !c.conf.EarliestStart(duty).After(c.bootTime)
+		return !c.conf.EarliestStart(duty).After(c.bootTime.Add(restartMargin))
 	}
 
 	return c.booted && duty.Slot <= c.bootSlot+c.fenceSlots
@@ -499,6 +512,15 @@ func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64)
 	slices.SortFunc(resp, func(a, b *pbv1.QBFTPQRound1) int { return bytes.Compare(a.GetPubkey(), b.GetPubkey()) })
 
 	return resp, nil
+}
+
+// Observer implements the consensus PQHook: the restart barrier. This node does not vote in a PQ duty's instance that
+// may have started before it booted (restarted), whatever round: it may have voted in it before a crash, and a second
+// vote could equivocate. It still learns a decision it observes from the peers' messages: a quorum of their COMMITs
+// of its round, or a DECIDED. Peers end their instance once decided, so a node that restarts after the cluster decided
+// learns nothing and misses the duty; safety over uptime.
+func (c *Component) Observer(duty core.Duty) bool {
+	return duty.Type == core.DutyAttester && c.restarted(duty)
 }
 
 // Decided implements the consensus PQHook: it combines each DV's rho from the round-1 shares of the decided COMMITs,

@@ -622,6 +622,15 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 		return err
 	}
 
+	// An instance this node may have voted in before a restart: observe it, never vote (PQ duties only, see
+	// PQHook.Observer).
+	observer := c.pqHook != nil && c.pqHook.Observer(duty)
+	if observer {
+		span.AddEvent("Restart barrier: observing only")
+		restartObserved.WithLabelValues(duty.Type.String()).Inc()
+		log.Info(ctx, "Not voting in a consensus instance that may have started before this node restarted, observing only")
+	}
+
 	var (
 		decided      bool
 		decidedRound int64
@@ -718,6 +727,7 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	// Create a new transport that handles sending and receiving for this instance.
 	t := newTransport(c, c.privkey, inst.ValueCh, make(chan qbft.Msg[core.Duty, [32]byte, proto.Message]), newSniffer(int64(def.Nodes), peerIdx))
 	t.pqHook = c.pqHook
+	t.observer = observer
 
 	// Provide sniffed buffer to snifferFunc at the end.
 	defer func() {

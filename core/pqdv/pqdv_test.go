@@ -262,18 +262,30 @@ type testCluster struct {
 	eth2Cl eth2wrap.Client
 	layout dvlayout.Layout
 
-	currentSlot atomic.Uint64 // The wall clock slot of the share posts.
+	currentSlot atomic.Uint64 // The wall clock slot of the share posts, and of a node's boot.
+
+	// The setup of the nodes, for (re)starts.
+	p2pKeys []*k1.PrivateKey
+	files   []keyFiles
+	hosts   []host.Host
+	peers   []p2p.Peer
+	peerIDs []peer.ID
+	peerMap map[peer.ID]cluster.NodeIdx
+	hook    hookFunc
 
 	sniffMu      sync.Mutex
-	shareCommits map[int64]int   // COMMITs with round-1 shares, by QBFT round.
-	violations   []string        // Round-1 shares seen outside a COMMIT, or round-0 shares on a COMMIT.
-	round0       map[string]bool // The round-0 share blobs the VCs posted: never on a COMMIT.
+	shareCommits map[int64]int                    // COMMITs with round-1 shares, by QBFT round.
+	violations   []string                         // Round-1 shares seen outside a COMMIT, or round-0 shares on a COMMIT.
+	round0       map[string]bool                  // The round-0 share blobs the VCs posted: never on a COMMIT.
+	instances    []*pbv1.SniffedConsensusInstance // Every sniffed instance, in the order they ended.
 }
 
 // sniff checks every QBFT message of an instance (and its justifications) a node saw: round-1 shares only on COMMITs.
 func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
 	tc.sniffMu.Lock()
 	defer tc.sniffMu.Unlock()
+
+	tc.instances = append(tc.instances, inst)
 
 	check := func(m *pbv1.QBFTMsg, nested bool) {
 		if len(m.GetPqRound1()) == 0 {
@@ -377,104 +389,127 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 		peerMap[id] = cluster.NodeIdx{PeerIdx: i, ShareIdx: i + 1}
 	}
 
+	tc.p2pKeys, tc.files, tc.hosts, tc.peers, tc.peerIDs, tc.peerMap, tc.hook = p2pKeys, files, hosts, peers, peerIDs, peerMap, hook
+
 	for i := range operators {
 		if down[i] {
 			tc.nodes = append(tc.nodes, nil)
 			continue
 		}
 
-		n := &node{idx: i, signed: make(map[uint64]pqdv.Signed), decided: make(map[uint64]int64)}
-
-		// charon's combining handle: the public part of the keystore and its public cache, no password, no share.
-		combiner, err := pqdv.OpenCombiner(files[i].public, files[i].cache, files[i].pin)
-		require.NoError(t, err)
-		t.Cleanup(combiner.Close)
-
-		n.comp, err = pqdv.New(pqdv.Config{
-			Operators:     operators,
-			Threshold:     threshold,
-			Index:         i,
-			Layout:        layout,
-			SlotsPerEpoch: slotsPerEpoch,
-			Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
-			Keys: map[core.PubKey]pqdv.ValidatorKey{
-				tc.pubkey: {Key: combiner, Index: valIdx, Context: xmss},
-			},
-			SigningRoot:   tc.signingRoot,
-			Verify:        pqdv.Verify,
-			RhoWait:       time.Second,
-			Round0Timeout: 10 * time.Second,
-			CurrentSlot:   func() uint64 { return tc.currentSlot.Load() },
-		})
-		require.NoError(t, err)
-
-		n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-
-			n.signed[s.Duty.Slot] = s
-		})
-
-		deadliner := coremocks.NewDeadliner(t)
-		deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled).Maybe()
-		deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty))).Maybe()
-
-		gater := func(core.Duty) bool { return true }
-
-		n.consensus, err = qbft.NewConsensus(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return nil },
-			hosts[i], new(p2p.Sender), peers, p2pKeys[i], deadliner, gater, tc.sniff, false)
-		require.NoError(t, err)
-
-		n.db = dutydb.NewMemDB(deadliner)
-
-		if hook != nil {
-			n.consensus.RegisterPQHook(hook(i, n.comp))
-		} else {
-			n.consensus.RegisterPQHook(n.comp)
-		}
-
-		pqdv.RegisterRound0P2P(hosts[i], peerIDs, n.comp)
-		n.consensus.Subscribe(n.comp.DecidedValue)
-		n.consensus.Subscribe(n.db.Store)
-		n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-
-			n.decided[duty.Slot] = round
-		})
-		n.consensus.Start(ctx)
-
-		psx := parsigex.NewParSigEx(hosts[i], p2p.Send, i, peerIDs,
-			func(_ context.Context, sender peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
-				if err := parsigex.VerifyPeerShareIdx(peerMap, sender, data); err != nil {
-					return err
-				}
-
-				return pqdv.VerifyPeerPartial(data)
-			}, gater)
-		psx.Subscribe(n.comp.HandlePeerPartials)
-		n.comp.RegisterBroadcast(psx.Broadcast)
-
-		vapi, err := validatorapi.NewComponentInsecure(t, bmock, i+1)
-		require.NoError(t, err)
-		vapi.RegisterAwaitAttestation(n.db.AwaitAttestation)
-
-		router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp))
-		require.NoError(t, err)
-
-		n.server = httptest.NewServer(router)
-		t.Cleanup(n.server.Close)
-
-		signer, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir(), files[i].pin)
-		require.NoError(t, err)
-		t.Cleanup(signer.Close)
-
-		n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc}
-
-		tc.nodes = append(tc.nodes, n)
+		tc.nodes = append(tc.nodes, tc.startNode(t, ctx, i, nil))
 	}
 
 	return tc
+}
+
+// startNode starts node i on its host: a new component, consensus, dutydb, parsigex and validator API, as a (re)started
+// charon process. A restart keeps the host, which the new handlers take over, and the VC (vc), pointed at the new API.
+func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *mockVC) *node {
+	t.Helper()
+
+	n := &node{idx: i, signed: make(map[uint64]pqdv.Signed), decided: make(map[uint64]int64)}
+
+	// charon's combining handle: the public part of the keystore and its public cache, no password, no share.
+	combiner, err := pqdv.OpenCombiner(tc.files[i].public, tc.files[i].cache, tc.files[i].pin)
+	require.NoError(t, err)
+
+	// Close the host first: a late peer partial must not reach a closed combiner.
+	t.Cleanup(func() {
+		_ = tc.hosts[i].Close()
+
+		combiner.Close()
+	})
+
+	n.comp, err = pqdv.New(pqdv.Config{
+		Operators:     operators,
+		Threshold:     threshold,
+		Index:         i,
+		Layout:        tc.layout,
+		SlotsPerEpoch: slotsPerEpoch,
+		Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
+		Keys: map[core.PubKey]pqdv.ValidatorKey{
+			tc.pubkey: {Key: combiner, Index: valIdx, Context: tc.xmss},
+		},
+		SigningRoot:   tc.signingRoot,
+		Verify:        pqdv.Verify,
+		RhoWait:       time.Second,
+		Round0Timeout: 10 * time.Second,
+		CurrentSlot:   func() uint64 { return tc.currentSlot.Load() },
+	})
+	require.NoError(t, err)
+
+	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+
+		n.signed[s.Duty.Slot] = s
+	})
+
+	deadliner := coremocks.NewDeadliner(t)
+	deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled).Maybe()
+	deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty))).Maybe()
+
+	gater := func(core.Duty) bool { return true }
+
+	n.consensus, err = qbft.NewConsensus(t.Context(), tc.eth2Cl, func() eth2wrap.ForkForkSchedule { return nil },
+		tc.hosts[i], new(p2p.Sender), tc.peers, tc.p2pKeys[i], deadliner, gater, tc.sniff, false)
+	require.NoError(t, err)
+
+	n.db = dutydb.NewMemDB(deadliner)
+
+	if tc.hook != nil {
+		n.consensus.RegisterPQHook(tc.hook(i, n.comp))
+	} else {
+		n.consensus.RegisterPQHook(n.comp)
+	}
+
+	pqdv.RegisterRound0P2P(tc.hosts[i], tc.peerIDs, n.comp)
+	n.consensus.Subscribe(n.comp.DecidedValue)
+	n.consensus.Subscribe(n.db.Store)
+	n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+
+		n.decided[duty.Slot] = round
+	})
+	n.consensus.Start(ctx)
+
+	psx := parsigex.NewParSigEx(tc.hosts[i], p2p.Send, i, tc.peerIDs,
+		func(_ context.Context, sender peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
+			if err := parsigex.VerifyPeerShareIdx(tc.peerMap, sender, data); err != nil {
+				return err
+			}
+
+			return pqdv.VerifyPeerPartial(data)
+		}, gater)
+	psx.Subscribe(n.comp.HandlePeerPartials)
+	n.comp.RegisterBroadcast(psx.Broadcast)
+
+	vapi, err := validatorapi.NewComponentInsecure(t, tc.eth2Cl, i+1)
+	require.NoError(t, err)
+	vapi.RegisterAwaitAttestation(n.db.AwaitAttestation)
+
+	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp))
+	require.NoError(t, err)
+
+	n.server = httptest.NewServer(router)
+	t.Cleanup(n.server.Close)
+
+	if vc != nil {
+		vc.url = n.server.URL
+		n.vc = vc
+
+		return n
+	}
+
+	signer, err := pqdv.OpenSigner(tc.files[i].keystore, tc.files[i].password, tc.files[i].cache, t.TempDir(), tc.files[i].pin)
+	require.NoError(t, err)
+	t.Cleanup(signer.Close)
+
+	n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc}
+
+	return n
 }
 
 func (tc *testCluster) signingRoot(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error) {
@@ -1045,6 +1080,228 @@ func TestAttesterByzantineCommitShare(t *testing.T) {
 		}
 	}
 
+	tc.requireSharesOnlyOnCommits(t, 1)
+}
+
+// restartHook wraps a node's component in TestAttesterRestartAfterCommit.
+type restartHook struct {
+	*pqdv.Component
+
+	slot      uint64
+	hold      chan struct{} // Blocks CommitShares of the slot until closed (a live peer).
+	committed chan struct{} // Signalled on CommitShares of the slot (the node before its crash).
+	decided   chan [32]byte // Gets the decided value hash of the slot (the restarted node).
+}
+
+func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
+	if duty.Slot == h.slot && h.hold != nil {
+		select {
+		case <-h.hold:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	resp, err := h.Component.CommitShares(ctx, duty, round)
+
+	if duty.Slot == h.slot && h.committed != nil {
+		select {
+		case h.committed <- struct{}{}:
+		default:
+		}
+	}
+
+	return resp, err
+}
+
+func (h restartHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+	if duty.Slot == h.slot && h.decided != nil {
+		select {
+		case h.decided <- valueHash:
+		default:
+		}
+	}
+
+	h.Component.Decided(ctx, duty, valueHash, round, commits)
+}
+
+// fromPeer returns the types of the messages of a peer in a sniffed instance (not their justifications).
+func fromPeer(inst *pbv1.SniffedConsensusInstance, peerIdx int) []qbftcore.MsgType {
+	var resp []qbftcore.MsgType
+
+	for _, m := range inst.GetMsgs() {
+		if msg := m.GetMsg().GetMsg(); msg.GetPeerIdx() == int64(peerIdx) {
+			resp = append(resp, qbftcore.MsgType(msg.GetType()))
+		}
+	}
+
+	return resp
+}
+
+// TestAttesterRestartAfterCommit covers the restart barrier: a node sends its round-1 COMMIT, crashes before it
+// decides, and restarts (a new process: new component, consensus and boot time) within the same duty. The restarted
+// node never votes in the instance again, as an observer it learns the decision from the other three, which decide
+// with its pre-crash COMMIT, and it serves round 0 for the decided value. Every node signs.
+func TestAttesterRestartAfterCommit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	slot := uint64(1*slotsPerEpoch + 3)
+	duty := core.NewAttesterDuty(slot)
+	x := (leader(slot, 1) + 1) % operators // Not the round-1 leader.
+
+	var (
+		restarted atomic.Bool
+		hold      = make(chan struct{})
+		committed = make(chan struct{}, 1)
+		decided   = make(chan [32]byte, 1)
+	)
+
+	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.PQHook {
+		switch {
+		case idx != x:
+			// The peers hold their COMMITs until the node has restarted, so none decides before.
+			return restartHook{Component: comp, slot: slot, hold: hold}
+		case restarted.Load():
+			return restartHook{Component: comp, slot: slot, decided: decided}
+		default:
+			return restartHook{Component: comp, slot: slot, committed: committed}
+		}
+	})
+
+	tc.currentSlot.Store(slot - slotsPerEpoch)
+
+	for _, n := range tc.nodes {
+		status, body := n.vc.postShares(n.vc.shares(slot))
+		require.Equal(t, http.StatusOK, status, body)
+	}
+
+	data := tc.attestationData(slot, byte(slot))
+	xCtx, crash := context.WithCancel(ctx)
+
+	for _, n := range tc.nodes {
+		pctx := ctx
+		if n.idx == x {
+			pctx = xCtx
+		}
+
+		go func() { _ = n.consensus.Propose(pctx, duty, data) }()
+	}
+
+	var wg sync.WaitGroup
+
+	for _, n := range tc.nodes {
+		if n.idx != x {
+			wg.Go(func() { n.vc.attest(ctx, slot) })
+		}
+	}
+
+	// The node prepared and sends its round-1 COMMIT with its round-1 shares; it cannot decide (the peers hold
+	// theirs). Let the COMMIT reach the peers, then crash it: its instance stops undecided.
+	select {
+	case <-committed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node sent no COMMIT")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	crash()
+
+	sniffedX := func() []*pbv1.SniffedConsensusInstance {
+		tc.sniffMu.Lock()
+		defer tc.sniffMu.Unlock()
+
+		var resp []*pbv1.SniffedConsensusInstance
+
+		for _, inst := range tc.instances {
+			if inst.GetPeerIdx() == int64(x) {
+				resp = append(resp, inst)
+			}
+		}
+
+		return resp
+	}
+
+	require.Eventually(t, func() bool { return len(sniffedX()) == 1 }, 5*time.Second, 5*time.Millisecond)
+	require.Contains(t, fromPeer(sniffedX()[0], x), qbftcore.MsgCommit, "the node committed before the crash")
+
+	tc.nodes[x].mu.Lock()
+	_, ok := tc.nodes[x].decided[slot]
+	tc.nodes[x].mu.Unlock()
+	require.False(t, ok, "the node decided before the crash")
+
+	// Restart within the duty: the boot slot is the duty's, so the instance is behind the barrier.
+	restarted.Store(true)
+	tc.currentSlot.Store(slot)
+	tc.nodes[x] = tc.startNode(t, ctx, x, tc.nodes[x].vc)
+	nx := tc.nodes[x]
+
+	require.True(t, nx.comp.Observer(duty))
+
+	// The VC posts its shares again: the restarted node keeps only round 0, never a COMMIT share.
+	status, body := nx.vc.postShares(nx.vc.shares(slot))
+	require.Equal(t, http.StatusOK, status, body)
+
+	shares, err := nx.comp.CommitShares(ctx, duty, 1)
+	require.NoError(t, err)
+	require.Empty(t, shares)
+
+	go func() { _ = nx.consensus.Propose(ctx, duty, data) }()
+
+	close(hold)
+
+	wg.Go(func() { nx.vc.attest(ctx, slot) })
+	wg.Wait()
+
+	signed := tc.requireSigned(t, slot)
+	require.NotZero(t, signed.Signature)
+
+	// The peers decided in round 1 with the pre-crash COMMIT; so did the observer, from theirs.
+	for _, n := range tc.nodes {
+		tc.requireDecidedRound(t, n, slot, 1)
+	}
+
+	// The observer holds the certificate of the decided value: it serves its round-0 shares for it.
+	var hash [32]byte
+	select {
+	case hash = <-decided:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restarted node did not decide")
+	}
+
+	req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(tc.pubkey)}}
+	resp := nx.comp.HandleRound0(ctx, (x+1)%operators, req)
+	require.True(t, resp.GetDecided())
+	require.Len(t, resp.GetShares(), 1)
+
+	// Every instance has ended: the node voted once before the crash (a PREPARE and a COMMIT) and never after.
+	require.Eventually(t, func() bool {
+		tc.sniffMu.Lock()
+		defer tc.sniffMu.Unlock()
+
+		return len(tc.instances) == operators+1
+	}, 10*time.Second, 10*time.Millisecond)
+
+	tc.sniffMu.Lock()
+	instances := slices.Clone(tc.instances)
+	tc.sniffMu.Unlock()
+
+	var seenX int
+
+	for _, inst := range instances {
+		if inst.GetPeerIdx() == int64(x) {
+			seenX++
+			if seenX == 2 { // The restarted node's instance.
+				require.Empty(t, fromPeer(inst, x), "the restarted node sent a message")
+			}
+
+			continue
+		}
+
+		require.ElementsMatch(t, []qbftcore.MsgType{qbftcore.MsgPrepare, qbftcore.MsgCommit}, fromPeer(inst, x), "peer %d", inst.GetPeerIdx())
+	}
+
+	require.Equal(t, 2, seenX)
 	tc.requireSharesOnlyOnCommits(t, 1)
 }
 

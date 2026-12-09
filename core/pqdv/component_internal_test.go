@@ -191,7 +191,8 @@ func TestRestartedInstance(t *testing.T) {
 		{name: "fallback: next slot within MaxLead", slot: 16, fenced: true},
 		{name: "fallback: later slot", slot: 17, fenced: false},
 		{name: "booted after the lead began", precise: true, boot: slotStart(16).Add(-2 * time.Second), slot: 16, fenced: true},
-		{name: "booted before the lead began", precise: true, boot: slotStart(16).Add(-4 * time.Second), slot: 16, fenced: false},
+		{name: "booted within the margin before the lead began", precise: true, boot: slotStart(16).Add(-4 * time.Second), slot: 16, fenced: true},
+		{name: "booted before the lead and margin began", precise: true, boot: slotStart(16).Add(-4*time.Second - time.Nanosecond), slot: 16, fenced: false},
 		{name: "booted in the previous slot, next duty", precise: true, boot: slotStart(15).Add(time.Second), slot: 17, fenced: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +212,77 @@ func TestRestartedInstance(t *testing.T) {
 	}
 
 	require.Equal(t, uint64(1), newTestComponent(t, 0, 0).fenceSlots, "the 3 s lead spans one slot")
+}
+
+// TestRestartBarrier checks the restart barrier (Observer) at its exact boundary with a fake clock read once at
+// construction: the consensus never votes in a PQ instance whose earliest start is at or before boot + restartMargin,
+// it votes in later ones, and BLS duty types are never barred.
+func TestRestartBarrier(t *testing.T) {
+	const lead = 3 * time.Second
+
+	genesis := time.Unix(1_000_000, 0)
+	earliest := EarliestStartFunc(genesis, 12*time.Second, nil, func(core.Duty) time.Duration { return lead })
+	duty := core.NewAttesterDuty(16)
+	boundary := genesis.Add(16 * 12 * time.Second).Add(-lead - restartMargin) // Boot time at which duty is just barred.
+
+	newComp := func(boot time.Time) *Component {
+		conf := newTestComponent(t, 0, 0).conf
+		conf.EarliestStart = earliest
+
+		var reads int
+
+		conf.Now = func() time.Time {
+			reads++
+			require.Equal(t, 1, reads, "the clock is read once, at construction")
+
+			return boot
+		}
+
+		c, err := New(conf)
+		require.NoError(t, err)
+
+		return c
+	}
+
+	for _, tc := range []struct {
+		name     string
+		boot     time.Time
+		observer bool
+	}{
+		{name: "booted at the boundary", boot: boundary, observer: true},
+		{name: "booted after the boundary", boot: boundary.Add(time.Nanosecond), observer: true},
+		{name: "booted mid-slot", boot: boundary.Add(5 * time.Second), observer: true},
+		{name: "booted 1 ns before the boundary", boot: boundary.Add(-time.Nanosecond), observer: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newComp(tc.boot)
+			require.Equal(t, tc.observer, c.Observer(duty))
+			require.Equal(t, tc.observer, c.restarted(duty), "the share fence matches the barrier")
+			require.False(t, c.Observer(core.NewAttesterDuty(duty.Slot+1)), "the next slot's duty votes")
+
+			for _, typ := range []core.DutyType{core.DutyProposer, core.DutyAggregator, core.DutySyncMessage, core.DutyPayloadAttestation} {
+				require.False(t, c.Observer(core.Duty{Slot: duty.Slot, Type: typ}), "BLS %s duties keep today's behaviour", typ)
+			}
+		})
+	}
+}
+
+// TestRestartFenceFailsClosed asserts the component refuses to run without a clock for its restart fence and barrier,
+// and runs with either one.
+func TestRestartFenceFailsClosed(t *testing.T) {
+	conf := newTestComponent(t, 0, 0).conf
+
+	conf.CurrentSlot, conf.EarliestStart = nil, nil
+	_, err := New(conf)
+	require.ErrorContains(t, err, "pq restart fence needs EarliestStart or CurrentSlot")
+
+	conf.EarliestStart = func(core.Duty) time.Time { return time.Time{} }
+	_, err = New(conf)
+	require.NoError(t, err)
+
+	conf.CurrentSlot, conf.EarliestStart = func() uint64 { return 0 }, nil
+	_, err = New(conf)
+	require.NoError(t, err)
 }
 
 // TestRound0Fallback decides without COMMIT shares: rho forms from round 0, the node's own and the peers' that hold a
