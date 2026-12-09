@@ -18,6 +18,8 @@ import (
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/eth2util"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 )
 
@@ -38,8 +40,23 @@ type Config struct {
 	MonitoringAddr      string
 	ReportFile          string
 
-	// Leaves is the number of one-time keys of each validator key, a power of two.
+	// Leaves is the number of one-time keys of each validator key, a power of two: the leaves 0..Leaves-1. It is
+	// ignored with a Layout.
 	Leaves uint32
+	// Layout is the leaf layout of the keys: empty for the first Leaves leaves, or dvlayout.DVV1, whose key covers
+	// the reserved leaves, the attestation leaves of LifetimeEpochs epochs from StartEpoch and ClassLeaves leaves of
+	// each rare-duty class.
+	Layout string
+	// AnchorEpoch is the anchor epoch of the layout (the PQ fork epoch of the network).
+	AnchorEpoch uint64
+	// StartEpoch is the first epoch of the key's attestation window; 0 derives it from the definition timestamp.
+	StartEpoch uint64
+	// LifetimeEpochs is the number of epochs of the key's attestation window.
+	LifetimeEpochs uint64
+	// ClassLeaves is the number of leaves of each rare-duty class, a power of two; 0 is the layout default.
+	ClassLeaves uint32
+	// BatchesInFlight bounds the tlxmss batches in flight of a ceremony.
+	BatchesInFlight int
 	// VRFSlots is the number of VRF slots of each key, 0 for none.
 	VRFSlots uint32
 	// Threshold overrides the definition threshold when non-zero.
@@ -56,6 +73,9 @@ type Config struct {
 	ProgressInterval time.Duration
 
 	TestConfig TestConfig
+
+	// ranges are the leaf ranges of the keys, from Leaves or the Layout.
+	ranges []dvlayout.Range
 }
 
 // TestConfig holds test-only overrides.
@@ -72,6 +92,63 @@ type TestConfig struct {
 	BatchSize int
 	// engine overrides the tlxmss engine.
 	engine engine
+}
+
+// keyRanges returns the leaf ranges of the keys of the ceremony: the first Leaves leaves, or the layout's ranges of the
+// key's attestation window. The window starts at StartEpoch, or else at the epoch of the definition timestamp, which
+// the definition hash covers, so every operator derives the same ranges.
+func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
+	if conf.Layout == "" {
+		return []dvlayout.Range{{First: 0, Last: conf.Leaves - 1}}, nil
+	}
+
+	layout, err := dvlayout.New(conf.AnchorEpoch, conf.ClassLeaves)
+	if err != nil {
+		return nil, err
+	}
+
+	start := conf.StartEpoch
+	if start == 0 {
+		start, err = definitionEpoch(def)
+		if err != nil {
+			return nil, err
+		}
+
+		start = max(start, conf.AnchorEpoch)
+	}
+
+	return layout.KeyRanges(start, conf.LifetimeEpochs)
+}
+
+// definitionEpoch returns the epoch of the definition timestamp on its network.
+func definitionEpoch(def cluster.Definition) (uint64, error) {
+	network, err := eth2util.ForkVersionToNetwork(def.ForkVersion)
+	if err != nil {
+		return 0, errors.Wrap(err, "unknown network, set --pq-start-epoch")
+	}
+
+	genesis, err := eth2util.NetworkToGenesisTime(network)
+	if err != nil {
+		return 0, err
+	}
+
+	slotDuration, err := eth2util.NetworkToSlotDuration(network)
+	if err != nil || slotDuration == 0 {
+		return 0, errors.New("unknown slot duration, set --pq-start-epoch", z.Str("network", network))
+	}
+
+	ts, err := time.Parse(time.RFC3339, def.Timestamp)
+	if err != nil {
+		return 0, errors.Wrap(err, "parse definition timestamp, set --pq-start-epoch")
+	}
+
+	if ts.Before(genesis) {
+		return 0, nil
+	}
+
+	const slotsPerEpoch = 32
+
+	return uint64(ts.Sub(genesis)/time.Second) / slotDuration / slotsPerEpoch, nil
 }
 
 // checkShape returns an error if the tlxmss DKG does not support a t-of-n key. It mirrors the rules of the library
@@ -123,12 +200,25 @@ func supportedThresholds(n int) string {
 
 // validateFlags checks the flags that need no definition.
 func validateFlags(conf Config) error {
-	if conf.Leaves == 0 || bits.OnesCount32(conf.Leaves) != 1 {
-		return errors.New("--pq-leaves must be a power of two", z.U64("leaves", uint64(conf.Leaves)))
+	switch conf.Layout {
+	case "":
+		if conf.Leaves == 0 || bits.OnesCount32(conf.Leaves) != 1 {
+			return errors.New("--pq-leaves must be a power of two", z.U64("leaves", uint64(conf.Leaves)))
+		}
+	case dvlayout.DVV1:
+		if conf.LifetimeEpochs == 0 {
+			return errors.New("--pq-lifetime-epochs must be positive with --pq-layout")
+		}
+
+		if _, err := dvlayout.New(conf.AnchorEpoch, conf.ClassLeaves); err != nil {
+			return errors.Wrap(err, "--pq-class-leaves")
+		}
+	default:
+		return errors.New("unknown --pq-layout, only dv-v1 is supported", z.Str("layout", conf.Layout))
 	}
 
-	if conf.Threshold < 0 || conf.Validators < 0 || conf.Threads < 0 {
-		return errors.New("--pq-threshold, --pq-validators and --pq-threads must not be negative")
+	if conf.Threshold < 0 || conf.Validators < 0 || conf.Threads < 0 || conf.BatchesInFlight < 0 {
+		return errors.New("--pq-threshold, --pq-validators, --pq-threads and --pq-batches-in-flight must not be negative")
 	}
 
 	if conf.CeremonyTimeout <= 0 {

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-msgio/pbio"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
@@ -65,6 +67,43 @@ func TestValidateFlags(t *testing.T) {
 	bad := conf
 	bad.Validators = -1
 	require.Error(t, validateFlags(bad))
+
+	layout := Config{Layout: "dv-v1", LifetimeEpochs: 8, CeremonyTimeout: time.Hour}
+	require.NoError(t, validateFlags(layout))
+
+	bad = layout
+	bad.LifetimeEpochs = 0
+	require.ErrorContains(t, validateFlags(bad), "lifetime")
+
+	bad = layout
+	bad.ClassLeaves = 3
+	require.Error(t, validateFlags(bad))
+
+	bad = layout
+	bad.Layout = "dv-v0"
+	require.ErrorContains(t, validateFlags(bad), "unknown --pq-layout")
+}
+
+func TestKeyRanges(t *testing.T) {
+	def := cluster.Definition{ForkVersion: []byte{0, 0, 0, 0}, Timestamp: "2020-12-02T12:00:23Z"}
+
+	ranges, err := keyRanges(Config{Leaves: 16}, def)
+	require.NoError(t, err)
+	require.Equal(t, []LeafRange{{First: 0, Last: 15}}, ranges)
+
+	// Mainnet genesis 1606824023: one day later is epoch 225.
+	ranges, err = keyRanges(Config{Layout: "dv-v1", LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
+
+	// The anchor bounds the derived start.
+	ranges, err = keyRanges(Config{Layout: "dv-v1", AnchorEpoch: 1000, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, LeafRange{First: 1 << 24, Last: 1<<24 + 3}, ranges[1])
+
+	ranges, err = keyRanges(Config{Layout: "dv-v1", StartEpoch: 7, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, LeafRange{First: 1<<24 + 7, Last: 1<<24 + 10}, ranges[1])
 }
 
 func TestFrameRoundTrip(t *testing.T) {
@@ -128,7 +167,7 @@ func TestLockHash(t *testing.T) {
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFRoot: "0x02", VRFSlots: 16,
-		Leaves: LeafRange{First: 0, Last: 15}, CacheSHA256: "0x03",
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
 	}}
 
 	a := signedLock(t, lock.Definition, keys, vals)
@@ -177,7 +216,7 @@ func TestLockSignatures(t *testing.T) {
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
-		Leaves: LeafRange{First: 0, Last: 15}, CacheSHA256: "0x03",
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
 	}}
 
 	good := signedLock(t, lock.Definition, keys, vals)
@@ -448,7 +487,25 @@ func runCluster(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, eng
 	var (
 		eg   errgroup.Group
 		dirs []string
+		mu   sync.Mutex
+		hs   []host.Host
 	)
+
+	// Connect the p2p nodes directly, as the upgrade from the relay would, so the frames don't run over (and exhaust)
+	// a relay circuit.
+	connect := func(h host.Host) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		for _, o := range hs {
+			o.Peerstore().AddAddrs(h.ID(), h.Addrs(), time.Hour)
+			h.Peerstore().AddAddrs(o.ID(), o.Addrs(), time.Hour)
+
+			go func() { _ = h.Connect(ctx, peer.AddrInfo{ID: o.ID(), Addrs: o.Addrs()}) }()
+		}
+
+		hs = append(hs, h)
+	}
 
 	for i := range def.Operators {
 		dir := filepath.Join(t.TempDir(), fmt.Sprintf("node%d", i))
@@ -466,10 +523,11 @@ func runCluster(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, eng
 			ProgressInterval: time.Second,
 			ReportFile:       filepath.Join(dir, "report.json"),
 			TestConfig: TestConfig{
-				Def:     &defCopy,
-				P2PKey:  keys[i],
-				FastKDF: true,
-				engine:  eng,
+				Def:             &defCopy,
+				P2PKey:          keys[i],
+				FastKDF:         true,
+				engine:          eng,
+				P2PNodeCallback: connect,
 			},
 		}
 
@@ -548,7 +606,7 @@ func TestRunFakeEngine(t *testing.T) {
 
 	for v, val := range pqLock.Validators {
 		require.Equal(t, scheme, val.Scheme)
-		require.Equal(t, LeafRange{First: 0, Last: 15}, val.Leaves)
+		require.Equal(t, []LeafRange{{First: 0, Last: 15}}, val.Leaves)
 		require.Equal(t, 2, val.Threshold)
 		require.Equal(t, 3, val.Operators)
 
@@ -696,4 +754,8 @@ func TestRunPeerGone(t *testing.T) {
 		require.Equal(t, reasonPeerGone, report.FailureReason, report.Error)
 		require.Contains(t, report.Error, "peer disconnected")
 	}
+}
+
+func lr(first, last uint32) LeafRange {
+	return LeafRange{First: first, Last: last}
 }

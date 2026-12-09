@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 func TestTlxmssDKG2of3(t *testing.T) {
@@ -27,7 +28,7 @@ func TestTlxmssDKG2of3(t *testing.T) {
 		conf.Threads = 2
 	})
 
-	requireKeysSign(t, dirs, requireSameLocks(t, dirs, 2), 2, [][]int{{0, 1}, {1, 2}})
+	requireKeysSign(t, dirs, requireSameLocks(t, dirs, 2), 2, [][]int{{0, 1}, {1, 2}}, []uint32{0, 1})
 }
 
 // TestTlxmssDKG3of4FromLock runs from an existing cluster lock file, with one validator less than the lock has.
@@ -50,11 +51,46 @@ func TestTlxmssDKG3of4FromLock(t *testing.T) {
 	pqLock := requireSameLocks(t, dirs, 1)
 	require.Equal(t, lock.DefinitionHash, pqLock.Definition.DefinitionHash)
 
-	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}})
+	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}}, []uint32{0, 1})
+}
+
+// TestTlxmssDKG3of4Layout runs a ceremony of a tiny dv-v1 key: the reserved leaves, 8 attestation epochs and one leaf
+// per rare-duty class, and signs at an attestation leaf and a rare leaf.
+func TestTlxmssDKG3of4Layout(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 1, 3, 4, 0, rand.New(rand.NewSource(0)))
+
+	dirs := runCluster(t, lock.Definition, keys, nil, func(_ int, conf *Config) {
+		conf.Layout = dvlayout.DVV1
+		conf.AnchorEpoch = 100
+		conf.StartEpoch = 102
+		conf.LifetimeEpochs = 8
+		conf.ClassLeaves = 1
+		conf.Threads = 2
+	})
+
+	pqLock := requireSameLocks(t, dirs, 1)
+	val := pqLock.Validators[0]
+	require.Equal(t, dvlayout.DVV1, val.Layout)
+	require.EqualValues(t, 100, val.AnchorEpoch)
+
+	layout, err := dvlayout.New(100, 1)
+	require.NoError(t, err)
+
+	want, err := layout.KeyRanges(102, 8)
+	require.NoError(t, err)
+	require.Equal(t, want, val.Leaves)
+
+	att, err := layout.AttestationLeaf(109)
+	require.NoError(t, err)
+
+	rare, err := layout.RareLeaf(dvlayout.ClassAggregate, 0)
+	require.NoError(t, err)
+
+	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}}, []uint32{att, rare})
 }
 
 // requireKeysSign loads every operator's keystore of each validator and signs one message per quorum at its own leaf.
-func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quorums [][]int) {
+func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quorums [][]int, leaves []uint32) {
 	t.Helper()
 
 	for v, val := range lock.Validators {
@@ -84,14 +120,14 @@ func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quor
 			require.Equal(t, pubkey, s.PublicKey)
 			require.Equal(t, i, s.ID)
 			require.Equal(t, threshold, s.Threshold)
-			require.Equal(t, 16, s.Leaves)
+			require.EqualValues(t, dvlayout.Count(val.Leaves), s.Leaves)
 
 			signers[i] = s
 		}
 
-		for leaf, quorum := range quorums {
-			msg := [32]byte{byte(v), byte(leaf), 0xaa}
-			sig := sign(t, signers, uint32(leaf), msg, quorum)
+		for k, quorum := range quorums {
+			msg := [32]byte{byte(v), byte(k), 0xaa}
+			sig := sign(t, signers, leaves[k], msg, quorum)
 
 			require.True(t, verify(pubkey, msg, sig[:]))
 			require.False(t, verify(pubkey, [32]byte{}, sig[:]))

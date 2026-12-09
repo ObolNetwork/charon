@@ -32,6 +32,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/bcast"
 	"github.com/obolnetwork/charon/eth2util"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 )
 
@@ -65,6 +66,11 @@ func Run(ctx context.Context, conf Config) (err error) {
 	defer cancel()
 
 	def, err := loadDefinition(ctx, conf)
+	if err != nil {
+		return err
+	}
+
+	conf.ranges, err = keyRanges(conf, def)
 	if err != nil {
 		return err
 	}
@@ -120,7 +126,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 		CharonVersion:  version.Version.String(),
 		Threshold:      t,
 		Operators:      n,
-		Leaves:         conf.Leaves,
+		Leaves:         uint32(dvlayout.Count(conf.ranges)),
 		VRFSlots:       conf.VRFSlots,
 		StartedAt:      time.Now().UTC(),
 		Host:           newReportHost(),
@@ -176,7 +182,8 @@ func Run(ctx context.Context, conf Config) (err error) {
 		z.Int("threshold", t),
 		z.Int("operators", n),
 		z.Int("validators", numVals),
-		z.U64("leaves", uint64(conf.Leaves)),
+		z.U64("leaves", dvlayout.Count(conf.ranges)),
+		z.Str("leaf_ranges", dvlayout.String(conf.ranges)),
 		z.U64("vrf_slots", uint64(conf.VRFSlots)),
 	)
 
@@ -335,16 +342,17 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 	start := time.Now()
 
 	c, err := eng.NewCeremony(ceremonyParams{
-		OperatorIdx: self,
-		Operators:   n,
-		Threshold:   t,
-		Leaves:      conf.Leaves,
-		VRFSlots:    conf.VRFSlots,
-		Session:     uint32(v + 1),
-		Dir:         shareDir,
-		BatchSize:   conf.TestConfig.BatchSize,
-		Threads:     conf.Threads,
-		Timeout:     conf.CeremonyTimeout,
+		OperatorIdx:     self,
+		Operators:       n,
+		Threshold:       t,
+		Ranges:          conf.ranges,
+		VRFSlots:        conf.VRFSlots,
+		Session:         uint32(v + 1),
+		Dir:             shareDir,
+		BatchSize:       conf.TestConfig.BatchSize,
+		BatchesInFlight: conf.BatchesInFlight,
+		Threads:         conf.Threads,
+		Timeout:         conf.CeremonyTimeout,
 	}, tr.sender(v))
 	if err != nil {
 		return LockValidator{}, rv, reasonConfig, err
@@ -542,8 +550,13 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir,
 		Operators:   n,
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
 		VRFSlots:    conf.VRFSlots,
-		Leaves:      LeafRange{First: 0, Last: conf.Leaves - 1},
+		Leaves:      conf.ranges,
+		Layout:      conf.Layout,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),
+	}
+
+	if conf.Layout != "" {
+		val.AnchorEpoch = conf.AnchorEpoch
 	}
 
 	if res.HasVRFRoot {
@@ -596,8 +609,9 @@ func loadKey(ctx context.Context, dataDir string, testKey *k1.PrivateKey, def cl
 
 // paramsDigest is the digest of the parameters that all operators must share.
 func paramsDigest(conf Config, t, n, numVals int) [32]byte {
-	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%d vrf_slots=%d batch=%d",
-		lockVersion, scheme, t, n, numVals, conf.Leaves, conf.VRFSlots, conf.TestConfig.BatchSize))
+	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%s layout=%s anchor=%d vrf_slots=%d batch=%d",
+		lockVersion, scheme, t, n, numVals, dvlayout.String(conf.ranges), conf.Layout, conf.AnchorEpoch, conf.VRFSlots,
+		conf.TestConfig.BatchSize))
 }
 
 // checkPQDir refuses to overwrite the output of an earlier run.

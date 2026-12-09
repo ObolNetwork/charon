@@ -101,8 +101,18 @@ func (tlxmssEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 
 	settings := C.TlxmssDkgSettings{
 		batch_size:      C.uint32_t(params.BatchSize),
+		concurrency:     C.uint32_t(params.BatchesInFlight),
 		threads:         C.uint32_t(params.Threads),
 		time_limit_secs: C.uint32_t(params.Timeout / time.Second),
+	}
+
+	if len(params.Ranges) == 0 {
+		return nil, errors.New("no leaf ranges")
+	}
+
+	ranges := make([]C.TlxmssRange, 0, len(params.Ranges))
+	for _, r := range params.Ranges {
+		ranges = append(ranges, C.TlxmssRange{first: C.uint32_t(r.First), last: C.uint32_t(r.Last)})
 	}
 
 	handle := cgo.NewHandle(send)
@@ -115,8 +125,8 @@ func (tlxmssEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 	)
 
 	//nolint:gocritic,nlreturn // cgo expands the call into a closure: false findings.
-	code := C.tlxmss_dkg_new(C.uint32_t(params.OperatorIdx), C.uint32_t(params.Operators), C.uint32_t(params.Threshold),
-		C.uint32_t(params.Leaves), C.uint32_t(params.VRFSlots), C.uint32_t(params.Session), dir, &settings,
+	code := C.tlxmss_dkg_new_ranges(C.uint32_t(params.OperatorIdx), C.uint32_t(params.Operators), C.uint32_t(params.Threshold),
+		&ranges[0], C.size_t(len(ranges)), C.uint32_t(params.VRFSlots), C.uint32_t(params.Session), dir, &settings,
 		C.tlxmss_send_cb(C.pqSendCallback), unsafe.Pointer(ctx), &h, cbuf(buf), errLen)
 	if code != C.TLXMSS_OK {
 		handle.Delete()

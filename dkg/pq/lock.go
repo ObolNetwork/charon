@@ -13,6 +13,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 const (
@@ -42,21 +43,22 @@ type Lock struct {
 
 // LockValidator is one PQ distributed validator.
 type LockValidator struct {
-	Scheme      string    `json:"scheme"`
-	Threshold   int       `json:"t"`
-	Operators   int       `json:"n"`
-	XMSSPubKey  string    `json:"xmss_pubkey"`
-	VRFRoot     string    `json:"vrf_root,omitempty"`
-	VRFSlots    uint32    `json:"vrf_slots"`
-	Leaves      LeafRange `json:"leaves"`
-	CacheSHA256 string    `json:"cache_sha256"`
+	Scheme     string `json:"scheme"`
+	Threshold  int    `json:"t"`
+	Operators  int    `json:"n"`
+	XMSSPubKey string `json:"xmss_pubkey"`
+	VRFRoot    string `json:"vrf_root,omitempty"`
+	VRFSlots   uint32 `json:"vrf_slots"`
+	// Leaves are the inclusive ranges of leaves (one-time keys) of the key.
+	Leaves []LeafRange `json:"leaves"`
+	// Layout is the leaf layout of the key (dv-v1), with its anchor epoch; empty for a key of the first leaves.
+	Layout      string `json:"layout,omitempty"`
+	AnchorEpoch uint64 `json:"anchor_epoch,omitempty"`
+	CacheSHA256 string `json:"cache_sha256"`
 }
 
-// LeafRange is the inclusive range of leaves (one-time keys) of a validator key.
-type LeafRange struct {
-	First uint32 `json:"first"`
-	Last  uint32 `json:"last"`
-}
+// LeafRange is an inclusive range of leaves (one-time keys) of a validator key.
+type LeafRange = dvlayout.Range
 
 // lockJSON is the JSON form of a Lock.
 type lockJSON struct {

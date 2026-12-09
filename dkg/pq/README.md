@@ -23,6 +23,18 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 
 `tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version.
 
+## Leaves
+
+By default a key covers the first `--pq-leaves` leaves. With `--pq-layout dv-v1` it covers the leaves of charon's
+deterministic leaf layout (`eth2util/dvlayout`, a port of tlxmss `src/layout.rs`): the reserved leaves 0..255, the
+attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch` (default:
+the epoch of the definition timestamp, which the definition hash covers), and `--pq-class-leaves` leaves of each
+rare-duty class from `2^30`. `--pq-anchor-epoch` is the PQ fork epoch of the network. The ceremony cost is per leaf,
+wherever the leaves are. The lock records the ranges (`leaves`), the `layout` and the `anchor_epoch`.
+
+`--pq-batches-in-flight` (default 96) bounds the tlxmss batches in flight per ceremony; more batches hide more
+round-trip latency.
+
 ## Protocol
 
 The ceremony follows charon's DKG conventions:

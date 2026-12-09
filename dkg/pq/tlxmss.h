@@ -38,13 +38,26 @@ extern "C" {
 
 typedef struct TlxmssSigner TlxmssSigner;
 
+/* A range of leaves of a key, inclusive. A key covers a few sorted, disjoint ranges (at most 16); every other leaf of
+ * the tree of height 32 is a public surrogate and cannot sign: the steps refuse it with TLXMSS_REFUSED. */
+typedef struct TlxmssRange {
+    uint32_t first;
+    uint32_t last;
+} TlxmssRange;
+
 int tlxmss_signer_open(const char *keystore, const char *password, const char *cache, const char *records,
                        TlxmssSigner **out, char *err, size_t err_len);
 
 void tlxmss_signer_free(TlxmssSigner *signer);
 
+/* `leaves` is the count of the leaves of all ranges of the key; tlxmss_signer_ranges gives the ranges. */
 int tlxmss_signer_info(const TlxmssSigner *signer, uint32_t *id, uint32_t *threshold, uint32_t *operators,
                        uint32_t *leaves, uint8_t public_key[32], char *err, size_t err_len);
+
+/* The ranges of the key in canonical order into `ranges` of `cap` entries (16 always suffice); `*len` gets their count,
+ * also with TLXMSS_BUFFER when `cap` is too small. */
+int tlxmss_signer_ranges(const TlxmssSigner *signer, TlxmssRange *ranges, size_t cap, size_t *len, char *err,
+                         size_t err_len);
 
 int tlxmss_round1_share(const TlxmssSigner *signer, uint32_t leaf, const uint32_t *quorum, size_t quorum_len,
                         const uint8_t context[32], uint8_t share[16], char *err, size_t err_len);
@@ -70,7 +83,9 @@ int tlxmss_verify(const uint8_t public_key[32], const uint8_t message[32], const
  * A key ceremony (DKG) over a transport of the host (src/ffi/dkg.rs). Each operator of the cluster runs one handle;
  * the ceremony is the one of `tlxmss serve` and `tlxmss dkg`, with the same session round, tags and vote.
  *
- *   - tlxmss_dkg_new starts the ceremony of operator `id` of `n` on a runtime of its own and returns at once.
+ *   - tlxmss_dkg_new_ranges starts the ceremony of operator `id` of `n` for a key of the leaves `ranges` on a runtime of
+ *     its own and returns at once. tlxmss_dkg_new is its convenience for the first `leaves` leaves, a power of two.
+ *     All operators must pass the same ranges; the session round aborts otherwise.
  *   - Each frame to peer j goes out through `send_cb(cb_ctx, j, tag, words, words_len)`, from any thread of the
  *     ceremony. `words` is valid only during the call: copy it. Return nonzero if the frame is taken, 0 once the peer is
  *     gone. The callback may block for backpressure, but must not wait for this handle to make progress. It also runs
@@ -125,7 +140,13 @@ typedef struct TlxmssDkgStats {
 /* TLXMSS_OK if the DKG supports t-of-n (2-of-3, 3-of-4, 3-of-5, ...), else TLXMSS_INVALID with the reason. */
 int tlxmss_dkg_check_shape(uint32_t n, uint32_t t, char *err, size_t err_len);
 
-/* `settings` may be null. `out_dir` must hold no key. */
+/* `ranges` holds `range_count` ranges: sorted, disjoint (adjacent ones merge), at most 16, at most 2^31 leaves in all.
+ * The cost of the ceremony is per leaf, wherever the leaves are. `settings` may be null. `out_dir` must hold no key. */
+int tlxmss_dkg_new_ranges(uint32_t id, uint32_t n, uint32_t t, const TlxmssRange *ranges, size_t range_count,
+                          uint32_t vrf_slots, uint32_t session, const char *out_dir, const TlxmssDkgSettings *settings,
+                          tlxmss_send_cb send_cb, void *cb_ctx, TlxmssDkg **out, char *err, size_t err_len);
+
+/* The key of the first `leaves` leaves, a power of two: tlxmss_dkg_new_ranges with the range [0, leaves - 1]. */
 int tlxmss_dkg_new(uint32_t id, uint32_t n, uint32_t t, uint32_t leaves, uint32_t vrf_slots, uint32_t session,
                    const char *out_dir, const TlxmssDkgSettings *settings, tlxmss_send_cb send_cb, void *cb_ctx,
                    TlxmssDkg **out, char *err, size_t err_len);

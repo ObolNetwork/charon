@@ -2,21 +2,27 @@
 
 package pq
 
-import "time"
+import (
+	"time"
+
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+)
 
 // ceremonyParams are the parameters of one tlxmss key ceremony of one operator.
 type ceremonyParams struct {
 	OperatorIdx int
 	Operators   int
 	Threshold   int
-	Leaves      uint32
+	Ranges      []dvlayout.Range
 	VRFSlots    uint32
 	// Session is the same at all operators and new for each ceremony on one transport (validator index + 1).
 	Session   uint32
 	Dir       string
 	BatchSize int
-	Threads   int
-	Timeout   time.Duration
+	// BatchesInFlight bounds the tlxmss batches in flight; 0 is the library default.
+	BatchesInFlight int
+	Threads         int
+	Timeout         time.Duration
 }
 
 // ceremonyResult is the public outcome of a finished ceremony.
