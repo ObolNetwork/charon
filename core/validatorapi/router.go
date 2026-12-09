@@ -114,7 +114,12 @@ type Handler interface {
 // NewRouter returns a new validator http server router. The http router
 // translates http requests related to the distributed validator to the Handler.
 // All other requests are reverse-proxied to the beacon-node address.
-func NewRouter(h Handler, builderEnabled bool) (*mux.Router, error) {
+func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Router, error) {
+	var o routerOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	// Register subset of distributed validator related endpoints.
 	endpoints := []struct {
 		Name      string
@@ -412,6 +417,35 @@ func NewRouter(h Handler, builderEnabled bool) (*mux.Router, error) {
 		},
 	}
 
+	if o.pq != nil {
+		for i, e := range endpoints {
+			switch e.Name {
+			case "attestation_data":
+				endpoints[i].Handler = pqAttestationData(o.pq, e.Handler)
+			case "submit_attestations_v2":
+				endpoints[i].Handler = pqSubmitAttestations(o.pq, e.Handler)
+			default:
+			}
+		}
+
+		endpoints = append(endpoints, struct {
+			Name              string
+			Path              string
+			Handler           handlerFunc
+			Methods           []string
+			Encodings         []contentType
+			ResponseEncodings []contentType
+			MaxBody           int64
+		}{
+			Name:      "distributed_validator_selections",
+			Path:      "/eth/v1/validator/distributed_validator_selections",
+			Handler:   pqSubmitShares(o.pq),
+			Methods:   []string{http.MethodPost},
+			Encodings: []contentType{contentTypeJSON},
+			MaxBody:   maxPQSelectionsBody,
+		})
+	}
+
 	r := mux.NewRouter()
 	for _, e := range endpoints {
 		handler := r.Handle(e.Path, wrap(e.Name, e.Handler, e.Encodings, e.ResponseEncodings, e.MaxBody))
@@ -437,6 +471,8 @@ type apiError struct {
 	Message string
 	// Err is the original error, returned in debug mode.
 	Err error
+	// Failures are the failed entries of a batch request (beacon-API IndexedErrorMessage).
+	Failures []indexedFailure
 }
 
 func (a apiError) Error() string {
@@ -2545,8 +2581,9 @@ func writeError(ctx context.Context, w http.ResponseWriter, endpoint string, err
 	incAPIErrors(endpoint, aerr.StatusCode)
 
 	res := errorResponse{
-		Code:    aerr.StatusCode,
-		Message: aerr.Message,
+		Code:     aerr.StatusCode,
+		Message:  aerr.Message,
+		Failures: aerr.Failures,
 		// TODO(corver): Add support for debug mode error and stacktraces.
 	}
 

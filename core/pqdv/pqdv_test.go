@@ -1,0 +1,803 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build pq
+
+package pqdv_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/libp2p/go-libp2p"
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/obolnetwork/charon/app/eth2wrap"
+	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/core/consensus/qbft"
+	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
+	"github.com/obolnetwork/charon/core/dutydb"
+	coremocks "github.com/obolnetwork/charon/core/mocks"
+	"github.com/obolnetwork/charon/core/parsigex"
+	"github.com/obolnetwork/charon/core/pqdv"
+	qbftcore "github.com/obolnetwork/charon/core/qbft"
+	"github.com/obolnetwork/charon/core/validatorapi"
+	"github.com/obolnetwork/charon/dkg/pq"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+	"github.com/obolnetwork/charon/eth2util/enr"
+	"github.com/obolnetwork/charon/eth2util/signing"
+	"github.com/obolnetwork/charon/p2p"
+	"github.com/obolnetwork/charon/testutil"
+	"github.com/obolnetwork/charon/testutil/beaconmock"
+	"github.com/obolnetwork/charon/testutil/relay"
+)
+
+const (
+	threshold     = 3
+	operators     = 4
+	anchorEpoch   = 1 // Not 0: --pq-start-epoch 0 derives the start from the definition.
+	lifetime      = 8
+	maxRound      = 3
+	slotsPerEpoch = 16 // The beaconmock default.
+	valIdx        = 42
+)
+
+// keyFiles are the PQ key files of one operator.
+type keyFiles struct {
+	keystore, password, cache string
+}
+
+// generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny dv-v1 key: the reserved
+// leaves, 8 attestation epochs from the anchor and one leaf per rare-duty class.
+func generateKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	relayAddr := relay.StartRelay(ctx, t)
+
+	var (
+		eg   errgroup.Group
+		mu   sync.Mutex
+		hs   []host.Host
+		dirs []string
+	)
+
+	connect := func(h host.Host) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		for _, o := range hs {
+			go func() { _ = h.Connect(ctx, peer.AddrInfo{ID: o.ID(), Addrs: o.Addrs()}) }()
+		}
+
+		hs = append(hs, h)
+	}
+
+	for i := range def.Operators {
+		dir := filepath.Join(t.TempDir(), fmt.Sprintf("node%d", i))
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+
+		dirs = append(dirs, dir)
+		defCopy := def
+
+		conf := pq.Config{
+			DataDir:          dir,
+			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
+			Log:              log.DefaultConfig(),
+			Layout:           dvlayout.DVV1,
+			AnchorEpoch:      anchorEpoch,
+			StartEpoch:       anchorEpoch,
+			LifetimeEpochs:   lifetime,
+			ClassLeaves:      1,
+			Threads:          2,
+			CeremonyTimeout:  10 * time.Minute,
+			ProgressInterval: time.Minute,
+			TestConfig: pq.TestConfig{
+				Def:             &defCopy,
+				P2PKey:          p2pKeys[i],
+				FastKDF:         true,
+				P2PNodeCallback: connect,
+			},
+		}
+
+		eg.Go(func() error {
+			err := pq.Run(ctx, conf)
+			if err != nil {
+				cancel()
+			}
+
+			return err
+		})
+	}
+
+	err := eg.Wait()
+	testutil.SkipIfBindErr(t, err)
+	require.NoError(t, err)
+
+	var (
+		files  []keyFiles
+		pubkey [32]byte
+	)
+
+	for _, dir := range dirs {
+		vdir := filepath.Join(dir, "pq", "validator_0")
+		password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
+		require.NoError(t, err)
+
+		files = append(files, keyFiles{
+			keystore: filepath.Join(vdir, "keystore.json"),
+			password: string(password),
+			cache:    filepath.Join(vdir, "cache.ssz"),
+		})
+	}
+
+	s, err := pqdv.OpenSigner(files[0].keystore, files[0].password, files[0].cache, t.TempDir())
+	require.NoError(t, err)
+
+	pubkey = s.PublicKey()
+	s.Close()
+
+	return files, pubkey
+}
+
+// node is one in-process charon node of the PQ attester path: real QBFT consensus, parsigex and validator API router,
+// with the PQ component, and its mock VC.
+type node struct {
+	idx       int
+	consensus *qbft.Consensus
+	comp      *pqdv.Component
+	db        *dutydb.MemDB
+	server    *httptest.Server
+	vc        *mockVC
+
+	mu      sync.Mutex
+	signed  map[uint64]pqdv.Signed
+	decided map[uint64]int64
+}
+
+// cluster is the in-process cluster.
+type testCluster struct {
+	nodes  []*node // nil for a node that is down
+	pubkey core.PubKey
+	xmss   [32]byte
+	eth2Cl eth2wrap.Client
+	layout dvlayout.Layout
+
+	sniffMu      sync.Mutex
+	shareCommits map[int64]int // COMMITs with round-1 shares, by QBFT round.
+	violations   []string      // Round-1 shares seen outside a COMMIT.
+}
+
+// sniff checks every QBFT message of an instance (and its justifications) a node saw: round-1 shares only on COMMITs.
+func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
+	tc.sniffMu.Lock()
+	defer tc.sniffMu.Unlock()
+
+	check := func(m *pbv1.QBFTMsg, nested bool) {
+		if len(m.GetPqRound1()) == 0 {
+			return
+		}
+
+		if qbftcore.MsgType(m.GetType()) != qbftcore.MsgCommit {
+			tc.violations = append(tc.violations, qbftcore.MsgType(m.GetType()).String())
+		} else if !nested {
+			tc.shareCommits[m.GetRound()]++
+		}
+	}
+
+	for _, sm := range inst.GetMsgs() {
+		check(sm.GetMsg().GetMsg(), false)
+
+		for _, j := range sm.GetMsg().GetJustification() {
+			check(j, true)
+		}
+	}
+}
+
+func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testCluster {
+	t.Helper()
+
+	random := rand.New(rand.NewSource(1))
+	lock, p2pKeys, _ := cluster.NewForT(t, 1, threshold, operators, 1, random)
+
+	files, xmss := generateKeys(t, lock.Definition, p2pKeys)
+
+	bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
+	require.NoError(t, err)
+
+	layout, err := dvlayout.New(anchorEpoch, 1)
+	require.NoError(t, err)
+
+	tc := &testCluster{
+		pubkey: core.PubKey("0x" + hex.EncodeToString(xmss[:])),
+		xmss:   xmss,
+		eth2Cl: bmock,
+		layout: layout,
+
+		shareCommits: make(map[int64]int),
+	}
+
+	var (
+		peers   []p2p.Peer
+		peerIDs []peer.ID
+		hosts   = make([]host.Host, operators)
+		infos   = make([]peer.AddrInfo, operators)
+	)
+
+	for i := range operators {
+		record, err := enr.Parse(lock.Operators[i].ENR)
+		require.NoError(t, err)
+
+		p, err := p2p.NewPeerFromENR(record, i)
+		require.NoError(t, err)
+
+		peers = append(peers, p)
+		peerIDs = append(peerIDs, p.ID)
+
+		if down[i] {
+			continue
+		}
+
+		addr := testutil.AvailableAddr(t)
+		mAddr, err := multiaddr.NewMultiaddr(fmt.Sprintf("/ip4/%s/tcp/%d", addr.IP, addr.Port))
+		require.NoError(t, err)
+
+		h, err := libp2p.New(libp2p.Identity((*libp2pcrypto.Secp256k1PrivateKey)(p2pKeys[i])), libp2p.ListenAddrs(mAddr))
+		testutil.SkipIfBindErr(t, err)
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = h.Close() })
+
+		hosts[i] = h
+		infos[i] = peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()}
+	}
+
+	for i := range operators {
+		for j := range operators {
+			if i != j && hosts[i] != nil && hosts[j] != nil {
+				require.NoError(t, hosts[i].Connect(ctx, infos[j]))
+			}
+		}
+	}
+
+	for i := range operators {
+		if down[i] {
+			tc.nodes = append(tc.nodes, nil)
+			continue
+		}
+
+		n := &node{idx: i, signed: make(map[uint64]pqdv.Signed), decided: make(map[uint64]int64)}
+
+		// charon's combining handle (keystore with its public cache; it never computes shares).
+		combiner, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(combiner.Close)
+
+		n.comp, err = pqdv.New(pqdv.Config{
+			Operators:     operators,
+			Threshold:     threshold,
+			Index:         i,
+			Layout:        layout,
+			SlotsPerEpoch: slotsPerEpoch,
+			MaxRound:      maxRound,
+			Keys: map[core.PubKey]pqdv.ValidatorKey{
+				tc.pubkey: {Key: combiner, Index: valIdx, Context: xmss},
+			},
+			SigningRoot: tc.signingRoot,
+			Verify:      pqdv.Verify,
+			RhoWait:     time.Second,
+		})
+		require.NoError(t, err)
+
+		n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+
+			n.signed[s.Duty.Slot] = s
+		})
+
+		deadliner := coremocks.NewDeadliner(t)
+		deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled).Maybe()
+		deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty))).Maybe()
+
+		gater := func(core.Duty) bool { return true }
+
+		n.consensus, err = qbft.NewConsensus(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return nil },
+			hosts[i], new(p2p.Sender), peers, p2pKeys[i], deadliner, gater, tc.sniff, false)
+		require.NoError(t, err)
+
+		n.db = dutydb.NewMemDB(deadliner)
+
+		n.consensus.RegisterPQHook(n.comp)
+		n.consensus.Subscribe(n.comp.DecidedValue)
+		n.consensus.Subscribe(n.db.Store)
+		n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+
+			n.decided[duty.Slot] = round
+		})
+		n.consensus.Start(ctx)
+
+		psx := parsigex.NewParSigEx(hosts[i], p2p.Send, i, peerIDs,
+			func(_ context.Context, _ peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
+				return pqdv.VerifyPeerPartial(data)
+			}, gater)
+		psx.Subscribe(n.comp.HandlePeerPartials)
+		n.comp.RegisterBroadcast(psx.Broadcast)
+
+		vapi, err := validatorapi.NewComponentInsecure(t, bmock, i+1)
+		require.NoError(t, err)
+		vapi.RegisterAwaitAttestation(n.db.AwaitAttestation)
+
+		router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp))
+		require.NoError(t, err)
+
+		n.server = httptest.NewServer(router)
+		t.Cleanup(n.server.Close)
+
+		signer, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(signer.Close)
+
+		n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc}
+
+		tc.nodes = append(tc.nodes, n)
+	}
+
+	return tc
+}
+
+func (tc *testCluster) signingRoot(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error) {
+	root, err := data.HashTreeRoot()
+	if err != nil {
+		return [32]byte{}, err
+	}
+
+	return signing.GetDataRoot(ctx, tc.eth2Cl, signing.DomainBeaconAttester, data.Target.Epoch, root)
+}
+
+// attestationData returns the duty's unsigned data; seed varies the block root.
+func (tc *testCluster) attestationData(slot uint64, seed byte) core.UnsignedDataSet {
+	epoch := eth2p0.Epoch(slot / slotsPerEpoch)
+
+	return core.UnsignedDataSet{tc.pubkey: core.AttestationData{
+		Data: eth2p0.AttestationData{
+			Slot:            eth2p0.Slot(slot),
+			BeaconBlockRoot: eth2p0.Root{seed, 1},
+			Source:          &eth2p0.Checkpoint{Epoch: epoch - 1, Root: eth2p0.Root{2}},
+			Target:          &eth2p0.Checkpoint{Epoch: epoch, Root: eth2p0.Root{3}},
+		},
+		Duty: eth2v1.AttesterDuty{Slot: eth2p0.Slot(slot), ValidatorIndex: valIdx},
+	}}
+}
+
+// propose starts the attester consensus of a slot at every running node.
+func (tc *testCluster) propose(ctx context.Context, slot uint64, seed byte) {
+	for _, n := range tc.nodes {
+		if n == nil {
+			continue
+		}
+
+		go func() {
+			_ = n.consensus.Propose(ctx, core.NewAttesterDuty(slot), tc.attestationData(slot, seed))
+		}()
+	}
+}
+
+// leader returns the QBFT leader of a round of the attester duty of a slot (core/consensus/qbft).
+func leader(slot uint64, round int64) int {
+	return int((int64(slot) + int64(core.DutyAttester) + round) % operators)
+}
+
+// mockVC is a PQ DV validator client: it holds the operator's key share via the tlxmss signer.
+type mockVC struct {
+	t       *testing.T
+	url     string
+	signer  *pqdv.Signer
+	cluster *testCluster
+}
+
+// shares returns the round-1 shares entry of the attestation of a slot.
+func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
+	vc.t.Helper()
+
+	leaf, err := vc.cluster.layout.AttestationLeaf(slot / slotsPerEpoch)
+	require.NoError(vc.t, err)
+
+	entry := pqdv.SharesEntry{
+		ValidatorIndex: strconv.Itoa(valIdx),
+		Duty:           "ATTESTATION",
+		Slot:           strconv.FormatUint(slot, 10),
+		LeafIndex:      strconv.FormatUint(uint64(leaf), 10),
+	}
+
+	for r := 1; r <= maxRound; r++ {
+		ctx := pqdv.Round1Context(vc.cluster.xmss, pqdv.DutyAttestation, slot, uint32(r))
+
+		var b []byte
+
+		for _, set := range pqdv.Quorums(operators, threshold, vc.signer.Index()) {
+			share, err := vc.signer.Round1Share(leaf, pqdv.Members(set), ctx)
+			require.NoError(vc.t, err)
+
+			b = append(b, share[:]...)
+		}
+
+		entry.RandomnessShares = append(entry.RandomnessShares, "0x"+hex.EncodeToString(b))
+	}
+
+	return entry
+}
+
+// postShares posts round-1 shares and returns the status and body.
+func (vc *mockVC) postShares(entries ...pqdv.SharesEntry) (int, string) {
+	vc.t.Helper()
+
+	b, err := json.Marshal(entries)
+	require.NoError(vc.t, err)
+
+	return vc.post("/eth/v1/validator/distributed_validator_selections", b)
+}
+
+func (vc *mockVC) post(path string, body []byte) (int, string) {
+	vc.t.Helper()
+
+	req, err := http.NewRequestWithContext(vc.t.Context(), http.MethodPost, vc.url+path, bytes.NewReader(body))
+	require.NoError(vc.t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Eth-Consensus-Version", "electra")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(vc.t, err)
+
+	defer resp.Body.Close()
+
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(vc.t, err)
+
+	return resp.StatusCode, string(b)
+}
+
+type headerSelection struct {
+	ValidatorIndex string   `json:"validator_index"`
+	Leaf           string   `json:"leaf_index"`
+	Rho            *string  `json:"rho"`
+	Quorums        []string `json:"quorums"`
+}
+
+// attestationData fetches the duty data of a slot (blocking until decided) and the selection of the validator.
+func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.AttestationData, headerSelection) {
+	vc.t.Helper()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("%s/eth/v1/validator/attestation_data?slot=%d&committee_index=0", vc.url, slot), nil)
+	require.NoError(vc.t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(vc.t, err)
+
+	defer resp.Body.Close()
+
+	require.Equal(vc.t, http.StatusOK, resp.StatusCode)
+
+	var body struct {
+		Data eth2p0.AttestationData `json:"data"`
+	}
+
+	require.NoError(vc.t, json.NewDecoder(resp.Body).Decode(&body))
+
+	var sels []headerSelection
+
+	require.NoError(vc.t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &sels))
+	require.Len(vc.t, sels, 1)
+	require.Equal(vc.t, strconv.Itoa(valIdx), sels[0].ValidatorIndex)
+
+	return body.Data, sels[0]
+}
+
+// partial computes the round-2 partial of the attestation for the selection: as many quorums as fit, in order.
+func (vc *mockVC) partial(ctx context.Context, data eth2p0.AttestationData, sel headerSelection) ([]byte, error) {
+	vc.t.Helper()
+
+	leaf, err := strconv.ParseUint(sel.Leaf, 10, 32)
+	require.NoError(vc.t, err)
+	require.NotNil(vc.t, sel.Rho)
+
+	rhoBytes, err := hex.DecodeString(strings.TrimPrefix(*sel.Rho, "0x"))
+	require.NoError(vc.t, err)
+
+	root, err := vc.cluster.signingRoot(ctx, data)
+	require.NoError(vc.t, err)
+
+	p := pqdv.Partial{Operator: vc.signer.Index(), Leaf: uint32(leaf)}
+
+	for _, q := range sel.Quorums {
+		set, err := strconv.ParseUint(q, 10, 16)
+		require.NoError(vc.t, err)
+
+		// Round2Shares checks rho against c_e and records (leaf, root) before computing.
+		out, err := vc.signer.Round2Shares(uint32(leaf), root, pqdv.Members(uint16(set)), [16]byte(rhoBytes))
+		if err != nil {
+			return nil, err
+		}
+
+		p.Chains = len(out) / pqdv.ShareSize
+		if len(p.Blocks) == pqdv.PartialCapacity(p.Chains) {
+			break
+		}
+
+		p.Blocks = append(p.Blocks, pqdv.QuorumBlock{Quorum: uint16(set), Shares: out})
+	}
+
+	return pqdv.EncodePartial(p)
+}
+
+// submit posts the attestation with the partial in its signature field.
+func (vc *mockVC) submit(data eth2p0.AttestationData, sig []byte) (int, string) {
+	vc.t.Helper()
+
+	dataJSON, err := json.Marshal(&data)
+	require.NoError(vc.t, err)
+
+	body := fmt.Sprintf(`[{"committee_index":"0","attester_index":"%d","data":%s,"signature":"0x%s"}]`,
+		valIdx, dataJSON, hex.EncodeToString(sig))
+
+	return vc.post("/eth/v2/beacon/pool/attestations", []byte(body))
+}
+
+// attest runs a VC's attestation of a slot: duty data and selection, partial, submit.
+func (vc *mockVC) attest(ctx context.Context, slot uint64) {
+	vc.t.Helper()
+
+	data, sel := vc.attestationData(ctx, slot)
+
+	sig, err := vc.partial(ctx, data, sel)
+	require.NoError(vc.t, err)
+
+	status, body := vc.submit(data, sig)
+	require.Equal(vc.t, http.StatusOK, status, body)
+}
+
+// requireSigned waits until every running node has the verified signature of the slot, and returns it.
+func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
+	t.Helper()
+
+	var first *pqdv.Signed
+
+	for _, n := range tc.nodes {
+		if n == nil {
+			continue
+		}
+
+		require.Eventually(t, func() bool {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+
+			_, ok := n.signed[slot]
+
+			return ok
+		}, 20*time.Second, 10*time.Millisecond, "node %d slot %d", n.idx, slot)
+
+		n.mu.Lock()
+		s := n.signed[slot]
+		n.mu.Unlock()
+
+		// The full leanXMSS signature verifies, and fails for another message.
+		require.True(t, pqdv.Verify(tc.xmss, s.Root, s.Signature[:]))
+		require.False(t, pqdv.Verify(tc.xmss, [32]byte{}, s.Signature[:]))
+
+		leaf, err := tc.layout.AttestationLeaf(slot / slotsPerEpoch)
+		require.NoError(t, err)
+		require.Equal(t, leaf, s.Leaf)
+
+		if first == nil {
+			first = &s
+		} else {
+			// One signature per (leaf, root), whichever quorum combined it.
+			require.Equal(t, first.Signature, s.Signature)
+		}
+	}
+
+	return *first
+}
+
+func (tc *testCluster) decidedRound(n *node, slot uint64) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.decided[slot]
+}
+
+// runEpochs attests the given slots, one per epoch: the VCs post the round-1 shares, the nodes decide, the VCs sign.
+func (tc *testCluster) runSlots(t *testing.T, ctx context.Context, slots []uint64) {
+	t.Helper()
+
+	for _, slot := range slots {
+		for _, n := range tc.nodes {
+			if n == nil {
+				continue
+			}
+
+			status, body := n.vc.postShares(n.vc.shares(slot))
+			require.Equal(t, http.StatusOK, status, body)
+
+			// A repeat is a benign duplicate.
+			status, body = n.vc.postShares(n.vc.shares(slot))
+			require.Equal(t, http.StatusOK, status, body)
+		}
+
+		tc.propose(ctx, slot, byte(slot))
+
+		var wg sync.WaitGroup
+
+		for _, n := range tc.nodes {
+			if n == nil {
+				continue
+			}
+
+			wg.Go(func() { n.vc.attest(ctx, slot) })
+		}
+
+		wg.Wait()
+
+		tc.requireSigned(t, slot)
+	}
+}
+
+// TestAttesterHappyPath attests 3 epochs with all 4 nodes, decided in QBFT round 1.
+func TestAttesterHappyPath(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tc := startCluster(t, ctx, nil)
+
+	slots := []uint64{1*slotsPerEpoch + 3, 2*slotsPerEpoch + 5, 3*slotsPerEpoch + 2}
+	tc.runSlots(t, ctx, slots)
+
+	for _, slot := range slots {
+		for _, n := range tc.nodes {
+			require.EqualValues(t, 1, tc.decidedRound(n, slot))
+		}
+	}
+
+	tc.requireSharesOnlyOnCommits(t, 1)
+
+	// Invalid share posts are refused per entry.
+	vc := tc.nodes[0].vc
+
+	wrongLeaf := vc.shares(5*slotsPerEpoch + 1)
+	wrongLeaf.LeafIndex = "7"
+
+	short := vc.shares(5*slotsPerEpoch + 2)
+	short.RandomnessShares = short.RandomnessShares[:1]
+
+	status, body := vc.postShares(vc.shares(5*slotsPerEpoch+3), wrongLeaf, short)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, `"index":1,"message":"LEAF_MISMATCH: expected=`)
+	require.Contains(t, body, `"index":2,"message":"BAD_SHARES`)
+	require.NotContains(t, body, `"index":0`)
+
+	// A BLS attestation body is not routed to the PQ path.
+	require.False(t, pqdv.IsPartialBody([]byte(`[{"signature":"0x`+strings.Repeat("ab", 96)+`"}]`)))
+}
+
+// TestAttesterFaults covers one node down and a re-sign at a used leaf.
+func TestAttesterFaults(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Slot 1*16+0: its round-1 leader is the node that is down, so QBFT decides in round 2, from the round-2 COMMITs
+	// of the 3 live nodes, which carry the round-2 shares.
+	slot := uint64(1 * slotsPerEpoch)
+	downIdx := leader(slot, 1)
+
+	tc := startCluster(t, ctx, map[int]bool{downIdx: true})
+
+	tc.runSlots(t, ctx, []uint64{slot})
+
+	for _, n := range tc.nodes {
+		if n != nil {
+			require.EqualValues(t, 2, tc.decidedRound(n, slot))
+		}
+	}
+
+	signed := tc.requireSigned(t, slot)
+	require.Zero(t, signed.Quorum>>downIdx&1, "the quorum excludes the node that is down")
+
+	// The round-1 leader was down: no node prepared in round 1, so only round-2 COMMITs carried shares.
+	tc.requireSharesOnlyOnCommits(t, 2)
+
+	// A second duty in the same epoch maps to the same leaf with another root.
+	other := slot + 1
+	n := tc.nodes[(downIdx+1)%operators]
+	vc := n.vc
+
+	// 1. charon refuses shares for another slot at a leaf bound to the signed one.
+	status, body := vc.postShares(vc.shares(other))
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, "LEAF_BOUND_ELSEWHERE")
+
+	// 2. The VC's leaf record refuses a different root at the used leaf, even with the right rho.
+	sel := tc.selection(t, n, slot)
+	otherData := tc.attestationData(other, 99)[tc.pubkey].(core.AttestationData).Data
+	otherRoot, err := tc.signingRoot(ctx, otherData)
+	require.NoError(t, err)
+	require.NotEqual(t, signed.Root, otherRoot)
+
+	_, err = vc.signer.Round2Shares(sel.Leaf, otherRoot, pqdv.Members(sel.Quorums[0]), *sel.Rho)
+	require.ErrorIs(t, err, pqdv.ErrRefused)
+
+	// 3. charon refuses a partial for data other than the decided data.
+	data, hsel := vc.attestationData(ctx, slot)
+	sig, err := vc.partial(ctx, data, hsel) // An identical re-sign is allowed by the leaf record.
+	require.NoError(t, err)
+
+	status, body = vc.submit(data, sig) // A byte-identical repeat.
+	require.Equal(t, http.StatusOK, status, body)
+
+	forged := data
+	forged.BeaconBlockRoot = eth2p0.Root{0xee}
+	status, body = vc.submit(forged, sig)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, "ROOT_MISMATCH")
+}
+
+// requireSharesOnlyOnCommits waits for the sniffed instances and checks that shares were only on COMMITs, all of
+// the given round.
+func (tc *testCluster) requireSharesOnlyOnCommits(t *testing.T, round int64) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		tc.sniffMu.Lock()
+		defer tc.sniffMu.Unlock()
+
+		return tc.shareCommits[round] > 0
+	}, 10*time.Second, 10*time.Millisecond)
+
+	tc.sniffMu.Lock()
+	defer tc.sniffMu.Unlock()
+
+	require.Empty(t, tc.violations)
+
+	for r := range tc.shareCommits {
+		require.Equal(t, round, r)
+	}
+}
+
+func (tc *testCluster) selection(t *testing.T, n *node, slot uint64) pqdv.Selection {
+	t.Helper()
+
+	sels, err := n.comp.Selections(t.Context(), slot)
+	require.NoError(t, err)
+	require.Len(t, sels, 1)
+	require.NotNil(t, sels[0].Rho)
+
+	return sels[0]
+}

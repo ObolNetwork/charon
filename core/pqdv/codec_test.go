@@ -1,0 +1,111 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package pqdv_test
+
+import (
+	"bytes"
+	"encoding/binary"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/core/pqdv"
+)
+
+func TestQuorums(t *testing.T) {
+	require.Equal(t, []uint16{7, 11, 13}, pqdv.Quorums(4, 3, 0))
+	require.Equal(t, []uint16{7, 11, 14}, pqdv.Quorums(4, 3, 1))
+	require.Equal(t, []uint16{11, 13, 14}, pqdv.Quorums(4, 3, 3))
+	require.Equal(t, []uint16{7, 11, 13, 14}, pqdv.AllQuorums(4, 3))
+	require.Equal(t, []int{0, 2, 3}, pqdv.Members(13))
+	require.Len(t, pqdv.Quorums(10, 5, 0), 126)
+}
+
+func TestRound1Context(t *testing.T) {
+	var key [32]byte
+
+	a := pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1)
+	require.Equal(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1))
+	require.NotEqual(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 2))
+	require.NotEqual(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 101, 1))
+
+	key[0] = 1
+	require.NotEqual(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1))
+}
+
+func TestPartialCodec(t *testing.T) {
+	const chains = 35
+
+	require.Equal(t, 2, pqdv.PartialCapacity(chains))
+	require.Equal(t, 4, pqdv.PartialCapacity(20))
+	require.Equal(t, 1, pqdv.PartialCapacity(59))
+
+	p := pqdv.Partial{
+		Operator: 1,
+		Leaf:     1<<24 + 7,
+		Chains:   chains,
+		Blocks: []pqdv.QuorumBlock{
+			{Quorum: 7, Shares: bytes.Repeat([]byte{0xaa}, 16*chains)},
+			{Quorum: 14, Shares: bytes.Repeat([]byte{0xbb}, 16*chains)},
+		},
+	}
+
+	b, err := pqdv.EncodePartial(p)
+	require.NoError(t, err)
+	require.Len(t, b, core.PQPartialSize)
+	require.True(t, core.IsPQPartial(b))
+	require.Equal(t, []byte{0xff, 0xff, 0xff, 0xff, 'P', 'Q', 'D', 'V', 1, 1, 2, chains}, b[:12])
+	require.Equal(t, uint32(1<<24+7), binary.LittleEndian.Uint32(b[12:16]))
+
+	got, err := pqdv.DecodePartial(b)
+	require.NoError(t, err)
+	require.Equal(t, p, got)
+
+	block, ok := got.Block(14)
+	require.True(t, ok)
+	require.Equal(t, p.Blocks[1].Shares, block)
+
+	// Too many blocks, a quorum without the operator, a wrong length.
+	bad := p
+	bad.Blocks = append(bad.Blocks, pqdv.QuorumBlock{Quorum: 11, Shares: p.Blocks[0].Shares})
+	_, err = pqdv.EncodePartial(bad)
+	require.Error(t, err)
+
+	mutate := func(f func([]byte)) error {
+		c := bytes.Clone(b)
+		f(c)
+		_, err := pqdv.DecodePartial(c)
+
+		return err
+	}
+
+	require.Error(t, mutate(func(c []byte) { c[8] = 2 }))                                           // version
+	require.Error(t, mutate(func(c []byte) { c[16] = 8 }))                                          // quorum 8 lacks operator 1
+	require.Error(t, mutate(func(c []byte) { c[len(c)-1] = 1 }))                                    // padding
+	require.Error(t, mutate(func(c []byte) { binary.LittleEndian.PutUint16(c[18+16*chains:], 7) })) // duplicate quorum
+	require.Error(t, mutate(func(c []byte) { c[0] = 0 }))                                           // marker
+
+	// A BLS-sized signature is not a partial.
+	require.False(t, core.IsPQPartial(b[:96]))
+}
+
+func TestPQPartialJSON(t *testing.T) {
+	p := pqdv.Partial{Operator: 0, Leaf: 5, Chains: 20, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, 320)}}}
+	b, err := pqdv.EncodePartial(p)
+	require.NoError(t, err)
+
+	data := core.ParSignedData{SignedData: core.PQPartial{Root: [32]byte{1}, Partial: b}, ShareIdx: 1}
+
+	pb, err := core.ParSignedDataToProto(data)
+	require.NoError(t, err)
+
+	got, err := core.ParSignedDataFromProto(core.DutyAttester, pb)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	require.NoError(t, pqdv.VerifyPeerPartial(got))
+
+	got.ShareIdx = 2
+	require.Error(t, pqdv.VerifyPeerPartial(got))
+}

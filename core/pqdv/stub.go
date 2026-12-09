@@ -1,0 +1,21 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build !pq
+
+package pqdv
+
+// Supported is false: charon is built without the `pq` build tag.
+const Supported = false
+
+// Signer is unavailable without the `pq` build tag.
+type Signer struct{}
+
+// OpenSigner returns ErrUnsupported without the `pq` build tag.
+func OpenSigner(_, _, _, _ string) (*Signer, error) {
+	return nil, ErrUnsupported
+}
+
+// Verify returns false without the `pq` build tag.
+func Verify(_, _ [32]byte, _ []byte) bool {
+	return false
+}

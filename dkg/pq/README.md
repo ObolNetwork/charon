@@ -74,3 +74,6 @@ It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go 
 - `check.go`, `estimate.go`: `charon alpha pq test` and its ceremony time model.
 - `metrics.go`, `report.go`: Prometheus metrics and the JSON reports.
 - `tlxmss.go`, `signer.go` (tag `pq`): the cgo bindings; `stub.go` (no tag): the unsupported build.
+
+The signing path of the keys (attester duty only, experimental) is `core/pqdv`: round-1 shares on QBFT COMMITs, the
+`Eth-DV-Selections` header and PQ partials in the normal attestation submit endpoint.

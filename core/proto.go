@@ -60,6 +60,20 @@ func ParSignedDataFromProto(typ DutyType, data *pbv1.ParSignedData) (_ ParSigned
 
 	var signedData SignedData
 
+	// A PQ partial signature of an attestation: only a PQ (threshold leanXMSS) cluster sends one.
+	if typ == DutyAttester && IsPQPartial(data.GetSignature()) {
+		var p PQPartial
+		if err := json.Unmarshal(data.GetData(), &p); err != nil {
+			return ParSignedData{}, errors.Wrap(err, "unmarshal pq partial")
+		}
+
+		if !bytes.Equal(p.Partial, data.GetSignature()) {
+			return ParSignedData{}, errors.New("pq partial signature mismatch")
+		}
+
+		return ParSignedData{SignedData: p, ShareIdx: int(data.GetShareIdx())}, nil
+	}
+
 	switch typ {
 	case DutyAttester:
 		var av VersionedAttestation

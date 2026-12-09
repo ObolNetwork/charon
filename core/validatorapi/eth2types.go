@@ -18,9 +18,16 @@ import (
 // errorResponse an error response from the beacon-node api.
 // See https://ethereum.github.io/beacon-APIs.
 type errorResponse struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code     int              `json:"code"`
+	Message  string           `json:"message"`
+	Failures []indexedFailure `json:"failures,omitempty"`
 	// TODO(corver): Maybe add stacktraces field for debugging.
+}
+
+// indexedFailure is a failed entry of a batch request.
+type indexedFailure struct {
+	Index   int    `json:"index"`
+	Message string `json:"message"`
 }
 
 // valIndexesJSON defines the request to the getAttesterDuties and getSyncCommitteeDuties endpoint.

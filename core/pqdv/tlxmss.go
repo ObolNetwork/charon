@@ -1,0 +1,244 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build pq
+
+package pqdv
+
+/*
+#cgo CFLAGS: -I${SRCDIR}/../../dkg/pq
+#cgo LDFLAGS: -ltlxmss -lm -ldl -lpthread
+#include <stdlib.h>
+#include "tlxmss.h"
+*/
+import "C"
+
+import (
+	"unsafe"
+
+	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+)
+
+// Supported is true when charon is built with the `pq` build tag and the tlxmss library.
+const Supported = true
+
+const errLen = 512
+
+// Signer is a handle on one operator's threshold leanXMSS key share with its public cache and leaf records, from the
+// signing steps of the tlxmss C ABI. A VC computes round-1 shares and round-2 outputs with it; charon only combines
+// and verifies with it (a cache-only handle is not in the C ABI yet).
+type Signer struct {
+	h         *C.TlxmssSigner
+	id        int
+	threshold int
+	operators int
+	publicKey [32]byte
+	ranges    []dvlayout.Range
+}
+
+// OpenSigner loads a keystore with its public cache; records is the directory of the operator's leaf records.
+func OpenSigner(keystore, password, cache, records string) (*Signer, error) {
+	cs := []*C.char{C.CString(keystore), C.CString(password), C.CString(cache), C.CString(records)}
+	defer func() {
+		for _, c := range cs {
+			C.free(unsafe.Pointer(c))
+		}
+	}()
+
+	var (
+		h   *C.TlxmssSigner
+		buf = make([]byte, errLen)
+	)
+
+	//nolint:gocritic // cgo expands the call, a false dupSubExpr.
+	if code := C.tlxmss_signer_open(cs[0], cs[1], cs[2], cs[3], &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return nil, ffiError(code, buf)
+	}
+
+	var id, t, n, leaves C.uint32_t
+
+	s := &Signer{h: h}
+	if code := C.tlxmss_signer_info(h, &id, &t, &n, &leaves, (*C.uint8_t)(&s.publicKey[0]), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_signer_free(h)
+		return nil, ffiError(code, buf)
+	}
+
+	var (
+		ranges [dvlayout.MaxRanges]C.TlxmssRange
+		count  C.size_t
+	)
+
+	if code := C.tlxmss_signer_ranges(h, &ranges[0], C.size_t(len(ranges)), &count, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_signer_free(h)
+		return nil, ffiError(code, buf)
+	}
+
+	for _, r := range ranges[:count] {
+		s.ranges = append(s.ranges, dvlayout.Range{First: uint32(r.first), Last: uint32(r.last)})
+	}
+
+	s.id, s.threshold, s.operators = int(id), int(t), int(n)
+
+	return s, nil
+}
+
+// Close frees the handle.
+func (s *Signer) Close() {
+	C.tlxmss_signer_free(s.h)
+	s.h = nil
+}
+
+// Index returns the 0-based operator index of the key share.
+func (s *Signer) Index() int { return s.id }
+
+// Threshold returns t.
+func (s *Signer) Threshold() int { return s.threshold }
+
+// Operators returns n.
+func (s *Signer) Operators() int { return s.operators }
+
+// PublicKey returns the 32-byte group public key.
+func (s *Signer) PublicKey() [32]byte { return s.publicKey }
+
+// Ranges returns the leaf ranges of the key.
+func (s *Signer) Ranges() []dvlayout.Range { return s.ranges }
+
+// Round1Share returns this operator's round-1 share of rho at leaf for the quorum, masked under the context.
+func (s *Signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([ShareSize]byte, error) {
+	var (
+		share [ShareSize]byte
+		buf   = make([]byte, errLen)
+		q     = cquorum(quorum)
+	)
+
+	code := C.tlxmss_round1_share(s.h, C.uint32_t(leaf), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&context[0]), (*C.uint8_t)(&share[0]), cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return share, ffiError(code, buf)
+	}
+
+	return share, nil
+}
+
+// CombineRound1 returns rho from the quorum's round-1 shares, in quorum order, checked against the commitment c_e.
+func (s *Signer) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]byte) ([ShareSize]byte, error) {
+	var (
+		rho  [ShareSize]byte
+		buf  = make([]byte, errLen)
+		q    = cquorum(quorum)
+		flat = make([]byte, 0, ShareSize*len(shares))
+	)
+
+	for _, share := range shares {
+		flat = append(flat, share[:]...)
+	}
+
+	if len(flat) == 0 {
+		return rho, errors.New("no shares")
+	}
+
+	code := C.tlxmss_combine_round1(s.h, C.uint32_t(leaf), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&flat[0]), (*C.uint8_t)(&rho[0]), cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return rho, ffiError(code, buf)
+	}
+
+	return rho, nil
+}
+
+// Round2Shares returns this operator's round-2 output for root at leaf in the quorum, 16 bytes per opened chain. It
+// first records (leaf, root) durably and refuses another root at a used leaf (ErrRefused).
+func (s *Signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte) ([]byte, error) {
+	var (
+		out    = make([]byte, C.TLXMSS_ROUND2_MAX)
+		outLen C.size_t
+		buf    = make([]byte, errLen)
+		q      = cquorum(quorum)
+	)
+
+	code := C.tlxmss_round2_shares(s.h, C.uint32_t(leaf), (*C.uint8_t)(&root[0]), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&rho[0]), (*C.uint8_t)(&out[0]), C.size_t(len(out)), &outLen, cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return nil, ffiError(code, buf)
+	}
+
+	return out[:outLen], nil
+}
+
+// CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 outputs, in quorum order.
+func (s *Signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
+	var (
+		sig  [SignatureSize]byte
+		buf  = make([]byte, errLen)
+		q    = cquorum(quorum)
+		flat []byte
+	)
+
+	if len(shares) != len(quorum) || len(shares) == 0 {
+		return sig, errors.New("one share per quorum member")
+	}
+
+	for _, share := range shares {
+		if len(share) != len(shares[0]) || len(share) == 0 {
+			return sig, errors.New("invalid round-2 output lengths")
+		}
+
+		flat = append(flat, share...)
+	}
+
+	code := C.tlxmss_combine_round2(s.h, C.uint32_t(leaf), (*C.uint8_t)(&root[0]), unsafe.SliceData(q), C.size_t(len(q)),
+		(*C.uint8_t)(&rho[0]), (*C.uint8_t)(&flat[0]), C.size_t(len(shares[0])), (*C.uint8_t)(&sig[0]), cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return sig, ffiError(code, buf)
+	}
+
+	return sig, nil
+}
+
+// Verify checks a leanXMSS signature with the unmodified leanVM verifier.
+func Verify(pubkey, msg [32]byte, sig []byte) bool {
+	if len(sig) == 0 {
+		return false
+	}
+
+	return C.tlxmss_verify((*C.uint8_t)(&pubkey[0]), (*C.uint8_t)(&msg[0]), (*C.uint8_t)(&sig[0]), C.size_t(len(sig))) == 1
+}
+
+func ffiError(code C.int, buf []byte) error {
+	n := 0
+	for n < len(buf) && buf[n] != 0 {
+		n++
+	}
+
+	msg := string(buf[:n])
+
+	switch code {
+	case C.TLXMSS_REFUSED:
+		return errors.Wrap(ErrRefused, msg)
+	case C.TLXMSS_INVALID:
+		return errors.New("tlxmss invalid argument: " + msg)
+	case C.TLXMSS_FAILED:
+		return errors.New("tlxmss failed: " + msg)
+	case C.TLXMSS_LOAD:
+		return errors.New("tlxmss load: " + msg)
+	case C.TLXMSS_BUFFER:
+		return errors.New("tlxmss buffer: " + msg)
+	case C.TLXMSS_PANIC:
+		return errors.New("tlxmss panic: " + msg)
+	default:
+		return errors.New("tlxmss unknown error: " + msg)
+	}
+}
+
+func cquorum(quorum []int) []C.uint32_t {
+	q := make([]C.uint32_t, len(quorum))
+	for i, j := range quorum {
+		q[i] = C.uint32_t(j)
+	}
+
+	return q
+}
+
+func cbuf(buf []byte) *C.char {
+	return (*C.char)(unsafe.Pointer(&buf[0]))
+}
