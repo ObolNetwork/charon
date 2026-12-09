@@ -70,6 +70,7 @@ func New() *cobra.Command {
 			),
 			newPQCmd(
 				newPQDKGCmd(pq.Run),
+				newPQTestCmd(pq.RunCheck),
 			),
 			newTestCmd(
 				newTestAllCmd(runTestAll),

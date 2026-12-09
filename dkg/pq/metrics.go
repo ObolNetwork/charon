@@ -82,4 +82,46 @@ var (
 		Name:      "failures_total",
 		Help:      "PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch.",
 	}, []string{"reason"})
+
+	testRTTGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "rtt_seconds",
+		Help:      "Round-trip time to each peer measured by charon alpha pq test, by stat: min, median, p90.",
+	}, []string{"peer", "stat"})
+
+	testUploadGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "upload_bytes_per_second",
+		Help:      "Throughput to each peer measured by charon alpha pq test, with all links busy.",
+	}, []string{"peer"})
+
+	testDownloadGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "download_bytes_per_second",
+		Help:      "Throughput from each peer measured by charon alpha pq test, with all links busy.",
+	}, []string{"peer"})
+
+	testDirectGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "direct",
+		Help:      "Set to 1 if charon alpha pq test reached the peer over a direct connection, 0 if only via a relay.",
+	}, []string{"peer"})
+
+	testEstimateGauge = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "estimated_ceremony_seconds",
+		Help:      "PQ key ceremony time estimated by charon alpha pq test.",
+	})
+
+	testGoGauge = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "pq",
+		Subsystem: "test",
+		Name:      "go",
+		Help:      "Set to 1 if charon alpha pq test found the links fit for the planned PQ key ceremony, else 0.",
+	})
 )

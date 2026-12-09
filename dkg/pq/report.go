@@ -74,7 +74,7 @@ func newReportHost() ReportHost {
 	return ReportHost{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, CPUs: runtime.NumCPU()}
 }
 
-func writeReport(path string, report Report) error {
+func writeReport(path string, report any) error {
 	b, err := json.MarshalIndent(report, "", " ")
 	if err != nil {
 		return errors.Wrap(err, "marshal report")

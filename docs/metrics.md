@@ -161,6 +161,12 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `pq_dkg_sent_bytes_total` | Counter | Bytes of PQ DKG frames sent to each peer, headers included. | `peer` |
 | `pq_dkg_validators` | Gauge | Validators of the PQ key ceremonies. |  |
 | `pq_dkg_validators_done` | Gauge | Validators whose PQ key ceremony finished. |  |
+| `pq_test_direct` | Gauge | Set to 1 if charon alpha pq test reached the peer over a direct connection, 0 if only via a relay. | `peer` |
+| `pq_test_download_bytes_per_second` | Gauge | Throughput from each peer measured by charon alpha pq test, with all links busy. | `peer` |
+| `pq_test_estimated_ceremony_seconds` | Gauge | PQ key ceremony time estimated by charon alpha pq test. |  |
+| `pq_test_go` | Gauge | Set to 1 if charon alpha pq test found the links fit for the planned PQ key ceremony, else 0. |  |
+| `pq_test_rtt_seconds` | Gauge | Round-trip time to each peer measured by charon alpha pq test, by stat: min, median, p90. | `peer, stat` |
+| `pq_test_upload_bytes_per_second` | Gauge | Throughput to each peer measured by charon alpha pq test, with all links busy. | `peer` |
 | `relay_p2p_active_connections` | Gauge | Current number of active connections by peer and cluster | `peer, peer_cluster` |
 | `relay_p2p_connection_total` | Counter | Total number of new connections by peer and cluster | `peer, peer_cluster` |
 | `relay_p2p_network_receive_bytes_total` | Counter | Total number of network bytes received from the peer and cluster | `peer, peer_cluster` |
