@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -276,4 +278,41 @@ func readLock(path string) (Lock, error) {
 	}
 
 	return lock, verifyLock(lock)
+}
+
+// ReadLock reads a PQ cluster lock and verifies its lock hash and every operator's signature over it. Import a key
+// only with the pin of a lock read this way (LockValidator.Pin).
+func ReadLock(path string) (Lock, error) {
+	return readLock(path)
+}
+
+// Pin returns the fields of the validator's key that the lock commits to, for pqdv.OpenCombiner and pqdv.OpenSigner.
+func (v LockValidator) Pin() (pqdv.Pin, error) {
+	if v.Scheme != scheme {
+		return pqdv.Pin{}, errors.New("not a tlxmss key", z.Str("scheme", v.Scheme))
+	}
+
+	pubkey, err := hex.DecodeString(strings.TrimPrefix(v.XMSSPubKey, "0x"))
+	if err != nil || len(pubkey) != 32 {
+		return pqdv.Pin{}, errors.New("invalid xmss_pubkey in lock")
+	}
+
+	sum, err := hex.DecodeString(strings.TrimPrefix(v.CacheSHA256, "0x"))
+	if err != nil || len(sum) != 32 {
+		return pqdv.Pin{}, errors.New("invalid cache_sha256 in lock")
+	}
+
+	if len(v.Leaves) == 0 {
+		return pqdv.Pin{}, errors.New("lock validator without leaves")
+	}
+
+	return pqdv.Pin{
+		PublicKey:   [32]byte(pubkey),
+		CacheSHA256: [32]byte(sum),
+		Threshold:   v.Threshold,
+		Operators:   v.Operators,
+		Ranges:      slices.Clone(v.Leaves),
+		Layout:      v.Layout,
+		AnchorEpoch: v.AnchorEpoch,
+	}, nil
 }

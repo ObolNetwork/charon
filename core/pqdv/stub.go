@@ -11,7 +11,7 @@ const Supported = false
 type Signer struct{}
 
 // OpenSigner returns ErrUnsupported without the `pq` build tag.
-func OpenSigner(_, _, _, _ string) (*Signer, error) {
+func OpenSigner(_, _, _, _ string, _ Pin) (*Signer, error) {
 	return nil, ErrUnsupported
 }
 
@@ -19,7 +19,7 @@ func OpenSigner(_, _, _, _ string) (*Signer, error) {
 type Combiner struct{}
 
 // OpenCombiner returns ErrUnsupported without the `pq` build tag.
-func OpenCombiner(_, _ string) (*Combiner, error) {
+func OpenCombiner(_, _ string, _ Pin) (*Combiner, error) {
 	return nil, ErrUnsupported
 }
 

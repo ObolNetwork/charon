@@ -94,3 +94,17 @@ func TestCanonical(t *testing.T) {
 func r(first, last uint32) dvlayout.Range {
 	return dvlayout.Range{First: first, Last: last}
 }
+
+func TestWithinRegion(t *testing.T) {
+	for r, want := range map[dvlayout.Range]bool{
+		{First: 0, Last: dvlayout.ReservedEnd - 1}:                              true,
+		{First: 0, Last: dvlayout.ReservedEnd}:                                  false,
+		{First: dvlayout.AttestationBase, Last: dvlayout.RareBase - 1}:          true,
+		{First: dvlayout.AttestationBase, Last: dvlayout.RareBase}:              false,
+		{First: dvlayout.ClassPTC.Base(), Last: dvlayout.ClassPTC.Base() + 10}:  true,
+		{First: dvlayout.ClassPTC.Base(), Last: dvlayout.ClassAggregate.Base()}: false,
+		{First: dvlayout.ReservedEnd, Last: dvlayout.ReservedEnd}:               false,
+	} {
+		require.Equal(t, want, dvlayout.WithinRegion(r), "%v", r)
+	}
+}

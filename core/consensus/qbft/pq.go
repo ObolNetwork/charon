@@ -29,9 +29,10 @@ const (
 type PQHook interface {
 	// CommitShares returns the round-1 shares to attach to this node's COMMIT of the round of the duty, or nil.
 	CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error)
-	// Decided is called with the decided round and the round-1 shares of the decided COMMITs (of that round and
-	// value) by peer index.
-	Decided(ctx context.Context, duty core.Duty, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
+	// Decided is called with the decided value hash and round and the round-1 shares of the decided COMMITs (of that
+	// round and value) by peer index. It is called only with a decision certificate (a quorum of COMMITs), so the
+	// hook may release post-decision (round-0) material for exactly this value hash.
+	Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
 }
 
 // RegisterPQHook registers the PQ signing hook.

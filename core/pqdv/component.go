@@ -42,8 +42,9 @@ type Config struct {
 	Layout dvlayout.Layout
 	// SlotsPerEpoch of the network.
 	SlotsPerEpoch uint64
-	// MaxRound is K: the VC posts round-1 shares for QBFT rounds 1..K; COMMITs of later rounds carry none.
-	MaxRound int
+	// Rounds overrides K per duty type (see DefaultRounds): the VC posts round-1 shares for rounds 0..K; COMMITs of
+	// rounds above K carry none.
+	Rounds map[core.DutyType]int
 	// Keys are the DVs by root public key.
 	Keys map[core.PubKey]ValidatorKey
 	// SigningRoot returns the signing root of attestation data (DOMAIN_BEACON_ATTESTER).
@@ -52,8 +53,10 @@ type Config struct {
 	Verify func(pubkey, msg [32]byte, sig []byte) bool
 	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares.
 	CurrentSlot func() uint64
-	// RhoWait bounds the wait of the selections header for a decision that is not yet combined.
+	// RhoWait bounds the wait of the selections header for rho after the decision.
 	RhoWait time.Duration
+	// Round0Timeout bounds the fetch of peers' round-0 shares after a decision; 0 is a slot (12 s).
+	Round0Timeout time.Duration
 }
 
 // Signed is a combined and verified leanXMSS signature of a DV.
@@ -74,8 +77,10 @@ type Selection struct {
 	Leaf    uint32
 	Rho     *[ShareSize]byte
 	Quorums []uint16
-	// Decided is the quorum whose COMMITs gave rho, 0 if none.
+	// Decided is the quorum whose shares gave rho, 0 if none.
 	Decided uint16
+	// Round0 is true when rho came from the post-decision (round-0) shares, not the decided COMMITs.
+	Round0 bool
 }
 
 type dutyKey struct {
@@ -90,8 +95,17 @@ type leafKey struct {
 
 // slotState is the signing state of the attester duty of a slot.
 type slotState struct {
-	decided    bool
-	done       chan struct{} // Closed once decided and rho combined (or failed).
+	// decided is set once this node holds the decision certificate (a quorum of COMMITs) of valueHash: from then on it
+	// may release its round-0 shares to a peer that decided the same value.
+	decided   bool
+	valueHash [32]byte
+	// resolved is closed once rho is formed for every selection, or the round-0 fetch gave up. It is separate from
+	// decided, so a node answers round-0 requests while it still waits for rho itself.
+	resolved   chan struct{}
+	fetching   bool
+	committers map[int]bool
+	// round0 holds the peers' round-0 shares by source and DV.
+	round0     map[int]map[core.PubKey][]byte
 	selections map[core.PubKey]Selection
 	roots      map[core.PubKey][32]byte
 	partials   map[core.PubKey]map[int]Partial
@@ -108,8 +122,15 @@ type Component struct {
 	broadcast func(ctx context.Context, duty core.Duty, set core.ParSignedDataSet) error
 	subs      []func(context.Context, Signed)
 
+	// fetchRound0 asks a peer (by 0-based operator index) for its round-0 shares; nil disables the fallback.
+	fetchRound0 func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error)
+	// bootSlot is the wall clock slot when the component started: it never attaches round >= 1 shares for an instance
+	// of this slot or earlier, which may have run before a restart.
+	bootSlot uint64
+	booted   bool
+
 	mu        sync.Mutex
-	shares    map[dutyKey][][]byte // Round r at index r-1: 16 bytes per quorum of this node.
+	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 16 bytes per quorum of this node, nil if absent.
 	leafSlots map[leafKey]uint64
 	slots     map[uint64]*slotState
 }
@@ -120,8 +141,31 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("unsupported pq cluster shape", z.Int("threshold", conf.Threshold), z.Int("operators", conf.Operators))
 	}
 
-	if conf.Index < 0 || conf.Index >= conf.Operators || conf.MaxRound < 1 || conf.SlotsPerEpoch == 0 {
+	if conf.Index < 0 || conf.Index >= conf.Operators || conf.SlotsPerEpoch == 0 {
 		return nil, errors.New("invalid pq config")
+	}
+
+	for typ, k := range conf.Rounds {
+		if k < 1 || k > maxRounds {
+			return nil, errors.New("invalid pq rounds", z.Any("duty", typ), z.Int("rounds", k))
+		}
+	}
+
+	// A key pinned from the signed lock must match the cluster shape and the layout.
+	for _, key := range conf.Keys {
+		pinned, ok := key.Key.(interface{ Pinned() Pin })
+		if !ok {
+			continue
+		}
+
+		pin := pinned.Pinned()
+		if pin.Threshold != conf.Threshold || pin.Operators != conf.Operators {
+			return nil, errors.New("pinned key shape differs from the cluster", z.Int("threshold", pin.Threshold), z.Int("operators", pin.Operators))
+		}
+
+		if err := pin.CheckLayout(conf.Layout); err != nil {
+			return nil, err
+		}
 	}
 
 	if conf.SigningRoot == nil || conf.Verify == nil {
@@ -130,6 +174,10 @@ func New(conf Config) (*Component, error) {
 
 	if conf.RhoWait == 0 {
 		conf.RhoWait = 300 * time.Millisecond
+	}
+
+	if conf.Round0Timeout == 0 {
+		conf.Round0Timeout = 12 * time.Second
 	}
 
 	c := &Component{
@@ -149,7 +197,32 @@ func New(conf Config) (*Component, error) {
 		c.quorums = append(c.quorums, Quorums(conf.Operators, conf.Threshold, i))
 	}
 
+	if conf.CurrentSlot != nil {
+		c.bootSlot, c.booted = conf.CurrentSlot(), true
+	}
+
 	return c, nil
+}
+
+// rounds returns K of a duty type.
+func (c *Component) rounds(typ core.DutyType) int {
+	if k, ok := c.conf.Rounds[typ]; ok {
+		return k
+	}
+
+	return DefaultRounds(typ)
+}
+
+// restarted returns true for an instance that may have run before this node (re)started: a slot at or before the boot
+// slot. Such an instance never gets round >= 1 shares from this node, so a restart cannot reopen a decided instance
+// with fresh randomness shares; it may still observe the decision and combine via round 0.
+func (c *Component) restarted(slot uint64) bool {
+	return c.booted && slot <= c.bootSlot
+}
+
+// RegisterRound0 registers the function that fetches a peer's round-0 shares (see Round0Protocol).
+func (c *Component) RegisterRound0(fn func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error)) {
+	c.fetchRound0 = fn
 }
 
 // RegisterBroadcast registers the function that sends this node's partials to its peers (parsigex Broadcast).
@@ -177,7 +250,9 @@ func (c *Component) slot(slot uint64) *slotState {
 	s, ok := c.slots[slot]
 	if !ok {
 		s = &slotState{
-			done:       make(chan struct{}),
+			resolved:   make(chan struct{}),
+			committers: make(map[int]bool),
+			round0:     make(map[int]map[core.PubKey][]byte),
 			selections: make(map[core.PubKey]Selection),
 			roots:      make(map[core.PubKey][32]byte),
 			partials:   make(map[core.PubKey]map[int]Partial),
@@ -195,8 +270,10 @@ type SharesEntry struct {
 	Duty           string `json:"duty"`
 	Slot           string `json:"slot"`
 	LeafIndex      string `json:"leaf_index"`
-	// RandomnessShares holds, for QBFT rounds 1..K at index r-1, the 16-byte shares of every quorum that contains the
-	// operator, in ascending order of the quorum bitmask, under Round1Context(context, ATTESTATION, slot, r).
+	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 16-byte
+	// shares of every quorum that contains the operator, in ascending order of the quorum bitmask, under
+	// Round1Context(context, ATTESTATION, slot, r). A just-in-time entry after a selection without rho holds round 0
+	// only.
 	RandomnessShares []string `json:"randomness_shares"`
 }
 
@@ -266,8 +343,10 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	q1 := len(c.quorums[c.conf.Index])
-	if len(e.RandomnessShares) != c.conf.MaxRound {
-		return codeBadShares, "expected " + strconv.Itoa(c.conf.MaxRound) + " rounds"
+	k := c.rounds(core.DutyAttester)
+
+	if n := len(e.RandomnessShares); n != k+1 && n != 1 {
+		return codeBadShares, "expected " + strconv.Itoa(k+1) + " rounds (0.." + strconv.Itoa(k) + "), or round 0 alone"
 	}
 
 	rounds := make([][]byte, 0, len(e.RandomnessShares))
@@ -281,11 +360,24 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		rounds = append(rounds, b)
 	}
 
+	// Round >= 1 shares of an instance that may have run before this node restarted are kept as round 0 only.
+	if c.restarted(slot) {
+		rounds = rounds[:1]
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if s, ok := c.slots[slot]; ok && s.decided {
-		return codeLate, "duty already decided"
+	s, decided := c.slots[slot]
+	decided = decided && s.decided
+
+	if decided {
+		// After the decision only round 0 matters, and only while rho is missing.
+		if sel, ok := s.selections[pubkey]; ok && sel.Rho != nil {
+			return codeLate, "duty already decided"
+		}
+
+		rounds = rounds[:1]
 	}
 
 	// A leaf signs one duty: refuse shares of another slot at a leaf bound to a slot.
@@ -295,25 +387,55 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	dk := dutyKey{pubkey: pubkey, slot: slot}
-	if stored, ok := c.shares[dk]; ok {
-		for r := range stored {
-			if !bytes.Equal(stored[r], rounds[r]) {
-				return codeConflict, "different shares stored"
+	stored, ok := c.shares[dk]
+
+	if ok {
+		// Per round: a round present in both must be identical.
+		added := false
+
+		for r := range rounds {
+			switch {
+			case r < len(stored) && stored[r] != nil:
+				if !bytes.Equal(stored[r], rounds[r]) {
+					return codeConflict, "different shares stored"
+				}
+			case decided && r > 0:
+			default:
+				for len(stored) <= r {
+					stored = append(stored, nil)
+				}
+
+				stored[r] = rounds[r]
+				added = true
 			}
 		}
 
-		return codeDuplicate, ""
+		c.shares[dk] = stored
+
+		if !added {
+			return codeDuplicate, ""
+		}
+	} else {
+		c.leafSlots[lk] = slot
+		c.shares[dk] = rounds
 	}
 
-	c.leafSlots[lk] = slot
-	c.shares[dk] = rounds
+	if decided {
+		// A just-in-time round-0 post for a decided duty without rho: retry rho now.
+		if _, ok := s.selections[pubkey]; !ok {
+			s.selections[pubkey] = Selection{PubKey: pubkey, Index: c.conf.Keys[pubkey].Index, Leaf: want, Quorums: c.preference(0, s.committers)}
+		}
+
+		c.startRound0Unsafe(slot, s)
+	}
 
 	return "", ""
 }
 
-// CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT.
+// CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT. Round 0 never
+// rides on a COMMIT, nor does any round of an instance that may have run before a restart.
 func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
-	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.conf.MaxRound) {
+	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.restarted(duty.Slot) {
 		return nil, nil
 	}
 
@@ -323,11 +445,11 @@ func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64)
 	var resp []*pbv1.QBFTPQRound1
 
 	for dk, rounds := range c.shares {
-		if dk.slot != duty.Slot {
+		if dk.slot != duty.Slot || int(round) >= len(rounds) || rounds[round] == nil {
 			continue
 		}
 
-		resp = append(resp, &pbv1.QBFTPQRound1{Pubkey: []byte(dk.pubkey), Shares: bytes.Clone(rounds[round-1])})
+		resp = append(resp, &pbv1.QBFTPQRound1{Pubkey: []byte(dk.pubkey), Shares: bytes.Clone(rounds[round])})
 	}
 
 	slices.SortFunc(resp, func(a, b *pbv1.QBFTPQRound1) int { return bytes.Compare(a.GetPubkey(), b.GetPubkey()) })
@@ -335,8 +457,9 @@ func (c *Component) CommitShares(_ context.Context, duty core.Duty, round int64)
 	return resp, nil
 }
 
-// Decided implements the consensus PQHook: it combines each DV's rho from the round-1 shares of the decided COMMITs.
-func (c *Component) Decided(ctx context.Context, duty core.Duty, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+// Decided implements the consensus PQHook: it combines each DV's rho from the round-1 shares of the decided COMMITs,
+// and falls back to the peers' round-0 shares for the DVs whose rho does not form.
+func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if duty.Type != core.DutyAttester {
 		return
 	}
@@ -372,6 +495,8 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, round int64, co
 		return
 	}
 
+	s.decided, s.valueHash, s.committers = true, valueHash, committers
+
 	for pubkey, key := range c.conf.Keys {
 		// A DV with no shares here or in the commits does not attest in this slot.
 		if _, ok := c.shares[dutyKey{pubkey: pubkey, slot: duty.Slot}]; !ok && !anyShares(bySource, pubkey) {
@@ -382,7 +507,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, round int64, co
 
 		rho, set, err := c.combineRho(key.Key, leaf, pubkey, bySource)
 		if err != nil {
-			log.Warn(ctx, "No PQ rho from the decided commits", err, z.Any("pubkey", pubkey), z.I64("round", round))
+			log.Debug(ctx, "No PQ rho from the decided commits, falling back to round 0", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
 		} else {
 			sel.Rho, sel.Decided = &rho, set
 		}
@@ -391,17 +516,245 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, round int64, co
 		s.selections[pubkey] = sel
 	}
 
-	// Round >= 1 shares are not needed after the decision.
-	for dk := range c.shares {
-		if dk.slot == duty.Slot {
-			delete(c.shares, dk)
+	// Round >= 1 shares are not needed after the decision. Round 0 stays until the slot is pruned, also once this node
+	// has rho: a peer that decided the same value may still need it.
+	for dk, rounds := range c.shares {
+		if dk.slot == duty.Slot && len(rounds) > 1 {
+			c.shares[dk] = rounds[:1]
 		}
 	}
 
-	s.decided = true
-	close(s.done)
+	c.startRound0Unsafe(duty.Slot, s)
 
 	c.pruneUnsafe(duty.Slot)
+}
+
+// pendingUnsafe returns the DVs of a decided slot without rho; the caller holds the lock.
+func pendingUnsafe(s *slotState) []core.PubKey {
+	var resp []core.PubKey
+
+	for pubkey, sel := range s.selections {
+		if sel.Rho == nil {
+			resp = append(resp, pubkey)
+		}
+	}
+
+	slices.Sort(resp)
+
+	return resp
+}
+
+// startRound0Unsafe resolves the DVs of a decided slot without rho from round-0 shares: its own (posted by its VC) and
+// its peers' (fetched while they hold a certificate for the same value). It closes resolved once every DV has rho or
+// the fetch gives up. The caller holds the lock.
+func (c *Component) startRound0Unsafe(slot uint64, s *slotState) {
+	if len(pendingUnsafe(s)) == 0 {
+		closeOnce(s.resolved)
+		return
+	}
+
+	if s.fetching {
+		return
+	}
+
+	s.fetching = true
+
+	go c.fetchRound0Loop(slot, s)
+}
+
+func closeOnce(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
+// fetchRound0Loop asks the peers for their round-0 shares until every DV of the slot has rho or Round0Timeout passes.
+// It never holds the lock while fetching or combining.
+func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.conf.Round0Timeout)
+	defer cancel()
+
+	defer func() {
+		c.mu.Lock()
+		s.fetching = false
+		closeOnce(s.resolved)
+		c.mu.Unlock()
+	}()
+
+	duty := core.NewAttesterDuty(slot)
+
+	for {
+		if c.combineRound0(ctx, slot, s) {
+			return
+		}
+
+		c.mu.Lock()
+		pending := pendingUnsafe(s)
+		req := &pbv1.QBFTPQRound0Request{Duty: &pbv1.Duty{Slot: slot, Type: int32(duty.Type)}, ValueHash: bytes.Clone(s.valueHash[:])}
+		c.mu.Unlock()
+
+		for _, pubkey := range pending {
+			req.Pubkeys = append(req.Pubkeys, []byte(pubkey))
+		}
+
+		if c.fetchRound0 != nil {
+			var wg sync.WaitGroup
+
+			for peer := range c.conf.Operators {
+				if peer == c.conf.Index {
+					continue
+				}
+
+				wg.Go(func() {
+					resp, err := c.fetchRound0(ctx, peer, req)
+					if err != nil || !resp.GetDecided() {
+						return
+					}
+
+					c.storeRound0(s, peer, resp.GetShares())
+				})
+			}
+
+			wg.Wait()
+		}
+
+		if c.combineRound0(ctx, slot, s) {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			log.Warn(ctx, "No PQ rho from round 0", nil, z.U64("slot", slot), z.Int("pending", len(pending)))
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// storeRound0 stores a peer's round-0 shares of the DVs that are still pending.
+func (c *Component) storeRound0(s *slotState, peer int, entries []*pbv1.QBFTPQRound1) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if s.round0[peer] == nil {
+		s.round0[peer] = make(map[core.PubKey][]byte)
+	}
+
+	for _, e := range entries {
+		pubkey := core.PubKey(e.GetPubkey())
+		if _, ok := s.selections[pubkey]; !ok || len(e.GetShares()) == 0 || len(e.GetShares()) > maxQuorumShares {
+			continue
+		}
+
+		s.round0[peer][pubkey] = bytes.Clone(e.GetShares())
+	}
+}
+
+// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 16 bytes for each of at most 128 quorums.
+const maxQuorumShares = ShareSize * 128
+
+// combineRound0 tries to form rho of the pending DVs from the round-0 shares held; true once none is pending.
+func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState) bool {
+	c.mu.Lock()
+
+	pending := pendingUnsafe(s)
+	bySource := make(map[int]map[core.PubKey][]byte)
+
+	for peer, m := range s.round0 {
+		bySource[peer] = make(map[core.PubKey][]byte)
+		for pubkey, b := range m {
+			bySource[peer][pubkey] = b
+		}
+	}
+
+	own := make(map[core.PubKey][]byte)
+
+	for _, pubkey := range pending {
+		if rounds := c.shares[dutyKey{pubkey: pubkey, slot: slot}]; len(rounds) > 0 && rounds[0] != nil {
+			own[pubkey] = rounds[0]
+		}
+	}
+
+	bySource[c.conf.Index] = own
+	c.mu.Unlock()
+
+	if len(pending) == 0 {
+		return true
+	}
+
+	leaf, err := c.leaf(slot)
+	if err != nil {
+		return false
+	}
+
+	formed := make(map[core.PubKey]Selection)
+
+	for _, pubkey := range pending {
+		rho, set, err := c.combineRho(c.conf.Keys[pubkey].Key, leaf, pubkey, bySource)
+		if err != nil {
+			continue
+		}
+
+		formed[pubkey] = Selection{Rho: &rho, Decided: set}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for pubkey, f := range formed {
+		sel := s.selections[pubkey]
+		if sel.Rho != nil {
+			continue
+		}
+
+		sel.Rho, sel.Decided, sel.Round0 = f.Rho, f.Decided, true
+		sel.Quorums = c.preference(f.Decided, s.committers)
+		s.selections[pubkey] = sel
+
+		log.Debug(ctx, "PQ rho from round 0", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))
+	}
+
+	if len(pendingUnsafe(s)) == 0 {
+		closeOnce(s.resolved)
+		return true
+	}
+
+	return false
+}
+
+// HandleRound0 answers a peer's round-0 request (peer is its 0-based operator index): this node's VC round-0 shares
+// of the requested DVs, only if this node holds the decision certificate of the duty for the same value hash. It never
+// answers on the requester's word: an undecided instance, or one decided for another value, gets decided=false.
+func (c *Component) HandleRound0(_ context.Context, peer int, req *pbv1.QBFTPQRound0Request) *pbv1.QBFTPQRound0Response {
+	resp := &pbv1.QBFTPQRound0Response{}
+
+	if peer < 0 || peer >= c.conf.Operators || peer == c.conf.Index || req.GetDuty() == nil ||
+		core.DutyType(req.GetDuty().GetType()) != core.DutyAttester || len(req.GetPubkeys()) > len(c.conf.Keys) {
+		return resp
+	}
+
+	slot := req.GetDuty().GetSlot()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	s, ok := c.slots[slot]
+	if !ok || !s.decided || !bytes.Equal(s.valueHash[:], req.GetValueHash()) {
+		return resp
+	}
+
+	resp.Decided = true
+
+	for _, pk := range req.GetPubkeys() {
+		pubkey := core.PubKey(pk)
+		if rounds := c.shares[dutyKey{pubkey: pubkey, slot: slot}]; len(rounds) > 0 && rounds[0] != nil {
+			resp.Shares = append(resp.Shares, &pbv1.QBFTPQRound1{Pubkey: bytes.Clone(pk), Shares: bytes.Clone(rounds[0])})
+		}
+	}
+
+	return resp
 }
 
 // pruneUnsafe drops the state of slots more than two epochs before slot; the caller holds the lock.
@@ -587,17 +940,17 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64) (string, e
 	return string(b), nil
 }
 
-// Selections returns the selections of the DVs of a slot, sorted by validator index, waiting up to RhoWait for the
-// decision.
+// Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait for rho
+// of every DV (from the COMMITs or round 0); after that it returns the decided selections as they are, some without
+// rho, or none if the duty has not decided.
 func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, error) {
 	c.mu.Lock()
-	done := c.slot(slot).done
+	resolved := c.slot(slot).resolved
 	c.mu.Unlock()
 
 	select {
-	case <-done:
+	case <-resolved:
 	case <-time.After(c.conf.RhoWait):
-		return nil, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -605,8 +958,13 @@ func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, e
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	s := c.slots[slot]
+	if s == nil || !s.decided {
+		return nil, nil
+	}
+
 	var resp []Selection
-	for _, sel := range c.slots[slot].selections {
+	for _, sel := range s.selections {
 		resp = append(resp, sel)
 	}
 
@@ -730,17 +1088,20 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 		}
 	}
 
-	if prev, ok := s.partials[pubkey][c.conf.Index]; ok {
+	// Partial blocks are keyed by (leaf, root, sender, quorum): the root is the decided one (checked above) and the leaf
+	// the decided leaf. A repeat of known blocks is a duplicate, a block for a new quorum is a supplementary partial,
+	// a different block for a known quorum is a conflict.
+	added, err := c.mergePartialUnsafe(s, pubkey, partial)
+	if err != nil {
 		c.mu.Unlock()
-
-		if prevSig, _ := EncodePartial(prev); bytes.Equal(prevSig, sig) {
-			return codeDuplicate, ""
-		}
-
-		return codeConflict, "another partial stored"
+		return codeConflict, err.Error()
 	}
 
-	c.storePartial(s, pubkey, partial)
+	if !added {
+		c.mu.Unlock()
+		return codeDuplicate, ""
+	}
+
 	c.mu.Unlock()
 
 	set := core.ParSignedDataSet{pubkey: core.ParSignedData{SignedData: core.PQPartial{Root: root, Partial: sig}, ShareIdx: c.conf.Index + 1}}
@@ -753,13 +1114,45 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 	return "", ""
 }
 
-// storePartial stores a partial; the caller holds the lock.
-func (c *Component) storePartial(s *slotState, pubkey core.PubKey, p Partial) {
+// mergePartialUnsafe merges the blocks of a partial into the stored blocks of its sender, keyed by quorum. It returns
+// whether a new block was added, or an error for another leaf, another chain count (another codeword) or a different
+// block for a stored quorum. The caller holds the lock.
+func (*Component) mergePartialUnsafe(s *slotState, pubkey core.PubKey, p Partial) (bool, error) {
 	if s.partials[pubkey] == nil {
 		s.partials[pubkey] = make(map[int]Partial)
 	}
 
-	s.partials[pubkey][p.Operator] = p
+	prev, ok := s.partials[pubkey][p.Operator]
+	if !ok {
+		s.partials[pubkey][p.Operator] = p
+		return true, nil
+	}
+
+	if prev.Leaf != p.Leaf || prev.Chains != p.Chains {
+		return false, errors.New("partial for another leaf or codeword stored")
+	}
+
+	merged := prev
+	merged.Blocks = slices.Clone(prev.Blocks)
+	added := false
+
+	for _, b := range p.Blocks {
+		known, ok := prev.Block(b.Quorum)
+		if !ok {
+			merged.Blocks = append(merged.Blocks, b)
+			added = true
+
+			continue
+		}
+
+		if !bytes.Equal(known, b.Shares) {
+			return false, errors.New("another block stored for the quorum", z.U64("quorum", uint64(b.Quorum)))
+		}
+	}
+
+	s.partials[pubkey][p.Operator] = merged
+
+	return added, nil
 }
 
 // HandlePeerPartials is a parsigex subscriber: it stores the PQ partials of a peer and combines. Other data is
@@ -787,11 +1180,21 @@ func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set 
 		c.mu.Lock()
 
 		s := c.slot(duty.Slot)
-		if _, ok := s.partials[pubkey][partial.Operator]; !ok {
-			c.storePartial(s, pubkey, partial)
+
+		// A peer's partial signs the root its node derived from the decided value; once this node has decided, refuse
+		// one for another root (the combine would fail anyway, this names the fault).
+		if root, ok := s.roots[pubkey]; ok && root != pq.Root {
+			c.mu.Unlock()
+			return errors.New("pq partial signs another root than the decided one", z.Int("share_idx", data.ShareIdx))
 		}
 
+		_, err = c.mergePartialUnsafe(s, pubkey, partial)
+
 		c.mu.Unlock()
+
+		if err != nil {
+			return errors.Wrap(err, "pq partial from peer", z.Int("share_idx", data.ShareIdx))
+		}
 
 		c.tryCombine(ctx, duty, pubkey)
 	}

@@ -16,7 +16,7 @@
  *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 1,556 bytes, verified.
  *
  * Combining needs no secret. A host that only combines, such as a DV client next to the validator clients that hold the
- * shares, opens a TlxmssCombiner (tlxmss_combiner_open) from the public cache and the clear fields of a keystore (or
+ * shares, opens a TlxmssCombiner (tlxmss_combiner_open_pinned) from the public cache and the clear fields of a keystore (or
  * of its public part, the keystore without `crypto`): it takes no password, never reads `crypto`, and checks rho,
  * combines both rounds and verifies exactly as a signer does, with the same results.
  */
@@ -50,8 +50,37 @@ typedef struct TlxmssRange {
     uint32_t last;
 } TlxmssRange;
 
+/* The fields of a key that the operator-signed cluster lock pins: the group public key, the SHA-256 of the public
+ * cache, the shape and the leaf ranges (canonical or not). A keystore's own cache_checksum only shows that the keystore
+ * and the cache came together; the pin shows they are the ones the operators agreed at the ceremony. */
+typedef struct TlxmssPin {
+    uint8_t public_key[32];
+    uint8_t cache_sha256[32];
+    uint32_t threshold;
+    uint32_t operators;
+    const TlxmssRange *ranges;
+    size_t range_count;
+} TlxmssPin;
+
+/* Opens a key share without a pin: for ceremony tooling that checks its own output before a lock exists. A validator
+ * client imports with tlxmss_signer_open_pinned. */
 int tlxmss_signer_open(const char *keystore, const char *password, const char *cache, const char *records,
                        TlxmssSigner **out, char *err, size_t err_len);
+
+/* As tlxmss_signer_open, after checking the clear fields of the keystore against `expected` (not null): TLXMSS_LOAD if
+ * any differs.
+ *
+ * The leaf records in `records` are a leaf guard per range of the key (src/guard.rs): a base, a window of 64 leaves
+ * above it with the root of each used leaf, and the last (leaf, root), constant size, written and synced (file and
+ * directory) before tlxmss_round2_shares releases anything. Leaves of a range may complete out of order within the
+ * window; a leaf below the window, or a used leaf with another root, is TLXMSS_REFUSED; an identical re-sign is
+ * allowed. One handle holds a records directory at a time (a second open is TLXMSS_LOAD). */
+int tlxmss_signer_open_pinned(const char *keystore, const char *password, const char *cache, const char *records,
+                              const TlxmssPin *expected, TlxmssSigner **out, char *err, size_t err_len);
+
+/* Raises the base of the leaf guard of the range of `floor` to `floor`, durably (a fresh-start floor); it never lowers
+ * a base. TLXMSS_REFUSED for a leaf with no key. */
+int tlxmss_signer_raise_floor(const TlxmssSigner *signer, uint32_t floor, char *err, size_t err_len);
 
 void tlxmss_signer_free(TlxmssSigner *signer);
 
@@ -85,12 +114,15 @@ int tlxmss_combine_round2(const TlxmssSigner *signer, uint32_t leaf, const uint8
  *
  * `public` is the path of a keystore JSON or of its public part. Only the clear fields `version`, `scheme`, `pubkey`,
  * `threshold`, `operators`, `leaves` and `cache_checksum` are read; `crypto` may be absent or anything, and `index` is
- * not needed. The SHA-256 of `cache` must be `cache_checksum`, its chain ends must give the root of `pubkey`, and its
- * leaves must be `leaves` (TLXMSS_LOAD otherwise). Any operator's keystore of a key gives the same combiner.
+ * not needed. They must equal `expected` (not null), the pin of the key in the operator-signed cluster lock. The SHA-256
+ * of `cache` must be the pinned checksum, its chain ends must give the root of `pubkey`, and its leaves must be
+ * `leaves` (TLXMSS_LOAD otherwise). Any operator's keystore of a key gives the same combiner. There is no unpinned
+ * combiner open.
  */
 typedef struct TlxmssCombiner TlxmssCombiner;
 
-int tlxmss_combiner_open(const char *public_json, const char *cache, TlxmssCombiner **out, char *err, size_t err_len);
+int tlxmss_combiner_open_pinned(const char *public_json, const char *cache, const TlxmssPin *expected,
+                                TlxmssCombiner **out, char *err, size_t err_len);
 
 void tlxmss_combiner_free(TlxmssCombiner *combiner);
 

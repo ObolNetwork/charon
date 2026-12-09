@@ -7,6 +7,7 @@ package pqdv_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,11 +73,49 @@ const (
 // charon's combiner gets.
 type keyFiles struct {
 	keystore, password, cache, public string
+	// pin is the key's entry of the operator-signed PQ cluster lock, read back and verified.
+	pin pqdv.Pin
+}
+
+// sharedKeys caches the DKG output across the tests of the package: one ceremony is minutes under -race.
+var sharedKeys struct {
+	sync.Mutex
+	dir    string
+	files  []keyFiles
+	pubkey [32]byte
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+
+	if sharedKeys.dir != "" {
+		_ = os.RemoveAll(sharedKeys.dir)
+	}
+
+	os.Exit(code)
+}
+
+// keys returns the keys of the cluster, running the DKG once per package.
+func keys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
+	t.Helper()
+
+	sharedKeys.Lock()
+	defer sharedKeys.Unlock()
+
+	if sharedKeys.files == nil {
+		dir, err := os.MkdirTemp("", "pqdv-keys")
+		require.NoError(t, err)
+
+		sharedKeys.dir = dir
+		sharedKeys.files, sharedKeys.pubkey = generateKeys(t, dir, def, p2pKeys)
+	}
+
+	return sharedKeys.files, sharedKeys.pubkey
 }
 
 // generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny dv-v1 key: the reserved
 // leaves, 8 attestation epochs from the anchor and one leaf per rare-duty class.
-func generateKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
+func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -102,7 +142,7 @@ func generateKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey
 	}
 
 	for i := range def.Operators {
-		dir := filepath.Join(t.TempDir(), fmt.Sprintf("node%d", i))
+		dir := filepath.Join(root, fmt.Sprintf("node%d", i))
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 
 		dirs = append(dirs, dir)
@@ -152,16 +192,24 @@ func generateKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey
 		password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
 		require.NoError(t, err)
 
+		// The pin comes from the operator-signed lock, verified on read.
+		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"))
+		require.NoError(t, err)
+
+		pin, err := lock.Validators[0].Pin()
+		require.NoError(t, err)
+
 		keystore := filepath.Join(vdir, "keystore.json")
 		files = append(files, keyFiles{
 			keystore: keystore,
 			password: string(password),
 			cache:    filepath.Join(vdir, "cache.ssz"),
 			public:   publicKeystore(t, keystore),
+			pin:      pin,
 		})
 	}
 
-	c, err := pqdv.OpenCombiner(files[0].public, files[0].cache)
+	c, err := pqdv.OpenCombiner(files[0].public, files[0].cache, files[0].pin)
 	require.NoError(t, err)
 
 	pubkey = c.PublicKey()
@@ -185,7 +233,7 @@ func publicKeystore(t *testing.T, keystore string) string {
 	b, err = json.Marshal(fields)
 	require.NoError(t, err)
 
-	public := filepath.Join(t.TempDir(), "keystore-public.json")
+	public := filepath.Join(filepath.Dir(keystore), "keystore-public.json")
 	require.NoError(t, os.WriteFile(public, b, 0o600))
 
 	return public
@@ -217,8 +265,9 @@ type testCluster struct {
 	currentSlot atomic.Uint64 // The wall clock slot of the share posts.
 
 	sniffMu      sync.Mutex
-	shareCommits map[int64]int // COMMITs with round-1 shares, by QBFT round.
-	violations   []string      // Round-1 shares seen outside a COMMIT.
+	shareCommits map[int64]int   // COMMITs with round-1 shares, by QBFT round.
+	violations   []string        // Round-1 shares seen outside a COMMIT, or round-0 shares on a COMMIT.
+	round0       map[string]bool // The round-0 share blobs the VCs posted: never on a COMMIT.
 }
 
 // sniff checks every QBFT message of an instance (and its justifications) a node saw: round-1 shares only on COMMITs.
@@ -236,6 +285,12 @@ func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
 		} else if !nested {
 			tc.shareCommits[m.GetRound()]++
 		}
+
+		for _, e := range m.GetPqRound1() {
+			if tc.round0[string(e.GetShares())] {
+				tc.violations = append(tc.violations, "round-0 shares on a COMMIT")
+			}
+		}
 	}
 
 	for _, sm := range inst.GetMsgs() {
@@ -247,13 +302,16 @@ func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
 	}
 }
 
-func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testCluster {
+// hookFunc returns the PQ hook a node registers with its consensus: the component itself, or a faulty wrapper.
+type hookFunc func(idx int, comp *pqdv.Component) qbft.PQHook
+
+func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hookFunc) *testCluster {
 	t.Helper()
 
 	random := rand.New(rand.NewSource(1))
 	lock, p2pKeys, _ := cluster.NewForT(t, 1, threshold, operators, 1, random)
 
-	files, xmss := generateKeys(t, lock.Definition, p2pKeys)
+	files, xmss := keys(t, lock.Definition, p2pKeys)
 
 	bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
 	require.NoError(t, err)
@@ -268,6 +326,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 		layout: layout,
 
 		shareCommits: make(map[int64]int),
+		round0:       make(map[string]bool),
 	}
 
 	var (
@@ -327,7 +386,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 		n := &node{idx: i, signed: make(map[uint64]pqdv.Signed), decided: make(map[uint64]int64)}
 
 		// charon's combining handle: the public part of the keystore and its public cache, no password, no share.
-		combiner, err := pqdv.OpenCombiner(files[i].public, files[i].cache)
+		combiner, err := pqdv.OpenCombiner(files[i].public, files[i].cache, files[i].pin)
 		require.NoError(t, err)
 		t.Cleanup(combiner.Close)
 
@@ -337,14 +396,15 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 			Index:         i,
 			Layout:        layout,
 			SlotsPerEpoch: slotsPerEpoch,
-			MaxRound:      maxRound,
+			Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
 			Keys: map[core.PubKey]pqdv.ValidatorKey{
 				tc.pubkey: {Key: combiner, Index: valIdx, Context: xmss},
 			},
-			SigningRoot: tc.signingRoot,
-			Verify:      pqdv.Verify,
-			RhoWait:     time.Second,
-			CurrentSlot: func() uint64 { return tc.currentSlot.Load() },
+			SigningRoot:   tc.signingRoot,
+			Verify:        pqdv.Verify,
+			RhoWait:       time.Second,
+			Round0Timeout: 10 * time.Second,
+			CurrentSlot:   func() uint64 { return tc.currentSlot.Load() },
 		})
 		require.NoError(t, err)
 
@@ -367,7 +427,13 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 
 		n.db = dutydb.NewMemDB(deadliner)
 
-		n.consensus.RegisterPQHook(n.comp)
+		if hook != nil {
+			n.consensus.RegisterPQHook(hook(i, n.comp))
+		} else {
+			n.consensus.RegisterPQHook(n.comp)
+		}
+
+		pqdv.RegisterRound0P2P(hosts[i], peerIDs, n.comp)
 		n.consensus.Subscribe(n.comp.DecidedValue)
 		n.consensus.Subscribe(n.db.Store)
 		n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
@@ -399,7 +465,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool) *testClu
 		n.server = httptest.NewServer(router)
 		t.Cleanup(n.server.Close)
 
-		signer, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir())
+		signer, err := pqdv.OpenSigner(files[i].keystore, files[i].password, files[i].cache, t.TempDir(), files[i].pin)
 		require.NoError(t, err)
 		t.Cleanup(signer.Close)
 
@@ -475,7 +541,8 @@ func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
 		LeafIndex:      strconv.FormatUint(uint64(leaf), 10),
 	}
 
-	for r := 1; r <= maxRound; r++ {
+	// Round 0 (post-decision) at index 0, then QBFT rounds 1..K.
+	for r := 0; r <= maxRound; r++ {
 		ctx := pqdv.Round1Context(vc.cluster.xmss, pqdv.DutyAttestation, slot, uint32(r))
 
 		var b []byte
@@ -488,6 +555,12 @@ func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
 		}
 
 		entry.RandomnessShares = append(entry.RandomnessShares, "0x"+hex.EncodeToString(b))
+
+		if r == 0 {
+			vc.cluster.sniffMu.Lock()
+			vc.cluster.round0[string(b)] = true
+			vc.cluster.sniffMu.Unlock()
+		}
 	}
 
 	return entry
@@ -728,7 +801,7 @@ func TestAttesterHappyPath(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	tc := startCluster(t, ctx, nil)
+	tc := startCluster(t, ctx, nil, nil)
 
 	slots := []uint64{1*slotsPerEpoch + 3, 2*slotsPerEpoch + 5, 3*slotsPerEpoch + 2}
 	tc.runSlots(t, ctx, slots)
@@ -748,7 +821,7 @@ func TestAttesterHappyPath(t *testing.T) {
 	wrongLeaf.LeafIndex = "7"
 
 	short := vc.shares(5*slotsPerEpoch + 2)
-	short.RandomnessShares = short.RandomnessShares[:1]
+	short.RandomnessShares = short.RandomnessShares[:2] // Neither K+1 rounds nor round 0 alone.
 
 	tc.currentSlot.Store(4 * slotsPerEpoch)
 
@@ -769,7 +842,7 @@ func TestAttesterHappyPath(t *testing.T) {
 		LeafIndex:      strconv.FormatUint(uint64(dvlayout.AttestationBase+lifetime), 10),
 	}
 
-	for range maxRound {
+	for range maxRound + 1 {
 		outside.RandomnessShares = append(outside.RandomnessShares, "0x"+strings.Repeat("00", 3*pqdv.ShareSize))
 	}
 
@@ -791,7 +864,7 @@ func TestAttesterFaults(t *testing.T) {
 	slot := uint64(1 * slotsPerEpoch)
 	downIdx := leader(slot, 1)
 
-	tc := startCluster(t, ctx, map[int]bool{downIdx: true})
+	tc := startCluster(t, ctx, map[int]bool{downIdx: true}, nil)
 
 	tc.runSlots(t, ctx, []uint64{slot})
 
@@ -873,4 +946,163 @@ func (tc *testCluster) selection(t *testing.T, n *node, slot uint64) pqdv.Select
 	require.NotNil(t, sels[0].Rho)
 
 	return sels[0]
+}
+
+// byzantineHook is a faulty PQ hook. As the bad node it flips a byte of every round-1 share it attaches to its COMMITs
+// and records them; as a victim it sees the decided COMMITs of at most two honest nodes plus the bad node's.
+type byzantineHook struct {
+	*pqdv.Component
+
+	bad    int
+	victim bool
+	shared *badShares
+}
+
+type badShares struct {
+	sync.Mutex
+	bySlot map[uint64][]*pbv1.QBFTPQRound1
+}
+
+func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round int64) ([]*pbv1.QBFTPQRound1, error) {
+	resp, err := h.Component.CommitShares(ctx, duty, round)
+	if err != nil || h.victim {
+		return resp, err
+	}
+
+	// Corrupt the share of every quorum.
+	for _, e := range resp {
+		for i := 0; i < len(e.GetShares()); i += pqdv.ShareSize {
+			e.Shares[i] ^= 0xff
+		}
+	}
+
+	h.shared.Lock()
+	h.shared.bySlot[duty.Slot] = resp
+	h.shared.Unlock()
+
+	return resp, nil
+}
+
+func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
+	if h.victim {
+		view := make(map[int64][]*pbv1.QBFTPQRound1)
+
+		h.shared.Lock()
+		view[int64(h.bad)] = h.shared.bySlot[duty.Slot]
+		h.shared.Unlock()
+
+		honest := 0
+
+		for source, entries := range commits {
+			if source != int64(h.bad) && honest < 2 {
+				view[source] = entries
+				honest++
+			}
+		}
+
+		commits = view
+	}
+
+	h.Component.Decided(ctx, duty, valueHash, round, commits)
+}
+
+// TestAttesterByzantineCommitShare covers a node that sends bad round-1 shares on its COMMITs: every node still signs,
+// from a quorum of honest COMMITs or from round 0. A victim that sees only three COMMITs, the bad one among them,
+// has no honest quorum in its view and signs via round 0.
+func TestAttesterByzantineCommitShare(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	slot := uint64(1*slotsPerEpoch + 1)
+	bad := leader(slot, 1) // The round-1 leader commits like everyone else; its shares are bad.
+	victim := (bad + 1) % operators
+	shared := &badShares{bySlot: make(map[uint64][]*pbv1.QBFTPQRound1)}
+
+	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.PQHook {
+		switch idx {
+		case bad:
+			return byzantineHook{Component: comp, bad: bad, shared: shared}
+		case victim:
+			return byzantineHook{Component: comp, bad: bad, victim: true, shared: shared}
+		default:
+			return comp
+		}
+	})
+
+	tc.runSlots(t, ctx, []uint64{slot})
+
+	signed := tc.requireSigned(t, slot)
+	require.NotZero(t, signed.Signature)
+
+	// The victim's rho came from round 0; it never came from a quorum with the bad node's COMMIT shares.
+	sel := tc.selection(t, tc.nodes[victim], slot)
+	require.True(t, sel.Round0, "the victim signs via round 0")
+
+	for _, n := range tc.nodes {
+		sel := tc.selection(t, n, slot)
+		if !sel.Round0 {
+			require.Zero(t, sel.Decided>>bad&1, "node %d: rho from the COMMITs excludes the bad node", n.idx)
+		}
+	}
+
+	tc.requireSharesOnlyOnCommits(t, 1)
+}
+
+// TestPinnedImport covers the pin from the signed lock: a replaced cache with a keystore rewritten to match it, and
+// import metadata that differs from the lock, are refused at import, by the combiner and by the signer.
+func TestPinnedImport(t *testing.T) {
+	random := rand.New(rand.NewSource(1))
+	lock, p2pKeys, _ := cluster.NewForT(t, 1, threshold, operators, 1, random)
+	files, _ := keys(t, lock.Definition, p2pKeys)
+	f := files[0]
+
+	_, err := pqdv.OpenCombiner(f.public, f.cache, f.pin)
+	require.NoError(t, err)
+
+	// Replace the cache (one byte of its commitments) and rewrite the keystore checksum to match: a consistent pair
+	// that only the pin from the lock catches.
+	b, err := os.ReadFile(f.cache)
+	require.NoError(t, err)
+
+	b[len(b)-1] ^= 1
+	replaced := filepath.Join(t.TempDir(), "cache.ssz")
+	require.NoError(t, os.WriteFile(replaced, b, 0o600))
+
+	var fields map[string]any
+	pub, err := os.ReadFile(f.public)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(pub, &fields))
+
+	sum := sha256.Sum256(b)
+	fields["cache_checksum"] = hex.EncodeToString(sum[:])
+	pub, err = json.Marshal(fields)
+	require.NoError(t, err)
+
+	rewritten := filepath.Join(t.TempDir(), "keystore-public.json")
+	require.NoError(t, os.WriteFile(rewritten, pub, 0o600))
+
+	_, err = pqdv.OpenCombiner(rewritten, replaced, f.pin)
+	require.ErrorContains(t, err, "cache_checksum differs from the pinned one")
+
+	// Inconsistent import metadata, field by field.
+	for name, mutate := range map[string]func(*pqdv.Pin){
+		"pubkey": func(p *pqdv.Pin) { p.PublicKey[0] ^= 1 },
+		"shape":  func(p *pqdv.Pin) { p.Threshold = 2 },
+		"leaves": func(p *pqdv.Pin) { p.Ranges = p.Ranges[:1] },
+	} {
+		pin := f.pin
+		pin.Ranges = slices.Clone(f.pin.Ranges)
+		mutate(&pin)
+
+		_, err := pqdv.OpenCombiner(f.public, f.cache, pin)
+		require.ErrorContains(t, err, name, "combiner")
+
+		_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pin)
+		require.ErrorContains(t, err, name, "signer")
+	}
+
+	// A pinned layout must match the cluster's.
+	layout, err := dvlayout.New(anchorEpoch+1, 1)
+	require.NoError(t, err)
+	require.ErrorContains(t, f.pin.CheckLayout(layout), "anchor epoch")
 }

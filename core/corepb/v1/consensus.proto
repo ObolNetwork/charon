@@ -57,3 +57,18 @@ message SniffedConsensusInstances {
   repeated SniffedConsensusInstance instances = 1;
   string                            git_hash  = 2;
 }
+
+// QBFTPQRound0Request asks a peer for its validator client's post-decision (round-0) PQ randomness shares of a decided
+// duty, for the DVs whose rho did not form from the decided COMMITs.
+message QBFTPQRound0Request {
+  Duty           duty       = 1;
+  bytes          value_hash = 2; // The decided value hash; a peer answers only if it decided the same value.
+  repeated bytes pubkeys    = 3;
+}
+
+// QBFTPQRound0Response holds the round-0 shares the peer holds for the requested DVs. decided is false (and shares
+// empty) when the peer holds no decision certificate for the requested value.
+message QBFTPQRound0Response {
+  bool                  decided = 1;
+  repeated QBFTPQRound1 shares  = 2;
+}

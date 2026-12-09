@@ -4,11 +4,15 @@
 // for the attester duty only. The validator client holds the key share; charon gates the release of its round-1
 // randomness shares and combines.
 //
-//   - The VC posts its PRAWNS round-1 shares for upcoming attestations (per leaf, per QBFT round 1..K, per quorum
-//     containing it) to POST /eth/v1/validator/distributed_validator_selections. charon keeps them in memory.
-//   - charon attaches the round-r shares only to its QBFT COMMIT of round r (core/consensus/qbft PQHook), under the
-//     COMMIT's signature. On the decision it combines rho from the decided COMMITs of one quorum and checks it against
-//     the commitment c_e of the public cache.
+//   - The VC posts its PRAWNS round-1 shares for upcoming attestations (per leaf, per QBFT round 0..K, per quorum
+//     containing it) to POST /eth/v1/validator/distributed_validator_selections. charon keeps them in memory. Round 0
+//     is the post-decision context; rounds 1..K are QBFT rounds.
+//   - charon attaches the round-r shares (1 <= r <= K) only to its QBFT COMMIT of round r (core/consensus/qbft
+//     PQHook), under the COMMIT's signature. On the decision it combines rho from the decided COMMITs of one quorum and
+//     checks it against the commitment c_e of the public cache.
+//   - If rho does not form from the COMMITs (a round above K, missing or bad shares), charon fetches its peers' round-0
+//     shares over a request/response protocol (Round0Protocol). A node releases its round-0 share only while it holds
+//     the decision certificate (a quorum of COMMITs) for the same value as the requester; see HandleRound0.
 //   - The attestation_data response gets the Eth-DV-Selections header: per validator of the slot, its leaf, rho and
 //     quorums.
 //   - The VC submits its round-2 outputs through the normal attestation submit endpoint, in the signature field,
@@ -21,6 +25,8 @@ package pqdv
 
 import (
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -80,3 +86,80 @@ const (
 	codeRootMismatch  = "ROOT_MISMATCH"
 	dutyAttestationJS = "ATTESTATION"
 )
+
+// K per duty: the VC posts round-1 shares for QBFT rounds 0..K, where round 0 is the post-decision context and rounds
+// 1..K ride on COMMITs. A COMMIT of a round above K carries no shares, and rho then comes from round 0 (fetched from
+// peers after the decision). K trades share bytes against the latency of that fallback; it is not the duty's
+// usefulness deadline, which charon enforces on its own (an attestation signed after the slot's last aggregation
+// cutoff, about 6.6 s at 12 s slots, has no late path in the PQ validator guide). The defaults follow charon's round
+// timers (core/consensus/timer) and leave time inside that deadline for the round-0 fallback, round 2, the combine and
+// gossip:
+//
+//   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
+//     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
+//     past the 6.6 s cutoff. K = 3 covers every round that can still decide in time; a later decision uses round 0.
+//     It costs 4 × C(n−1, t−1) × 16 B per attestation: 192 B at 3-of-4.
+//   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
+//     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round, round 0 for the slow path.
+//   - Proposer: the Gloas proposer timer (eager double linear, timer.gloasProposerRound = 1.5 s rounds from the slot
+//     start) ends rounds at 1.5, 3.0, 4.5 s. Round r starts at (r−1) × 1.5 s, and only rounds that start before the
+//     4 s block deadline can decide in time: (r−1) × 1.5 < 4 gives r ≤ 3, so K = 3.
+//   - Other duties: K = 1.
+//
+// v1 signs the attester duty only; the other values are the planned defaults. Config.Rounds overrides any of them.
+const (
+	DefaultAttesterRounds           = 3
+	DefaultPayloadAttestationRounds = 1
+	DefaultProposerRounds           = 3
+	defaultOtherRounds              = 1
+	// maxRounds bounds a configured K: 11 rounds of 128 quorums are 22.5 KB per DV, under the QBFT share limit.
+	maxRounds = 10
+)
+
+// DefaultRounds returns K for a duty type.
+func DefaultRounds(typ core.DutyType) int {
+	switch typ {
+	case core.DutyAttester:
+		return DefaultAttesterRounds
+	case core.DutyPayloadAttestation:
+		return DefaultPayloadAttestationRounds
+	case core.DutyProposer:
+		return DefaultProposerRounds
+	default:
+		return defaultOtherRounds
+	}
+}
+
+// Pin holds the fields of a DV key that the operator-signed PQ cluster lock (dkg/pq Lock) commits to. The combiner
+// (charon) and the signer (a VC) open a key only with the pin of its lock, so a cache or keystore that differs from what
+// the operators agreed at the ceremony is refused at import, not at signing time.
+type Pin struct {
+	PublicKey   [32]byte
+	CacheSHA256 [32]byte
+	Threshold   int
+	Operators   int
+	Ranges      []dvlayout.Range
+	// Layout and AnchorEpoch are the leaf layout of the key; tlxmss does not know layouts, charon checks them.
+	Layout      string
+	AnchorEpoch uint64
+}
+
+// CheckLayout returns an error unless the pin's layout is the dv-v1 layout l, and every pinned range lies within one
+// region of it: the reserved leaves, the attestation region, or one rare-duty class region.
+func (p Pin) CheckLayout(l dvlayout.Layout) error {
+	if p.Layout != l.ID() {
+		return errors.New("pinned key layout differs", z.Str("pinned", p.Layout), z.Str("expected", l.ID()))
+	}
+
+	if p.AnchorEpoch != l.AnchorEpoch {
+		return errors.New("pinned key anchor epoch differs", z.U64("pinned", p.AnchorEpoch), z.U64("expected", l.AnchorEpoch))
+	}
+
+	for _, r := range p.Ranges {
+		if !dvlayout.WithinRegion(r) {
+			return errors.New("pinned key range crosses a dv-v1 region", z.U64("first", uint64(r.First)), z.U64("last", uint64(r.Last)))
+		}
+	}
+
+	return nil
+}

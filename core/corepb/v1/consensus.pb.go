@@ -427,6 +427,122 @@ func (x *SniffedConsensusInstances) GetGitHash() string {
 	return ""
 }
 
+// QBFTPQRound0Request asks a peer for its validator client's post-decision (round-0) PQ randomness shares of a decided
+// duty, for the DVs whose rho did not form from the decided COMMITs.
+type QBFTPQRound0Request struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Duty          *Duty                  `protobuf:"bytes,1,opt,name=duty,proto3" json:"duty,omitempty"`
+	ValueHash     []byte                 `protobuf:"bytes,2,opt,name=value_hash,json=valueHash,proto3" json:"value_hash,omitempty"` // The decided value hash; a peer answers only if it decided the same value.
+	Pubkeys       [][]byte               `protobuf:"bytes,3,rep,name=pubkeys,proto3" json:"pubkeys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QBFTPQRound0Request) Reset() {
+	*x = QBFTPQRound0Request{}
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QBFTPQRound0Request) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QBFTPQRound0Request) ProtoMessage() {}
+
+func (x *QBFTPQRound0Request) ProtoReflect() protoreflect.Message {
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QBFTPQRound0Request.ProtoReflect.Descriptor instead.
+func (*QBFTPQRound0Request) Descriptor() ([]byte, []int) {
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *QBFTPQRound0Request) GetDuty() *Duty {
+	if x != nil {
+		return x.Duty
+	}
+	return nil
+}
+
+func (x *QBFTPQRound0Request) GetValueHash() []byte {
+	if x != nil {
+		return x.ValueHash
+	}
+	return nil
+}
+
+func (x *QBFTPQRound0Request) GetPubkeys() [][]byte {
+	if x != nil {
+		return x.Pubkeys
+	}
+	return nil
+}
+
+// QBFTPQRound0Response holds the round-0 shares the peer holds for the requested DVs. decided is false (and shares
+// empty) when the peer holds no decision certificate for the requested value.
+type QBFTPQRound0Response struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Decided       bool                   `protobuf:"varint,1,opt,name=decided,proto3" json:"decided,omitempty"`
+	Shares        []*QBFTPQRound1        `protobuf:"bytes,2,rep,name=shares,proto3" json:"shares,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QBFTPQRound0Response) Reset() {
+	*x = QBFTPQRound0Response{}
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QBFTPQRound0Response) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QBFTPQRound0Response) ProtoMessage() {}
+
+func (x *QBFTPQRound0Response) ProtoReflect() protoreflect.Message {
+	mi := &file_core_corepb_v1_consensus_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QBFTPQRound0Response.ProtoReflect.Descriptor instead.
+func (*QBFTPQRound0Response) Descriptor() ([]byte, []int) {
+	return file_core_corepb_v1_consensus_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *QBFTPQRound0Response) GetDecided() bool {
+	if x != nil {
+		return x.Decided
+	}
+	return false
+}
+
+func (x *QBFTPQRound0Response) GetShares() []*QBFTPQRound1 {
+	if x != nil {
+		return x.Shares
+	}
+	return nil
+}
+
 var File_core_corepb_v1_consensus_proto protoreflect.FileDescriptor
 
 const file_core_corepb_v1_consensus_proto_rawDesc = "" +
@@ -465,7 +581,15 @@ const file_core_corepb_v1_consensus_proto_rawDesc = "" +
 	"protocolId\"~\n" +
 	"\x19SniffedConsensusInstances\x12F\n" +
 	"\tinstances\x18\x01 \x03(\v2(.core.corepb.v1.SniffedConsensusInstanceR\tinstances\x12\x19\n" +
-	"\bgit_hash\x18\x02 \x01(\tR\agitHashB.Z,github.com/obolnetwork/charon/core/corepb/v1b\x06proto3"
+	"\bgit_hash\x18\x02 \x01(\tR\agitHash\"x\n" +
+	"\x13QBFTPQRound0Request\x12(\n" +
+	"\x04duty\x18\x01 \x01(\v2\x14.core.corepb.v1.DutyR\x04duty\x12\x1d\n" +
+	"\n" +
+	"value_hash\x18\x02 \x01(\fR\tvalueHash\x12\x18\n" +
+	"\apubkeys\x18\x03 \x03(\fR\apubkeys\"f\n" +
+	"\x14QBFTPQRound0Response\x12\x18\n" +
+	"\adecided\x18\x01 \x01(\bR\adecided\x124\n" +
+	"\x06shares\x18\x02 \x03(\v2\x1c.core.corepb.v1.QBFTPQRound1R\x06sharesB.Z,github.com/obolnetwork/charon/core/corepb/v1b\x06proto3"
 
 var (
 	file_core_corepb_v1_consensus_proto_rawDescOnce sync.Once
@@ -479,7 +603,7 @@ func file_core_corepb_v1_consensus_proto_rawDescGZIP() []byte {
 	return file_core_corepb_v1_consensus_proto_rawDescData
 }
 
-var file_core_corepb_v1_consensus_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_core_corepb_v1_consensus_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_core_corepb_v1_consensus_proto_goTypes = []any{
 	(*QBFTMsg)(nil),                   // 0: core.corepb.v1.QBFTMsg
 	(*QBFTPQRound1)(nil),              // 1: core.corepb.v1.QBFTPQRound1
@@ -487,26 +611,30 @@ var file_core_corepb_v1_consensus_proto_goTypes = []any{
 	(*SniffedConsensusMsg)(nil),       // 3: core.corepb.v1.SniffedConsensusMsg
 	(*SniffedConsensusInstance)(nil),  // 4: core.corepb.v1.SniffedConsensusInstance
 	(*SniffedConsensusInstances)(nil), // 5: core.corepb.v1.SniffedConsensusInstances
-	(*Duty)(nil),                      // 6: core.corepb.v1.Duty
-	(*anypb.Any)(nil),                 // 7: google.protobuf.Any
-	(*timestamppb.Timestamp)(nil),     // 8: google.protobuf.Timestamp
+	(*QBFTPQRound0Request)(nil),       // 6: core.corepb.v1.QBFTPQRound0Request
+	(*QBFTPQRound0Response)(nil),      // 7: core.corepb.v1.QBFTPQRound0Response
+	(*Duty)(nil),                      // 8: core.corepb.v1.Duty
+	(*anypb.Any)(nil),                 // 9: google.protobuf.Any
+	(*timestamppb.Timestamp)(nil),     // 10: google.protobuf.Timestamp
 }
 var file_core_corepb_v1_consensus_proto_depIdxs = []int32{
-	6,  // 0: core.corepb.v1.QBFTMsg.duty:type_name -> core.corepb.v1.Duty
+	8,  // 0: core.corepb.v1.QBFTMsg.duty:type_name -> core.corepb.v1.Duty
 	1,  // 1: core.corepb.v1.QBFTMsg.pq_round1:type_name -> core.corepb.v1.QBFTPQRound1
 	0,  // 2: core.corepb.v1.QBFTConsensusMsg.msg:type_name -> core.corepb.v1.QBFTMsg
 	0,  // 3: core.corepb.v1.QBFTConsensusMsg.justification:type_name -> core.corepb.v1.QBFTMsg
-	7,  // 4: core.corepb.v1.QBFTConsensusMsg.values:type_name -> google.protobuf.Any
-	8,  // 5: core.corepb.v1.SniffedConsensusMsg.timestamp:type_name -> google.protobuf.Timestamp
+	9,  // 4: core.corepb.v1.QBFTConsensusMsg.values:type_name -> google.protobuf.Any
+	10, // 5: core.corepb.v1.SniffedConsensusMsg.timestamp:type_name -> google.protobuf.Timestamp
 	2,  // 6: core.corepb.v1.SniffedConsensusMsg.msg:type_name -> core.corepb.v1.QBFTConsensusMsg
-	8,  // 7: core.corepb.v1.SniffedConsensusInstance.started_at:type_name -> google.protobuf.Timestamp
+	10, // 7: core.corepb.v1.SniffedConsensusInstance.started_at:type_name -> google.protobuf.Timestamp
 	3,  // 8: core.corepb.v1.SniffedConsensusInstance.msgs:type_name -> core.corepb.v1.SniffedConsensusMsg
 	4,  // 9: core.corepb.v1.SniffedConsensusInstances.instances:type_name -> core.corepb.v1.SniffedConsensusInstance
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	8,  // 10: core.corepb.v1.QBFTPQRound0Request.duty:type_name -> core.corepb.v1.Duty
+	1,  // 11: core.corepb.v1.QBFTPQRound0Response.shares:type_name -> core.corepb.v1.QBFTPQRound1
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_core_corepb_v1_consensus_proto_init() }
@@ -521,7 +649,7 @@ func file_core_corepb_v1_consensus_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_corepb_v1_consensus_proto_rawDesc), len(file_core_corepb_v1_consensus_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

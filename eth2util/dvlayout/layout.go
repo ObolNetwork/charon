@@ -227,3 +227,22 @@ func String(ranges []Range) string {
 
 	return resp
 }
+
+// WithinRegion returns true if the range lies within one region of the layout: the reserved leaves, the attestation
+// region, or the region of one rare-duty class.
+func WithinRegion(r Range) bool {
+	if r.First > r.Last {
+		return false
+	}
+
+	switch {
+	case r.Last < ReservedEnd:
+		return true
+	case r.First >= AttestationBase && r.Last < RareBase:
+		return true
+	case r.First >= RareBase:
+		return (r.First-RareBase)/ClassRegion == (r.Last-RareBase)/ClassRegion
+	default:
+		return false
+	}
+}

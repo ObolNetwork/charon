@@ -83,7 +83,7 @@ func newDefinition(nodes int, subs func() []subscriber, roundTimer timer.RoundTi
 
 			// The PQ hook combines the signing randomness before dutydb serves the value to the VC.
 			if pqHook != nil {
-				pqHook.Decided(ctx, duty, round, decidedPQRound1(valueHash, round, qcommit))
+				pqHook.Decided(ctx, duty, valueHash, round, decidedPQRound1(valueHash, round, qcommit))
 			}
 
 			for _, sub := range subs() {

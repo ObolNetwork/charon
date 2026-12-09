@@ -13,6 +13,7 @@ package pqdv
 import "C"
 
 import (
+	"runtime"
 	"unsafe"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -36,8 +37,32 @@ type Signer struct {
 	ranges    []dvlayout.Range
 }
 
-// OpenSigner loads a keystore with its public cache; records is the directory of the operator's leaf records.
-func OpenSigner(keystore, password, cache, records string) (*Signer, error) {
+// cpin returns the C pin and the ranges it points to, which the caller keeps alive across the call.
+func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
+	ranges := make([]C.TlxmssRange, 0, len(pin.Ranges))
+	for _, r := range pin.Ranges {
+		ranges = append(ranges, C.TlxmssRange{first: C.uint32_t(r.First), last: C.uint32_t(r.Last)})
+	}
+
+	var p C.TlxmssPin
+	for i := range 32 {
+		p.public_key[i] = C.uint8_t(pin.PublicKey[i])
+		p.cache_sha256[i] = C.uint8_t(pin.CacheSHA256[i])
+	}
+
+	p.threshold = C.uint32_t(pin.Threshold)
+	p.operators = C.uint32_t(pin.Operators)
+	p.range_count = C.size_t(len(ranges))
+
+	return p, ranges
+}
+
+// OpenSigner loads a keystore with its public cache, pinned to the fields of its key in the signed PQ cluster lock;
+// records is the directory of the operator's leaf records (its leaf guard).
+func OpenSigner(keystore, password, cache, records string, pin Pin) (*Signer, error) {
+	if len(pin.Ranges) == 0 {
+		return nil, errors.New("pin without ranges")
+	}
 	cs := []*C.char{C.CString(keystore), C.CString(password), C.CString(cache), C.CString(records)}
 	defer func() {
 		for _, c := range cs {
@@ -50,8 +75,17 @@ func OpenSigner(keystore, password, cache, records string) (*Signer, error) {
 		buf = make([]byte, errLen)
 	)
 
+	p, pinned := cpin(pin)
+
+	// The pin struct points to Go memory: pin it for the call, as the cgo pointer rules ask.
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+
+	pinner.Pin(&pinned[0])
+	p.ranges = unsafe.SliceData(pinned)
+
 	//nolint:gocritic // cgo expands the call, a false dupSubExpr.
-	if code := C.tlxmss_signer_open(cs[0], cs[1], cs[2], cs[3], &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+	if code := C.tlxmss_signer_open_pinned(cs[0], cs[1], cs[2], cs[3], &p, &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
 
@@ -102,6 +136,16 @@ func (s *Signer) PublicKey() [32]byte { return s.publicKey }
 
 // Ranges returns the leaf ranges of the key.
 func (s *Signer) Ranges() []dvlayout.Range { return s.ranges }
+
+// RaiseFloor closes, durably, the leaves below floor in the range of floor (a fresh-start floor); it never lowers one.
+func (s *Signer) RaiseFloor(floor uint32) error {
+	buf := make([]byte, errLen)
+	if code := C.tlxmss_signer_raise_floor(s.h, C.uint32_t(floor), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return ffiError(code, buf)
+	}
+
+	return nil
+}
 
 // Round1Share returns this operator's round-1 share of rho at leaf for the quorum, masked under the context.
 func (s *Signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([ShareSize]byte, error) {
@@ -188,6 +232,7 @@ func (s *Signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [Sh
 // it takes no password and never reads the keystore's crypto section.
 type Combiner struct {
 	h         *C.TlxmssCombiner
+	pin       Pin
 	threshold int
 	operators int
 	publicKey [32]byte
@@ -195,8 +240,13 @@ type Combiner struct {
 }
 
 // OpenCombiner loads a combiner from public data: public is a keystore JSON, or its public part without the crypto
-// section, and cache is its public cache.
-func OpenCombiner(public, cache string) (*Combiner, error) {
+// section, and cache is its public cache. Both must match pin, the fields of the key in the operator-signed PQ cluster
+// lock (see dkg/pq ReadLock): a replaced cache, even with a keystore checksum to match, is refused.
+func OpenCombiner(public, cache string, pin Pin) (*Combiner, error) {
+	if len(pin.Ranges) == 0 {
+		return nil, errors.New("pin without ranges")
+	}
+
 	cs := []*C.char{C.CString(public), C.CString(cache)}
 	defer func() {
 		for _, c := range cs {
@@ -209,13 +259,22 @@ func OpenCombiner(public, cache string) (*Combiner, error) {
 		buf = make([]byte, errLen)
 	)
 
-	if code := C.tlxmss_combiner_open(cs[0], cs[1], &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+	p, pinned := cpin(pin)
+
+	// The pin struct points to Go memory: pin it for the call, as the cgo pointer rules ask.
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+
+	pinner.Pin(&pinned[0])
+	p.ranges = unsafe.SliceData(pinned)
+
+	if code := C.tlxmss_combiner_open_pinned(cs[0], cs[1], &p, &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
 
 	var t, n, leaves C.uint32_t
 
-	c := &Combiner{h: h}
+	c := &Combiner{h: h, pin: pin}
 	if code := C.tlxmss_combiner_info(h, &t, &n, &leaves, (*C.uint8_t)(&c.publicKey[0]), cbuf(buf), errLen); code != C.TLXMSS_OK {
 		C.tlxmss_combiner_free(h)
 		return nil, ffiError(code, buf)
@@ -248,6 +307,9 @@ func (c *Combiner) Close() {
 
 // Threshold returns t.
 func (c *Combiner) Threshold() int { return c.threshold }
+
+// Pinned returns the pin the combiner was opened with.
+func (c *Combiner) Pinned() Pin { return c.pin }
 
 // Operators returns n.
 func (c *Combiner) Operators() int { return c.operators }
