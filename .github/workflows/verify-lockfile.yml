@@ -1,0 +1,23 @@
+# Fails when .github/workflows/actions.lock is out of sync with the workflows,
+# or a locked action commit no longer verifies upstream.
+# Fix locally: gh extension install github/gh-actions-lock && gh actions-lock
+# Docs: https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles
+name: Verify actions lockfile
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
