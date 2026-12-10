@@ -22,6 +22,9 @@ The threshold leanXMSS library behind it, [**tlxmss**](https://github.com/ObolNe
 research implementation, open source under MIT or Apache-2.0. For production we may adopt Project Eleven's upcoming
 [Strongpoint MPC](https://research.projecteleven.com/articles/introducing-strongpoint-mpc) library, which we're
 exploring, or another implementation. Design write-ups, costs and figures are in [ObolNetwork/pqdv](https://github.com/ObolNetwork/pqdv).
+The design is explained for a wider audience in
+[Distributed validator middlewares and post-quantum signatures](https://ethresear.ch/t/distributed-validator-middlewares-and-post-quantum-signatures/26391)
+on ethresear.ch.
 
 ## Status
 
@@ -29,15 +32,56 @@ exploring, or another implementation. Design write-ups, costs and figures are in
 |---|---|
 | `charon alpha pq dkg`: dealerless ceremony over charon's p2p, from a cluster definition or lock | works |
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
-| Deterministic leaf layout `dv-v1` (`eth2util/dvlayout`) | works |
+| Deterministic leaf layout `dv-v1` (`eth2util/dvlayout`; to be renamed `gasper-v0`) | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
+| Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
+| Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
+| One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
+| Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
 
 The supported shapes are 3-of-4 (one fault) and 2-of-3 (testing). 5-of-7 is refused.
+
+## Roadmap
+
+The consensus target is moving. The [pq-orbit](https://github.com/ethereum/consensus-specs/tree/pq-orbit) spec (a
+capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregation) may land on devnets before the
+`pq` branch this work started from. We'll follow whichever runs first, in roughly this order:
+
+1. **Layouts named after their consensus.** `dv-v1` becomes `gasper-v0`, and `orbit-v0` adds:
+   - one-off leaves exactly at the spec's fixed leaves: proof of possession 0, exit 1, preregistration 2;
+   - epoch-indexed attestations for core validators;
+   - planned-counter attestations for orbit validators, whose set is known two epochs ahead;
+   - no aggregation class.
+2. **Signature parameters,** once the fork settles them: a new leanVM pin in tlxmss, and the cache and keystore
+   format bump that goes with it.
+3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
+   follows the attesting set; round timers checked against the new slot timing.
+4. **Registration tooling before the fork.** For each cluster:
+   - the proof of possession, preregistration and a pre-signed exit;
+   - consolidation entries, so that validators sharing a withdrawal address need one key ceremony between them.
+   
+   Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
+5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
+
+## Wishlist
+
+- **Keys made by a dealer:** `charon create cluster` as the dealer, for an owner moving an existing validator into a
+  DV. The artifacts and VC code are the same as after a DKG.
+- **More duties:** proposals and payload envelopes, PTC, proposer preferences.
+- **VC test vectors and a conformance harness,** so a validator client team can check its DV mode without running a
+  cluster.
+- **A second threshold scheme** behind an `Eth-DV-Scheme` header, if it fits the same two phases: a part prepared ahead,
+  and partials that combine from public data.
+- **A decision witness:** the VC checks the cluster's signed COMMITs itself, so even a compromised charon can't make it
+  sign a different root.
+- **Post-quantum peer identities,** to go with the post-quantum transport.
+- **Liveness polish:** charon fetching a missing quorum's partials itself, and packing the quorums most likely to
+  complete.
 
 ## VC interface (draft)
 
