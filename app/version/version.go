@@ -15,7 +15,7 @@ import (
 )
 
 // version a string since it is overwritten at build-time with the git tag for official releases.
-var version = "v2.0-dev"
+var version = "v2.1-dev"
 
 // Version is the branch version of the codebase.
 //   - Main branch: v0.X-dev
@@ -35,6 +35,7 @@ const (
 // Supported returns the supported minor versions in order of precedence.
 func Supported() []SemVer {
 	return []SemVer{
+		{major: 2, minor: 1},
 		{major: 2, minor: 0},
 		{major: 1, minor: 11},
 		{major: 1, minor: 10},
