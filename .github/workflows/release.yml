@@ -7,6 +7,10 @@ jobs:
   release:
     runs-on: ubuntu-latest
     name: Publish Release
+    permissions:
+      contents: write # create the release draft with the built-in token
+      issues: read # changelog
+      pull-requests: read # changelog
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -30,11 +34,12 @@ jobs:
           draft: true
           files: cli-reference.txt
           body_path: changelog.md
-          token: ${{ secrets.CHARON_RW_PAT }}
 
   trigger-dispatch:
     needs: release
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
     steps:
       - name: Extract tag name
         run: echo "TAG_NAME=${GITHUB_REF##*/}" >> $GITHUB_ENV
