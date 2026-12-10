@@ -3,8 +3,8 @@
 `charon alpha pq dkg` runs a dealerless threshold leanXMSS key ceremony for the operators, threshold and validators of
 an existing cluster definition or cluster lock, over charon's own p2p stack.
 
-The ceremony is implemented by **tlxmss**, an experimental threshold leanXMSS library (Rust) that we intend to open
-source. Production may use Project Eleven's upcoming Strongpoint MPC library or another implementation instead. It is an experimental proof of concept without a security audit: do not use it with real funds.
+The ceremony is implemented by [**tlxmss**](https://github.com/ObolNetwork/tlxmss), an experimental, open-source threshold
+leanXMSS library (Rust). Production may use Project Eleven's upcoming Strongpoint MPC library or another implementation instead. It is an experimental proof of concept without a security audit: do not use it with real funds.
 
 ## Build
 
@@ -12,7 +12,8 @@ The package links the tlxmss static library through cgo behind the `pq` build ta
 tests as usual and the command returns "charon built without PQ support".
 
 ```sh
-# In the tlxmss repository: target/release/libtlxmss.a
+# git clone https://github.com/ObolNetwork/tlxmss && cd tlxmss
+# builds target/release/libtlxmss.a
 cargo build --release
 
 # In charon: point the linker at the library and build with the tag.
