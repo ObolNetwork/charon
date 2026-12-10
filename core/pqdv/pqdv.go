@@ -43,6 +43,20 @@ var ErrUnsupported = errors.NewSentinel("charon built without PQ support: rebuil
 // or a quorum without this operator.
 var ErrRefused = errors.NewSentinel("tlxmss refused")
 
+// OpenMode is how OpenSigner opens the leaf records of a key share. There is no default.
+type OpenMode int
+
+const (
+	// OpenProvision is the first open after the ceremony: it makes a fresh record for every range and refuses a
+	// records directory that holds any record.
+	OpenProvision OpenMode = iota + 1
+	// OpenResume is every later open: it needs the record of every range, bound to this share, and makes nothing.
+	OpenResume
+	// OpenRecover is the open after lost or possibly stale records (a wipe, a restore, a new host): every range refuses
+	// both rounds until Signer.RaiseFloor installs its fence (for attestations, the leaf of the startup epoch + 2).
+	OpenRecover
+)
+
 // Key is the public combining handle of a DV key: rho from round-1 shares and the signature from round-2 outputs,
 // both checked against the public cache.
 type Key interface {

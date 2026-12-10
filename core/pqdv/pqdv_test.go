@@ -73,7 +73,8 @@ const (
 // keyFiles are the PQ key files of one operator: public is the keystore without its crypto section, all that
 // charon's combiner gets.
 type keyFiles struct {
-	keystore, password, cache, public string
+	keystore, cache, public string
+	password                []byte
 	// pin is the key's entry of the operator-signed PQ cluster lock, read back and verified.
 	pin pqdv.Pin
 }
@@ -203,7 +204,7 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 		keystore := filepath.Join(vdir, "keystore.json")
 		files = append(files, keyFiles{
 			keystore: keystore,
-			password: string(password),
+			password: password,
 			cache:    filepath.Join(vdir, "cache.ssz"),
 			public:   publicKeystore(t, keystore),
 			pin:      pin,
@@ -507,7 +508,8 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 		return n
 	}
 
-	signer, err := pqdv.OpenSigner(tc.files[i].keystore, tc.files[i].password, tc.files[i].cache, t.TempDir(), tc.files[i].pin)
+	// The VC's first open after the ceremony: fresh leaf records.
+	signer, err := pqdv.OpenSigner(tc.files[i].keystore, tc.files[i].password, tc.files[i].cache, t.TempDir(), pqdv.OpenProvision, tc.files[i].pin)
 	require.NoError(t, err)
 	t.Cleanup(signer.Close)
 
@@ -1478,6 +1480,79 @@ func testAttesterRestart(t *testing.T, commit bool) {
 	tc.requireSharesOnlyOnCommits(t, 1)
 }
 
+// TestSignerOpenModes covers the open modes of the VC's signer: PROVISION on the first open, RESUME after a restart
+// on the same records, and RECOVER after lost records, which refuses round 1 until the fence of the startup epoch + 2.
+func TestSignerOpenModes(t *testing.T) {
+	random := rand.New(rand.NewSource(1))
+	lock, p2pKeys, _ := cluster.NewForT(t, 1, threshold, operators, 1, random)
+
+	files, xmss := keys(t, lock.Definition, p2pKeys)
+	f := files[0]
+
+	layout, err := dvlayout.New(anchorEpoch, 1)
+	require.NoError(t, err)
+
+	const epoch = anchorEpoch + 2
+
+	leaf, err := layout.AttestationLeaf(epoch)
+	require.NoError(t, err)
+
+	open := func(records string, mode pqdv.OpenMode) (*pqdv.Signer, error) {
+		password := bytes.Clone(f.password)
+		defer clear(password)
+
+		return pqdv.OpenSigner(f.keystore, password, f.cache, records, mode, f.pin)
+	}
+
+	round1 := func(s *pqdv.Signer, leaf uint32) error {
+		_, err := s.Round1Share(leaf, pqdv.Members(pqdv.Quorums(operators, threshold, s.Index())[0]), pqdv.Round1Context(xmss, pqdv.DutyAttestation, 1, 1))
+		return err
+	}
+
+	records := t.TempDir()
+
+	_, err = open(t.TempDir(), 0)
+	require.Error(t, err, "no default mode")
+
+	// PROVISION, then a restart RESUMEs the same records.
+	s, err := open(records, pqdv.OpenProvision)
+	require.NoError(t, err)
+	require.NoError(t, round1(s, leaf))
+	s.Close()
+
+	_, err = open(records, pqdv.OpenProvision)
+	require.Error(t, err, "provision over existing records")
+
+	s, err = open(records, pqdv.OpenResume)
+	require.NoError(t, err)
+	require.NoError(t, round1(s, leaf))
+	s.Close()
+
+	// RESUME never makes records: a wiped or wrong directory is refused.
+	_, err = open(t.TempDir(), pqdv.OpenResume)
+	require.Error(t, err)
+
+	// RECOVER: both rounds refused until the fence.
+	s, err = open(t.TempDir(), pqdv.OpenRecover)
+	require.NoError(t, err)
+
+	defer s.Close()
+
+	pending, _, err := s.GuardState(leaf)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused)
+
+	require.NoError(t, s.RaiseFloor(leaf))
+
+	pending, base, err := s.GuardState(leaf)
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.Equal(t, leaf, base)
+	require.NoError(t, round1(s, leaf))
+	require.ErrorIs(t, round1(s, leaf-1), pqdv.ErrRefused, "below the fence")
+}
+
 // TestPinnedImport covers the pin from the signed lock: a replaced cache with a keystore rewritten to match it, and
 // import metadata that differs from the lock, are refused at import, by the combiner and by the signer.
 func TestPinnedImport(t *testing.T) {
@@ -1527,7 +1602,7 @@ func TestPinnedImport(t *testing.T) {
 		_, err := pqdv.OpenCombiner(f.public, f.cache, pin)
 		require.ErrorContains(t, err, name, "combiner")
 
-		_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pin)
+		_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, pin)
 		require.ErrorContains(t, err, name, "signer")
 	}
 

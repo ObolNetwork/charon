@@ -11,7 +11,7 @@ const Supported = false
 type Signer struct{}
 
 // OpenSigner returns ErrUnsupported without the `pq` build tag.
-func OpenSigner(_, _, _, _ string, _ Pin) (*Signer, error) {
+func OpenSigner(_ string, _ []byte, _, _ string, _ OpenMode, _ Pin) (*Signer, error) {
 	return nil, ErrUnsupported
 }
 

@@ -58,16 +58,42 @@ func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
 }
 
 // OpenSigner loads a keystore with its public cache, pinned to the fields of its key in the signed PQ cluster lock;
-// records is the directory of the operator's leaf records (its leaf guard).
-func OpenSigner(keystore, password, cache, records string, pin Pin) (*Signer, error) {
+// records is the directory of the operator's leaf records (its leaf guard), opened in mode (see OpenMode). The
+// password is copied to C memory for the call and that copy is wiped after it; the caller wipes its own slice.
+func OpenSigner(keystore string, password []byte, cache, records string, mode OpenMode, pin Pin) (*Signer, error) {
 	if len(pin.Ranges) == 0 {
 		return nil, errors.New("pin without ranges")
 	}
-	cs := []*C.char{C.CString(keystore), C.CString(password), C.CString(cache), C.CString(records)}
+
+	var cmode C.uint32_t
+
+	switch mode {
+	case OpenProvision:
+		cmode = C.TLXMSS_OPEN_PROVISION
+	case OpenResume:
+		cmode = C.TLXMSS_OPEN_RESUME
+	case OpenRecover:
+		cmode = C.TLXMSS_OPEN_RECOVER
+	default:
+		return nil, errors.New("invalid signer open mode")
+	}
+
+	cs := []*C.char{C.CString(keystore), C.CString(cache), C.CString(records)}
 	defer func() {
 		for _, c := range cs {
 			C.free(unsafe.Pointer(c))
 		}
+	}()
+
+	// The password as a byte buffer in C memory (at least one byte, so the pointer is valid), wiped after the call.
+	cpass := (*C.uint8_t)(C.malloc(C.size_t(max(len(password), 1))))
+	passBuf := unsafe.Slice((*byte)(unsafe.Pointer(cpass)), max(len(password), 1))
+	copy(passBuf, password)
+
+	defer func() {
+		clear(passBuf)
+		runtime.KeepAlive(passBuf)
+		C.free(unsafe.Pointer(cpass))
 	}()
 
 	var (
@@ -84,8 +110,8 @@ func OpenSigner(keystore, password, cache, records string, pin Pin) (*Signer, er
 	pinner.Pin(&pinned[0])
 	p.ranges = unsafe.SliceData(pinned)
 
-	//nolint:gocritic // cgo expands the call, a false dupSubExpr.
-	if code := C.tlxmss_signer_open_pinned(cs[0], cs[1], cs[2], cs[3], &p, &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
+	code := C.tlxmss_signer_open_pinned(cs[0], cpass, C.size_t(len(password)), cs[1], cs[2], cmode, &p, &h, cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
 
@@ -145,6 +171,21 @@ func (s *Signer) RaiseFloor(floor uint32) error {
 	}
 
 	return nil
+}
+
+// GuardState returns the leaf guard state of the range of leaf: pending while it awaits its recovery fence (an
+// OpenRecover open before RaiseFloor), and base, the lowest leaf that is not closed.
+func (s *Signer) GuardState(leaf uint32) (bool, uint32, error) {
+	var (
+		pending, base C.uint32_t
+		buf           = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_signer_guard_state(s.h, C.uint32_t(leaf), &pending, &base, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return false, 0, ffiError(code, buf)
+	}
+
+	return pending != 0, uint32(base), nil
 }
 
 // Round1Share returns this operator's round-1 share of rho at leaf for the quorum, masked under the context.
@@ -431,6 +472,8 @@ func ffiError(code C.int, buf []byte) error {
 		return errors.New("tlxmss load: " + msg)
 	case C.TLXMSS_BUFFER:
 		return errors.New("tlxmss buffer: " + msg)
+	case C.TLXMSS_ERASURE:
+		return errors.New("tlxmss erasure: " + msg)
 	case C.TLXMSS_PANIC:
 		return errors.New("tlxmss panic: " + msg)
 	default:
