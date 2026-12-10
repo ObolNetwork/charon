@@ -17,6 +17,8 @@ on:
 jobs:
   deploy-relay:
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
     name: Deploy Relay - Dev
     steps:
     - name: Trigger relay nonprod deploy job
