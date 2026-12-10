@@ -15,7 +15,6 @@ extern int pqSendCallback(void *ctx, uint32_t peer, uint64_t tag, uint64_t *word
 import "C"
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"runtime/cgo"
@@ -56,6 +55,8 @@ func ffiError(code C.int, buf []byte) error {
 		return errors.New("tlxmss buffer: " + msg)
 	case C.TLXMSS_PANIC:
 		return errors.New("tlxmss panic: " + msg)
+	case C.TLXMSS_ERASURE:
+		return errors.New("tlxmss erasure failed: " + msg)
 	default:
 		return errors.New("tlxmss unknown error: " + msg)
 	}
@@ -65,28 +66,15 @@ func cbuf(buf []byte) *C.char {
 	return (*C.char)(unsafe.Pointer(&buf[0]))
 }
 
-// withPassword calls fn with password as the current header's `const char *password`: a NUL-terminated copy in Go
-// memory (cgo pins it for the call), zeroed when fn returns. No C allocation holds the password, and the caller
-// zeroes its own buffer.
-//
-// TODO(tlxmss byte-buffer ABI): once the header takes `const uint8_t *password, size_t password_len`, pass
-// unsafe.SliceData(password) and len(password) directly, drop the copy and the NUL check, and change the two call
-// sites (tlxmss_dkg_export, tlxmss_signer_open) to the new signature.
-func withPassword(password []byte, fn func(*C.char) C.int) (C.int, error) {
+// cpassword returns the password as the ABI's byte buffer (`const uint8_t *password, size_t password_len`). The Go
+// memory is passed as is, pinned by cgo for the call: no copy, no C allocation. The library keeps no copy past the call;
+// the caller owns the buffer and zeroes it.
+func cpassword(password []byte) (*C.uint8_t, C.size_t, error) {
 	if len(password) == 0 {
-		return 0, errors.New("empty password")
+		return nil, 0, errors.New("empty password")
 	}
 
-	if bytes.IndexByte(password, 0) >= 0 {
-		return 0, errors.New("password holds a NUL byte")
-	}
-
-	buf := make([]byte, len(password)+1)
-	defer clear(buf)
-
-	copy(buf, password)
-
-	return fn((*C.char)(unsafe.Pointer(&buf[0]))), nil
+	return (*C.uint8_t)(unsafe.SliceData(password)), C.size_t(len(password)), nil
 }
 
 type tlxmssEngine struct{}
@@ -121,10 +109,9 @@ func pqSendCallback(ctx unsafe.Pointer, peer C.uint32_t, tag C.uint64_t, words *
 }
 
 func (tlxmssEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error) {
-	// TODO(tlxmss staging ABI): pass params.StagingDir as the new explicit staging directory once the header has it;
-	// until then it is out_dir, which the library fills with the unencrypted share.
-	dir := C.CString(params.StagingDir)
-	defer C.free(unsafe.Pointer(dir))
+	staging, output := C.CString(params.StagingDir), C.CString(params.OutputDir)
+	defer C.free(unsafe.Pointer(staging))
+	defer C.free(unsafe.Pointer(output))
 
 	settings := C.TlxmssDkgSettings{
 		batch_size:      C.uint32_t(params.BatchSize),
@@ -153,7 +140,7 @@ func (tlxmssEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 
 	//nolint:gocritic,nlreturn // cgo expands the call into a closure: false findings.
 	code := C.tlxmss_dkg_new_ranges(C.uint32_t(params.OperatorIdx), C.uint32_t(params.Operators), C.uint32_t(params.Threshold),
-		&ranges[0], C.size_t(len(ranges)), C.uint32_t(params.VRFSlots), C.uint32_t(params.Session), dir, &settings,
+		&ranges[0], C.size_t(len(ranges)), C.uint32_t(params.VRFSlots), C.uint32_t(params.Session), staging, output, &settings,
 		C.tlxmss_send_cb(C.pqSendCallback), unsafe.Pointer(ctx), &h, cbuf(buf), errLen)
 	if code != C.TLXMSS_OK {
 		handle.Delete()
@@ -215,15 +202,18 @@ func (c *tlxmssCeremony) Wait(timeout time.Duration) (ceremonyResult, bool, erro
 		buf = make([]byte, errLen)
 	)
 
-	if code := C.tlxmss_dkg_wait(c.h, C.uint64_t(timeout.Milliseconds()), &res, cbuf(buf), errLen); code != C.TLXMSS_OK {
-		return ceremonyResult{}, false, ffiError(code, buf)
-	}
+	var resp ceremonyResult
 
-	if res.status != C.TLXMSS_DKG_DONE {
+	code := C.tlxmss_dkg_wait(c.h, C.uint64_t(timeout.Milliseconds()), &res, cbuf(buf), errLen)
+	switch {
+	case code == C.TLXMSS_ERASURE:
+		// The key is complete in the staging dir, but the MPC keys could not be erased: exportable, see ErasureFailed.
+		resp.ErasureFailed = true
+	case code != C.TLXMSS_OK:
+		return ceremonyResult{}, false, ffiError(code, buf)
+	case res.status != C.TLXMSS_DKG_DONE:
 		return ceremonyResult{}, false, nil
 	}
-
-	var resp ceremonyResult
 
 	resp.HasVRFRoot = res.has_vrf_root != 0
 	for i := range resp.PublicKey {
@@ -293,12 +283,14 @@ func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
 		buf    = make([]byte, errLen)
 	)
 
-	code, err := withPassword(params.Password, func(password *C.char) C.int {
-		return C.tlxmss_dkg_export(strs[0], password, kdf, kdfParam, strs[1], strs[2], (*C.uint8_t)(&pubkey[0]), cbuf(buf), errLen)
-	})
+	password, passwordLen, err := cpassword(params.Password)
 	if err != nil {
 		return pubkey, err
-	} else if code != C.TLXMSS_OK {
+	}
+
+	code := C.tlxmss_dkg_export(strs[0], password, passwordLen, kdf, kdfParam, strs[1], strs[2], (*C.uint8_t)(&pubkey[0]),
+		cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
 		return pubkey, ffiError(code, buf)
 	}
 
@@ -312,11 +304,23 @@ func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string
 	}
 	defer os.RemoveAll(records)
 
-	s, err := openSigner(keystore, password, cache, filepath.Join(records, "r"))
+	s, err := openSigner(keystore, password, cache, filepath.Join(records, "r"), openProvision)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	defer s.Close()
 
 	return s.PublicKey, nil
+}
+
+func (tlxmssEngine) CleanupStaging(dir string) error {
+	cdir := C.CString(dir)
+	defer C.free(unsafe.Pointer(cdir))
+
+	buf := make([]byte, errLen)
+	if code := C.tlxmss_dkg_cleanup_staging(cdir, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return ffiError(code, buf)
+	}
+
+	return nil
 }

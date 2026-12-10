@@ -266,7 +266,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	var vals []LockValidator
 
 	for v := range numVals {
-		val, rv, reason, err := runValidator(ctx, conf, eng, tr, v, self, t, n, pqDir, staging.Dir, password)
+		val, rv, reason, err := runValidator(ctx, conf, eng, tr, v, self, t, n, pqDir, staging.Dir, staging.RAMBacked, password)
 
 		report.Validators = append(report.Validators, rv)
 
@@ -345,7 +345,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 // runValidator runs the key ceremony of validator v and exports its keystore.
 func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v, self, t, n int, pqDir, stagingDir string,
-	password []byte,
+	stagingRAMBacked bool, password []byte,
 ) (LockValidator, ReportValidator, string, error) {
 	ctx = log.WithCtx(ctx, z.Int("validator", v))
 	rv := ReportValidator{Index: v}
@@ -373,6 +373,7 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		VRFSlots:        conf.VRFSlots,
 		Session:         uint32(v + 1),
 		StagingDir:      shareDir,
+		OutputDir:       dir,
 		BatchSize:       conf.TestConfig.BatchSize,
 		BatchesInFlight: conf.BatchesInFlight,
 		Threads:         conf.Threads,
@@ -382,7 +383,7 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		return LockValidator{}, rv, reasonConfig, err
 	}
 
-	closed := false
+	closed, cleaned := false, false
 
 	closeCeremony := func() {
 		if closed {
@@ -394,7 +395,31 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		tr.clearCeremony(v)
 		c.Close()
 	}
-	defer closeCeremony()
+
+	// cleanupStaging wipes the ceremony's staging dir through tlxmss once the handle is freed: the only step that
+	// removes its plaintext. A failure is loud here; the run's staging wipe (finishStaging) tries again.
+	cleanupStaging := func() error {
+		closeCeremony()
+
+		if cleaned {
+			return nil
+		}
+
+		cleaned = true
+
+		if err := eng.CleanupStaging(shareDir); err != nil {
+			rv.StagingError = err.Error()
+			log.Error(ctx, "Failed to wipe the staging dir of a PQ key ceremony: it may hold unencrypted key material", err,
+				z.Str("staging_dir", shareDir))
+
+			return errors.Wrap(err, "wipe ceremony staging dir")
+		}
+
+		rv.StagingWiped = true
+
+		return nil
+	}
+	defer func() { _ = cleanupStaging() }()
 
 	if err := tr.setCeremony(v, c); err != nil {
 		return LockValidator{}, rv, reasonCeremony, err
@@ -479,6 +504,21 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 	fillReport()
 	ceremonyDuration.Observe(time.Since(start).Seconds())
 
+	if res.ErasureFailed {
+		rv.ErasureFailed = true
+
+		// The key is complete, but MPC keys may survive in the staging dir. Export it only from RAM-backed staging, which
+		// is destroyed with the run; otherwise abandon the key rather than leave them on disk.
+		if !stagingRAMBacked {
+			_ = cleanupStaging()
+			return LockValidator{}, rv, reasonErasure, errors.New("tlxmss could not erase the ceremony's MPC keys and the " +
+				"staging dir is not RAM-backed: the key is abandoned; use a tmpfs --pq-staging-dir")
+		}
+
+		log.Warn(ctx, "tlxmss could not erase the ceremony's MPC keys; exporting from RAM-backed staging, which is wiped "+
+			"and removed with the run", nil, z.Str("staging_dir", shareDir))
+	}
+
 	log.Info(ctx, "PQ key ceremony done",
 		z.Str("xmss_pubkey", hex.EncodeToString(res.PublicKey[:])),
 		z.Str("duration", time.Since(start).Round(time.Millisecond).String()),
@@ -489,6 +529,10 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 	val, err := exportValidator(eng, conf, res, dir, shareDir, password, t, n)
 	if err != nil {
 		return LockValidator{}, rv, reasonExport, err
+	}
+
+	if err := cleanupStaging(); err != nil {
+		return LockValidator{}, rv, reasonErasure, err
 	}
 
 	rv.XMSSPubKey = val.XMSSPubKey
@@ -546,7 +590,9 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, err
 	}
 
-	if pubkey != res.PublicKey {
+	if res.ErasureFailed && res.PublicKey == [32]byte{} {
+		res.PublicKey = pubkey // An aborted result may carry no public key; the reload and the lock exchange check it.
+	} else if pubkey != res.PublicKey {
 		return LockValidator{}, errors.New("exported public key differs from the ceremony")
 	}
 
@@ -557,10 +603,6 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 
 	if reloaded != res.PublicKey {
 		return LockValidator{}, errors.New("reloaded public key differs from the ceremony")
-	}
-
-	if err := wipeDir(shareDir); err != nil {
-		return LockValidator{}, errors.Wrap(err, "wipe unencrypted share")
 	}
 
 	cacheBytes, err := os.ReadFile(cache)

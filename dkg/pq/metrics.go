@@ -16,6 +16,7 @@ const (
 	reasonCeremony = "ceremony"
 	reasonExport   = "export"
 	reasonLock     = "lock_mismatch"
+	reasonErasure  = "erasure"
 )
 
 var (
@@ -87,7 +88,7 @@ var (
 		Namespace: "pq",
 		Subsystem: "dkg",
 		Name:      "failures_total",
-		Help:      "PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch.",
+		Help:      "PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch, erasure.",
 	}, []string{"reason"})
 
 	testRTTGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{

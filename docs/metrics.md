@@ -156,7 +156,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `pq_dkg_batches` | Gauge | All MPC batches of the current PQ key ceremony, 0 until its seed generation ends. |  |
 | `pq_dkg_batches_done` | Gauge | Finished MPC batches of the current PQ key ceremony. |  |
 | `pq_dkg_ceremony_duration_seconds` | Histogram | Duration of a successful PQ key ceremony of one validator. |  |
-| `pq_dkg_failures_total` | Counter | PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch. | `reason` |
+| `pq_dkg_failures_total` | Counter | PQ DKG failures by reason: config, connect, peer_gone, ceremony, export, lock_mismatch, erasure. | `reason` |
 | `pq_dkg_non_hybrid_streams_total` | Counter | PQ DKG and PQ test streams refused because their connection is not hybrid post-quantum, per peer. | `peer` |
 | `pq_dkg_received_bytes_total` | Counter | Bytes of PQ DKG frames received from each peer, headers included. | `peer` |
 | `pq_dkg_rounds` | Gauge | Most communication rounds of a finished batch of the current PQ key ceremony. |  |

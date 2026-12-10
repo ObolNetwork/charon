@@ -56,13 +56,39 @@ The ceremony follows charon's DKG conventions:
    A different lock hash fails the run (`lock_mismatch`, `cluster-lock.json.mismatch`); otherwise the signatures go
    into the lock's `node_signatures` in operator order, and loading a lock verifies them.
 
+## Transport security
+
+The ceremony's confidentiality needs post-quantum key exchange. Its libp2p host is always a hybrid host (`p2p`
+`Config.HybridPQ`, whatever `--p2p-hybrid-pq` says): TLS 1.3 under `/tls/1.0.0` with X25519MLKEM768 as the only
+group, no Noise, no QUIC, also for relay circuits, which the host upgrades with the same transport. A peer that cannot
+negotiate the group does not connect. Each frame stream, in both directions, passes `p2p.RequireHybrid` before any
+frame; a stream that fails it fails the run. The report and `alpha pq test` give the result per peer (`security`,
+`hybrid_pq`); a non-hybrid link is a no-go.
+
+Gaps: the evidence is the host, not the stream. libp2p exposes neither the TLS state of a connection
+(`network.Conn.As` stops at the muxer) nor the security of a relay circuit, so the per-stream check is "this host only
+has the hybrid transport". Authentication stays classical (secp256k1 peer IDs, ENRs and TLS certificates): an attacker
+with a quantum computer during the handshake could impersonate a peer. Post-quantum identities are a later change.
+
+## Key material on disk
+
+The unencrypted key shares, VRF seeds and MPC keys live only in a staging directory, `--pq-staging-dir` (default
+`/dev/shm`), refused inside the data dir; a run uses its own `charon-pq-dkg-*` subdirectory, mode 0700, and warns if it
+is not on tmpfs. tlxmss writes each ceremony's share to `<staging>/validator_<i>/share` and the keystore and cache to
+`<data-dir>/pq/validator_<i>`. After each export, `tlxmss_dkg_cleanup_staging` wipes the share; when the run ends,
+successful or not, the run's staging dir is overwritten and removed. Both outcomes are logged and reported
+(`staging`, `staging_wiped`). If tlxmss cannot erase the MPC keys (`TLXMSS_ERASURE`) the key is exported only from
+RAM-backed staging, else abandoned (`erasure`). The ceremony is not resumable: there is no private state that outlives
+the run. Passwords are byte buffers, zeroed after use.
+
 ## Pre-check
 
 `charon alpha pq test` runs with all operators at the same time, before a long ceremony, and needs no `pq` build tag.
 It syncs as above (its own session domain), tries to upgrade each peer link to a direct connection, samples the RTT
 (libp2p ping), then sends `--transfer-bytes` to all peers at once over `/charon/dkg/tlxmss-test/0.1.0`, with the
 frames and the bounded queue of the ceremony. The receiver times the transfer and answers with a `TlxmssTestResult`.
-It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go for `--max-hours`.
+It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go for `--max-hours`. Each peer row shows
+whether the link has the hybrid key exchange; a link without it is a no-go.
 
 ## Files
 
@@ -73,6 +99,7 @@ It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go 
 - `locksig.go`, `lock.go`: the lock signature broadcast and the experimental v2.0.0 PQ cluster lock.
 - `check.go`, `estimate.go`: `charon alpha pq test` and its ceremony time model.
 - `metrics.go`, `report.go`: Prometheus metrics and the JSON reports.
+- `staging.go`: the staging dir of the unencrypted key shares.
 - `tlxmss.go`, `signer.go` (tag `pq`): the cgo bindings; `stub.go` (no tag): the unsupported build.
 
 The signing path of the keys (attester duty only, experimental) is `core/pqdv`: round-1 shares on QBFT COMMITs, the

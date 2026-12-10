@@ -57,7 +57,12 @@ type ReportValidator struct {
 	// SentBytes and ReceivedBytes count the wire bytes of this ceremony per peer index.
 	SentBytes     map[int]uint64 `json:"sent_bytes"`
 	ReceivedBytes map[int]uint64 `json:"received_bytes"`
-	Error         string         `json:"error,omitempty"`
+	// ErasureFailed is set if tlxmss could not erase the ceremony's MPC keys (TLXMSS_ERASURE) while the key completed.
+	ErasureFailed bool `json:"erasure_failed,omitempty"`
+	// StagingWiped is set once tlxmss wiped the ceremony's staging dir; StagingError says why not.
+	StagingWiped bool   `json:"staging_wiped"`
+	StagingError string `json:"staging_error,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // ReportPeer holds the link numbers of one peer.

@@ -23,8 +23,8 @@ const signatureSize = C.TLXMSS_SIGNATURE_SIZE
 // signer is a handle on one operator's threshold leanXMSS key share, from the signing steps of the tlxmss C ABI. The
 // command only uses it to reload a keystore; the signing path follows tlxmss examples/charon-spike.
 type signer struct {
-	// mu serialises Close with the calls on h, as the DKG wrapper does: calls hold it shared, Close exclusively, so no
-	// call runs on a freed handle.
+	// mu serialises Close with the calls on h, as the DKG wrapper does: calls hold it shared, Close exclusively. The
+	// library's free is itself safe against calls in flight; this keeps the Go side from passing a nil handle.
 	mu        sync.RWMutex
 	h         *C.TlxmssSigner
 	ID        int
@@ -36,7 +36,15 @@ type signer struct {
 
 // openSigner loads a keystore with its public cache; records is the directory of the operator's leaf records. The
 // caller owns and zeroes password.
-func openSigner(keystore string, password []byte, cache, records string) (*signer, error) {
+// openMode is how a signer opens its leaf records, a TLXMSS_OPEN_*.
+type openMode uint32
+
+// openProvision makes fresh leaf records, refusing a directory that holds any: the first open after the ceremony.
+// The command only reloads a keystore; RESUME and RECOVER belong to the signing path (core/pqdv).
+const openProvision openMode = C.TLXMSS_OPEN_PROVISION
+
+// mode is how the leaf records open: the reload check after export provisions fresh records in a scratch directory.
+func openSigner(keystore string, password []byte, cache, records string, mode openMode) (*signer, error) {
 	cs := []*C.char{C.CString(keystore), C.CString(cache), C.CString(records)}
 	defer func() {
 		for _, c := range cs {
@@ -49,12 +57,13 @@ func openSigner(keystore string, password []byte, cache, records string) (*signe
 		buf = make([]byte, errLen)
 	)
 
-	code, err := withPassword(password, func(password *C.char) C.int {
-		return C.tlxmss_signer_open(cs[0], password, cs[1], cs[2], &h, cbuf(buf), errLen)
-	})
+	pw, pwLen, err := cpassword(password)
 	if err != nil {
 		return nil, err
-	} else if code != C.TLXMSS_OK {
+	}
+
+	//nolint:gocritic // cgo expands the call, a false dupSubExpr.
+	if code := C.tlxmss_signer_open(cs[0], pw, pwLen, cs[1], cs[2], C.uint32_t(mode), &h, cbuf(buf), errLen); code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
 

@@ -282,11 +282,14 @@ type fakeEngine struct {
 	delay time.Duration
 	// onNew is called when a ceremony starts.
 	onNew func(ceremonyParams)
+	// erasure makes the ceremonies end as with TLXMSS_ERASURE: the key complete, its MPC keys not erased.
+	erasure bool
 }
 
 type fakeCeremony struct {
-	params ceremonyParams
-	frames int
+	params  ceremonyParams
+	erasure bool
+	frames  int
 
 	mu       sync.Mutex
 	next     map[int]uint64
@@ -310,12 +313,13 @@ func (e fakeEngine) NewCeremony(params ceremonyParams, send sendFunc) (ceremony,
 	}
 
 	c := &fakeCeremony{
-		params: params,
-		frames: e.frames,
-		next:   make(map[int]uint64),
-		done:   make(chan struct{}),
-		closed: make(chan struct{}),
-		sent:   make(chan struct{}),
+		params:  params,
+		erasure: e.erasure,
+		frames:  e.frames,
+		next:    make(map[int]uint64),
+		done:    make(chan struct{}),
+		closed:  make(chan struct{}),
+		sent:    make(chan struct{}),
 	}
 
 	go func() {
@@ -424,6 +428,10 @@ func (c *fakeCeremony) Wait(timeout time.Duration) (ceremonyResult, bool, error)
 
 	select {
 	case <-c.done:
+		if c.erasure {
+			return ceremonyResult{ErasureFailed: true}, true, nil
+		}
+
 		return ceremonyResult{PublicKey: sha256.Sum256(fmt.Appendf(nil, "pk%d", c.params.Session))}, true, nil
 	default:
 		return ceremonyResult{}, false, nil
@@ -464,6 +472,28 @@ func (fakeEngine) Export(params exportParams) ([32]byte, error) {
 	}
 
 	return pubkey, nil
+}
+
+// CleanupStaging wipes the staging dir as tlxmss does: the files go, the directory stays.
+func (fakeEngine) CleanupStaging(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return errors.Wrap(err, "read staging dir")
+	}
+
+	for _, e := range entries {
+		if err := zeroFile(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			return errors.Wrap(err, "remove")
+		}
+	}
+
+	return nil
 }
 
 func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([32]byte, error) {
@@ -592,6 +622,10 @@ func requireSameLocks(t *testing.T, dirs []string, validators int) Lock {
 		require.Len(t, report.Validators, validators)
 		require.Len(t, report.Peers, len(dirs)-1)
 		requireStagingWiped(t, report)
+
+		for _, val := range report.Validators {
+			require.True(t, val.StagingWiped, val.StagingError)
+		}
 
 		for _, peer := range report.Peers {
 			require.True(t, peer.Hybrid, "frame streams run over the hybrid transport")
@@ -780,6 +814,95 @@ func requireStagingWiped(t *testing.T, report Report) {
 
 	_, err := os.Stat(report.Staging.Dir)
 	require.True(t, os.IsNotExist(err), "staging dir removed")
+}
+
+// TestRunErasure ends the ceremonies as with TLXMSS_ERASURE: the keys are exported from RAM-backed staging and the
+// report says so, and abandoned from staging that is not RAM-backed.
+func TestRunErasure(t *testing.T) {
+	if !ramBacked(stagingBase("")) {
+		t.Skip("no RAM-backed staging")
+	}
+
+	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 0, rand.New(rand.NewSource(0)))
+
+	dirs := runCluster(t, lock.Definition, keys, fakeEngine{frames: 10, erasure: true}, func(_ int, conf *Config) {
+		conf.StagingDir = "" // The default: RAM-backed.
+	})
+
+	requireSameLocks(t, dirs, 1)
+
+	for _, dir := range dirs {
+		var report Report
+
+		b, err := os.ReadFile(filepath.Join(dir, "report.json"))
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(b, &report))
+		require.True(t, report.Validators[0].ErasureFailed)
+	}
+}
+
+func TestRunErasureOnDisk(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 0, rand.New(rand.NewSource(0)))
+	def := lock.Definition
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	relayAddr := relay.StartRelay(ctx, t)
+
+	var (
+		eg      errgroup.Group
+		reports []string
+	)
+
+	for i := range lock.Operators {
+		dir := t.TempDir()
+		reports = append(reports, filepath.Join(dir, "report.json"))
+
+		conf := Config{
+			DataDir:          dir,
+			StagingDir:       t.TempDir(), // Not RAM-backed.
+			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
+			Log:              log.DefaultConfig(),
+			Leaves:           16,
+			CeremonyTimeout:  time.Minute,
+			ProgressInterval: time.Second,
+			ReportFile:       reports[i],
+			TestConfig:       TestConfig{Def: &def, P2PKey: keys[i], engine: fakeEngine{frames: 10, erasure: true}},
+		}
+
+		eg.Go(func() error {
+			err := Run(ctx, conf)
+			testutil.SkipIfBindErr(t, err)
+			require.Error(t, err)
+
+			return nil
+		})
+	}
+
+	require.NoError(t, eg.Wait())
+
+	var erasure int
+
+	for _, path := range reports {
+		var report Report
+
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(b, &report))
+		require.False(t, report.Success)
+		requireStagingWiped(t, report)
+
+		if report.FailureReason == reasonErasure {
+			require.True(t, report.Validators[0].ErasureFailed)
+			require.True(t, report.Validators[0].StagingWiped)
+			require.Contains(t, report.Error, "key is abandoned")
+
+			erasure++
+		}
+	}
+
+	require.Positive(t, erasure)
 }
 
 func lr(first, last uint32) LeafRange {

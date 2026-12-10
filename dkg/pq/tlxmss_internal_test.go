@@ -113,7 +113,7 @@ func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quor
 			password, err := os.ReadFile(filepath.Join(vdir, passwordName))
 			require.NoError(t, err)
 
-			s, err := openSigner(filepath.Join(vdir, keystoreName), password, filepath.Join(vdir, cacheName), filepath.Join(t.TempDir(), "records"))
+			s, err := openSigner(filepath.Join(vdir, keystoreName), password, filepath.Join(vdir, cacheName), filepath.Join(t.TempDir(), "records"), openProvision)
 			require.NoError(t, err)
 
 			defer s.Close()

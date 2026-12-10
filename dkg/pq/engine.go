@@ -18,9 +18,11 @@ type ceremonyParams struct {
 	// Session is the same at all operators and new for each ceremony on one transport (validator index + 1).
 	Session uint32
 	// StagingDir is the ceremony's directory of the unencrypted key share, in the run's staging dir (RAM-backed or
-	// encrypted, outside the output). It is tlxmss_dkg_new_ranges' out_dir until the header takes a staging dir.
+	// encrypted, apart from OutputDir).
 	StagingDir string
-	BatchSize  int
+	// OutputDir is where the keystore and the public cache of the key go.
+	OutputDir string
+	BatchSize int
 	// BatchesInFlight bounds the tlxmss batches in flight; 0 is the library default.
 	BatchesInFlight int
 	Threads         int
@@ -32,6 +34,9 @@ type ceremonyResult struct {
 	PublicKey  [32]byte
 	VRFRoot    [32]byte
 	HasVRFRoot bool
+	// ErasureFailed is set when the key is complete in the staging dir but erasing the ceremony's MPC keys failed
+	// (TLXMSS_ERASURE): the key can be exported, and the staging storage must then be destroyed.
+	ErasureFailed bool
 }
 
 // ceremonyStats are the counters of a ceremony.
@@ -78,4 +83,7 @@ type engine interface {
 	Export(params exportParams) ([32]byte, error)
 	// CheckKeystore loads a keystore with its cache, as a signer would, and returns its public key.
 	CheckKeystore(keystore string, password []byte, cache string) ([32]byte, error)
+	// CleanupStaging wipes the staging dir of a ceremony after it is closed (and exported): the only step that removes
+	// its plaintext. It returns an error naming what may still hold secrets.
+	CleanupStaging(dir string) error
 }
