@@ -267,7 +267,6 @@ func bindP2PFlags(cmd *cobra.Command, config *p2p.Config, defaultRelays ...strin
 	cmd.Flags().StringSliceVar(&config.TCPAddrs, "p2p-tcp-address", nil, "Comma-separated list of listening TCP addresses (ip and port) for libP2P traffic. Empty default doesn't bind to local port therefore only supports outgoing connections.")
 	cmd.Flags().StringSliceVar(&config.UDPAddrs, "p2p-udp-address", nil, "Comma-separated list of listening UDP addresses (ip and port) for libP2P traffic. Empty default doesn't bind to local port therefore only supports outgoing connections.")
 	cmd.Flags().BoolVar(&config.DisableReuseport, "p2p-disable-reuseport", false, "Disables TCP port reuse for outgoing libp2p connections.")
-	cmd.Flags().BoolVar(&config.HybridPQ, "p2p-hybrid-pq", true, "Require the hybrid post-quantum key exchange X25519MLKEM768 on all libp2p connections: TLS 1.3 only, no Noise, no QUIC; peers and relays without it cannot connect. Peer authentication stays secp256k1. Set false for mainline-compatible libp2p security.")
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, args []string) error { //nolint:revive // keep args variable name for clarity
 		if _, err := idna.Lookup.ToASCII(config.ExternalHost); err != nil {
@@ -280,6 +279,8 @@ func bindP2PFlags(cmd *cobra.Command, config *p2p.Config, defaultRelays ...strin
 
 // bindP2PRelaysFlag binds only the relays flag, for relay-only commands, the defaults if none given.
 func bindP2PRelaysFlag(cmd *cobra.Command, config *p2p.Config, defaultRelays ...string) {
+	cmd.Flags().BoolVar(&config.HybridPQ, "p2p-hybrid-pq", true, "Require the hybrid post-quantum key exchange X25519MLKEM768 on all libp2p connections: TLS 1.3 only, no Noise, no QUIC; peers and relays without it cannot connect. Peer authentication stays secp256k1. Set false for mainline-compatible libp2p security.")
+
 	if len(defaultRelays) == 0 {
 		cmd.Flags().StringSliceVar(&config.Relays, "p2p-relays", []string{"https://0.relay.obol.tech", "https://1.relay.obol.tech", "https://2.relay.obol.dev"}, "Comma-separated list of libp2p relay URLs or multiaddrs.")
 	} else {

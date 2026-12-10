@@ -49,10 +49,10 @@ func TestTransportRefusesClassical(t *testing.T) {
 	tr := newTransport(local, ProtocolID, 0, []peer.ID{local.ID(), remote.ID()})
 	tr.listen(ctx)
 
-	s, err := remote.NewStream(ctx, local.ID(), ProtocolID)
-	require.NoError(t, err)
-
-	_, _ = s.Write(encodeFrame(0, 1, []uint64{42}, false))
+	// The transport resets the stream at once, which NewStream may already see while it negotiates the protocol.
+	if s, err := remote.NewStream(ctx, local.ID(), ProtocolID); err == nil {
+		_, _ = s.Write(encodeFrame(0, 1, []uint64{42}, false))
+	}
 
 	require.Eventually(t, func() bool { return tr.err() != nil }, 5*time.Second, 10*time.Millisecond)
 	require.ErrorContains(t, tr.err(), "without hybrid post-quantum security")

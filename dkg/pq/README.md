@@ -79,7 +79,9 @@ is not on tmpfs. tlxmss writes each ceremony's share to `<staging>/validator_<i>
 successful or not, the run's staging dir is overwritten and removed. Both outcomes are logged and reported
 (`staging`, `staging_wiped`). If tlxmss cannot erase the MPC keys (`TLXMSS_ERASURE`) the key is exported only from
 RAM-backed staging, else abandoned (`erasure`). The ceremony is not resumable: there is no private state that outlives
-the run. Passwords are byte buffers, zeroed after use.
+the run. Passwords are byte buffers, zeroed after use. A crash or SIGKILL skips the wipe: a `charon-pq-dkg-*` directory
+then stays in the staging dir until reboot (tmpfs) and must be deleted by hand. The share size at real leaf counts
+against Docker's default 64 MiB `/dev/shm` is not measured yet; set `--shm-size` or `--pq-staging-dir` if needed.
 
 ## Pre-check
 

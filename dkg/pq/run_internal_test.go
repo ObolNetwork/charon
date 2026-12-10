@@ -801,6 +801,8 @@ func TestRunPeerGone(t *testing.T) {
 		require.Equal(t, reasonPeerGone, report.FailureReason, report.Error)
 		require.Contains(t, report.Error, "peer disconnected")
 		requireStagingWiped(t, report)
+		require.Len(t, report.Validators, 1)
+		require.True(t, report.Validators[0].StagingWiped, "a failed ceremony reports its staging wipe")
 	}
 }
 

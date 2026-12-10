@@ -119,7 +119,8 @@ func startSync(ctx context.Context, timeout time.Duration, h host.Host, key *k1.
 		}
 
 		if waitCtx.Err() != nil {
-			return nil, reasonConnect, errors.Wrap(waitCtx.Err(), "connect to peers")
+			return nil, reasonConnect, errors.Wrap(waitCtx.Err(), "connect to peers (a peer without the hybrid "+
+				"post-quantum key exchange X25519MLKEM768 never connects: it needs a charon with Go TLS ML-KEM support)")
 		}
 
 		var missing []string
@@ -135,7 +136,8 @@ func startSync(ctx context.Context, timeout time.Duration, h host.Host, key *k1.
 		}
 
 		if time.Since(lastLog) >= 10*time.Second {
-			log.Info(ctx, "Waiting for peers to connect", z.Any("missing", missing))
+			log.Info(ctx, "Waiting for peers to connect; peers need the hybrid post-quantum key exchange X25519MLKEM768",
+				z.Any("missing", missing))
 
 			lastLog = time.Now()
 		}

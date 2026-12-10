@@ -346,9 +346,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 // runValidator runs the key ceremony of validator v and exports its keystore.
 func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v, self, t, n int, pqDir, stagingDir string,
 	stagingRAMBacked bool, password []byte,
-) (LockValidator, ReportValidator, string, error) {
+) (_ LockValidator, rv ReportValidator, _ string, _ error) { // rv is named: the deferred staging cleanup fills it in.
 	ctx = log.WithCtx(ctx, z.Int("validator", v))
-	rv := ReportValidator{Index: v}
+	rv = ReportValidator{Index: v}
 
 	name := fmt.Sprintf("validator_%d", v)
 	dir := filepath.Join(pqDir, name)
@@ -508,7 +508,14 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		rv.ErasureFailed = true
 
 		// The key is complete, but MPC keys may survive in the staging dir. Export it only from RAM-backed staging, which
-		// is destroyed with the run; otherwise abandon the key rather than leave them on disk.
+		// is destroyed with the run; otherwise abandon the key rather than leave them on disk. An aborted result carries
+		// no VRF root, which the lock needs, so a key with VRF slots is abandoned too.
+		if conf.VRFSlots > 0 {
+			_ = cleanupStaging()
+			return LockValidator{}, rv, reasonErasure, errors.New("tlxmss could not erase the ceremony's MPC keys and " +
+				"reports no VRF root then: the key is abandoned")
+		}
+
 		if !stagingRAMBacked {
 			_ = cleanupStaging()
 			return LockValidator{}, rv, reasonErasure, errors.New("tlxmss could not erase the ceremony's MPC keys and the " +
