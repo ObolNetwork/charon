@@ -3,8 +3,8 @@
 `charon alpha pq dkg` runs a dealerless threshold leanXMSS key ceremony for the operators, threshold and validators of
 an existing cluster definition or cluster lock, over charon's own p2p stack.
 
-The ceremony is implemented by **tlxmss**, a work-in-progress threshold leanXMSS library (Rust) that will be released
-as open source. It is an experimental proof of concept without a security audit: do not use it with real funds.
+The ceremony is implemented by **tlxmss**, an experimental threshold leanXMSS library (Rust) that we intend to open
+source. Production may use Project Eleven's upcoming Strongpoint MPC library or another implementation instead. It is an experimental proof of concept without a security audit: do not use it with real funds.
 
 ## Build
 

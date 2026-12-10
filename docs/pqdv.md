@@ -18,8 +18,10 @@ computes every hash-chain value jointly and publishes it masked. Signing then ta
 2. **Opening.** Each VC checks ρ, records the leaf durably, and submits a partial through the usual submit endpoint.
    charon combines the partials with the public cache, verifies the result and publishes a standard signature.
 
-The threshold leanXMSS library behind it, **tlxmss** (Rust), is a work in progress that will be released as open
-source. Design write-ups, costs and figures are in [ObolNetwork/pqdv](https://github.com/ObolNetwork/pqdv).
+The threshold leanXMSS library behind it, **tlxmss** (Rust), is an experimental research implementation that we intend
+to open source. For production we may adopt Project Eleven's upcoming
+[Strongpoint MPC](https://research.projecteleven.com/articles/introducing-strongpoint-mpc) library, which we're
+exploring, or another implementation. Design write-ups, costs and figures are in [ObolNetwork/pqdv](https://github.com/ObolNetwork/pqdv).
 
 ## Status
 
