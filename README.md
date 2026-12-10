@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Branch `oisin/pqdv`: experimental post-quantum distributed validators.** See [docs/pqdv.md](docs/pqdv.md) for what this branch does and its status. Research code, not for real funds.
+
 <div align="center"><img src="./docs/images/charonlogo.svg" /></div>
 <h1 align="center">Charon<br/>The Distributed Validator middleware client</h1>
 
