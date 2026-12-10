@@ -6,6 +6,8 @@ name: Publish Release
 jobs:
   release:
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
     name: Publish Release
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,6 +37,8 @@ jobs:
   trigger-dispatch:
     needs: release
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
     steps:
       - name: Extract tag name
         run: echo "TAG_NAME=${GITHUB_REF##*/}" >> $GITHUB_ENV

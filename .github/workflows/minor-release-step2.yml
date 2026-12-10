@@ -10,6 +10,8 @@ on:
 jobs:
   tag_minor_release_candidate:
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
 
     permissions:
       contents: write
