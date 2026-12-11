@@ -9,8 +9,8 @@ jobs:
     env:
       GITHUB_PR: ${{ toJSON(github.event.pull_request) }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: ./.github/actions/setup-go
+      - uses: actions/checkout@v6.0.2
+      - uses: $/.github/actions/setup-go
 
       - name: "Verify PR"
         run: go run github.com/obolnetwork/charon/testutil/verifypr
