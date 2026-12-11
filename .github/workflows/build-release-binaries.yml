@@ -12,11 +12,11 @@ jobs:
     runs-on: ubuntu-24.04
     name: Build Cross-Platform Binaries
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@v6.0.2
         with:
           fetch-depth: 0
 
-      - uses: ./.github/actions/setup-go
+      - uses: $/.github/actions/setup-go
         id: setup-go
 
       - name: Set version from git tag
@@ -85,7 +85,7 @@ jobs:
           sha256sum charon-$RELEASE_VERSION-linux-arm64.tar.gz >> checksums.txt
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7.0.1
         with:
           name: charon-${{ env.RELEASE_VERSION }}-binaries
           path: |
@@ -96,7 +96,7 @@ jobs:
       - name: Attach to GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        uses: softprops/action-gh-release@v3.0.0
         with:
           files: |
             dist/charon-${{ env.RELEASE_VERSION }}-linux-amd64.tar.gz
