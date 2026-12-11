@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: 1. Checkout release branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # Required to get all tags for versioning
           token: ${{ secrets.OBOL_PLATFORM_PAT }}
@@ -195,7 +195,7 @@ jobs:
           echo "---"
 
       - name: 7. Create Pull Request to Release Branch
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@v8.1.1
         with:
           token: ${{ secrets.OBOL_PLATFORM_PAT }}
           commit-message: "app: bump patch version to ${{ steps.vars.outputs.NEW_V_VERSION }}"
