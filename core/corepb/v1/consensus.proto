@@ -26,7 +26,7 @@ message QBFTMsg {
   repeated QBFTPQRound1          pq_round1             = 13;
 }
 
-// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 16 bytes for each quorum that contains the sender, in
+// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 18 bytes for each quorum that contains the sender, in
 // ascending order of the quorum bitmask, under the mask context of the COMMIT's duty and round.
 message QBFTPQRound1 {
   bytes pubkey = 1; // core.PubKey of the DV

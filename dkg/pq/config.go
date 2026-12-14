@@ -43,15 +43,18 @@ type Config struct {
 	// Leaves is the number of one-time keys of each validator key, a power of two: the leaves 0..Leaves-1. It is
 	// ignored with a Layout.
 	Leaves uint32
-	// Layout is the leaf layout of the keys: empty for the first Leaves leaves, or dvlayout.DVV1, whose key covers
-	// the reserved leaves, the attestation leaves of LifetimeEpochs epochs from StartEpoch and ClassLeaves leaves of
-	// each rare-duty class.
+	// Layout is the leaf layout of the keys: empty for the first Leaves leaves, or dvlayout.GasperV0 or
+	// dvlayout.OrbitV0, whose key covers the one-off leaves, the attestation leaves of LifetimeEpochs epochs from
+	// StartEpoch (not for the orbit role) and ClassLeaves leaves of each class of the layout.
 	Layout string
+	// Role is the attesting role of the validators under orbit-v0: dvlayout.RoleCore or dvlayout.RoleOrbit.
+	Role dvlayout.Role
 	// AnchorEpoch is the anchor epoch of the layout (the PQ fork epoch of the network).
 	AnchorEpoch uint64
 	// StartEpoch is the first epoch of the key's attestation window; 0 derives it from the definition timestamp.
 	StartEpoch uint64
-	// LifetimeEpochs is the number of epochs of the key's attestation window.
+	// LifetimeEpochs is the number of epochs of the key's attestation window: dvlayout.MainnetLifetimeEpochs (about 3
+	// years) or dvlayout.DevnetLifetimeEpochs (about 8 weeks) are the usual ones.
 	LifetimeEpochs uint64
 	// ClassLeaves is the number of leaves of each rare-duty class, a power of two; 0 is the layout default.
 	ClassLeaves uint32
@@ -105,7 +108,7 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 		return []dvlayout.Range{{First: 0, Last: conf.Leaves - 1}}, nil
 	}
 
-	layout, err := dvlayout.New(conf.AnchorEpoch, conf.ClassLeaves)
+	layout, err := newLayout(conf)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +124,21 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 	}
 
 	return layout.KeyRanges(start, conf.LifetimeEpochs)
+}
+
+// newLayout returns the layout of the flags: its name, role and anchor epoch, and its class leaves.
+func newLayout(conf Config) (dvlayout.Layout, error) {
+	layout, err := dvlayout.New(conf.Layout, conf.Role, conf.AnchorEpoch)
+	if err != nil {
+		return dvlayout.Layout{}, err
+	}
+
+	layout, err = layout.WithClassLeaves(conf.ClassLeaves)
+	if err != nil {
+		return dvlayout.Layout{}, errors.Wrap(err, "--pq-class-leaves")
+	}
+
+	return layout, nil
 }
 
 // definitionEpoch returns the epoch of the definition timestamp on its network.
@@ -203,21 +221,22 @@ func supportedThresholds(n int) string {
 
 // validateFlags checks the flags that need no definition.
 func validateFlags(conf Config) error {
-	switch conf.Layout {
-	case "":
+	if conf.Layout == "" {
+		if conf.Role != "" {
+			return errors.New("--pq-role needs --pq-layout orbit-v0")
+		}
+
 		if conf.Leaves == 0 || bits.OnesCount32(conf.Leaves) != 1 {
 			return errors.New("--pq-leaves must be a power of two", z.U64("leaves", uint64(conf.Leaves)))
 		}
-	case dvlayout.DVV1:
+	} else {
 		if conf.LifetimeEpochs == 0 {
 			return errors.New("--pq-lifetime-epochs must be positive with --pq-layout")
 		}
 
-		if _, err := dvlayout.New(conf.AnchorEpoch, conf.ClassLeaves); err != nil {
-			return errors.Wrap(err, "--pq-class-leaves")
+		if _, err := newLayout(conf); err != nil {
+			return errors.Wrap(err, "--pq-layout and --pq-role: gasper-v0 takes no role, orbit-v0 the role core or orbit")
 		}
-	default:
-		return errors.New("unknown --pq-layout, only dv-v1 is supported", z.Str("layout", conf.Layout))
 	}
 
 	if conf.Threshold < 0 || conf.Validators < 0 || conf.Threads < 0 || conf.BatchesInFlight < 0 {

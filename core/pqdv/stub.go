@@ -24,6 +24,6 @@ func OpenCombiner(_, _ string, _ Pin) (*Combiner, error) {
 }
 
 // Verify returns false without the `pq` build tag.
-func Verify(_, _ [32]byte, _ []byte) bool {
+func Verify(_ [PublicKeySize]byte, _ [RootSize]byte, _ []byte) bool {
 	return false
 }

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -84,7 +85,7 @@ var sharedKeys struct {
 	sync.Mutex
 	dir    string
 	files  []keyFiles
-	pubkey [32]byte
+	pubkey [pqdv.PublicKeySize]byte
 }
 
 func TestMain(m *testing.M) {
@@ -98,7 +99,7 @@ func TestMain(m *testing.M) {
 }
 
 // keys returns the keys of the cluster, running the DKG once per package.
-func keys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
+func keys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [pqdv.PublicKeySize]byte) {
 	t.Helper()
 
 	sharedKeys.Lock()
@@ -115,9 +116,9 @@ func keys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]key
 	return sharedKeys.files, sharedKeys.pubkey
 }
 
-// generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny dv-v1 key: the reserved
+// generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny gasper-v0 key: the one-off
 // leaves, 8 attestation epochs from the anchor and one leaf per rare-duty class.
-func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [32]byte) {
+func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [pqdv.PublicKeySize]byte) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -154,7 +155,7 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 			DataDir:          dir,
 			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:              log.DefaultConfig(),
-			Layout:           dvlayout.DVV1,
+			Layout:           dvlayout.GasperV0,
 			AnchorEpoch:      anchorEpoch,
 			StartEpoch:       anchorEpoch,
 			LifetimeEpochs:   lifetime,
@@ -186,7 +187,7 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 
 	var (
 		files  []keyFiles
-		pubkey [32]byte
+		pubkey [pqdv.PublicKeySize]byte
 	)
 
 	for _, dir := range dirs {
@@ -261,7 +262,7 @@ type node struct {
 type testCluster struct {
 	nodes  []*node // nil for a node that is down
 	pubkey core.PubKey
-	xmss   [32]byte
+	xmss   [pqdv.PublicKeySize]byte
 	eth2Cl eth2wrap.Client
 	layout dvlayout.Layout
 
@@ -334,7 +335,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 	bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
 	require.NoError(t, err)
 
-	layout, err := dvlayout.New(anchorEpoch, 1)
+	layout, err := dvlayout.NewGasperV0(anchorEpoch).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	tc := &testCluster{
@@ -732,7 +733,7 @@ func (vc *mockVC) partialOf(ctx context.Context, data eth2p0.AttestationData, se
 		}
 
 		// Round2Shares checks rho against c_e and records (leaf, root) before computing.
-		out, err := vc.signer.Round2Shares(uint32(leaf), root, pqdv.Members(uint16(set)), [16]byte(rhoBytes))
+		out, err := vc.signer.Round2Shares(uint32(leaf), pqdv.PadRoot(root), pqdv.Members(uint16(set)), [pqdv.ShareSize]byte(rhoBytes))
 		if err != nil {
 			return nil, err
 		}
@@ -799,8 +800,15 @@ func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 		n.mu.Unlock()
 
 		// The full leanXMSS signature verifies, and fails for another message.
-		require.True(t, pqdv.Verify(tc.xmss, s.Root, s.Signature[:]))
-		require.False(t, pqdv.Verify(tc.xmss, [32]byte{}, s.Signature[:]))
+		// It is a plain 1,894-byte leanXMSS signature of the padded root, starting with its leaf.
+		require.Len(t, s.Signature, 1894)
+		require.Equal(t, s.Leaf, binary.LittleEndian.Uint32(s.Signature[:4]))
+		require.True(t, pqdv.Verify(tc.xmss, pqdv.PadRoot(s.Root), s.Signature[:]))
+		require.False(t, pqdv.Verify(tc.xmss, [pqdv.RootSize]byte{}, s.Signature[:]))
+
+		unpadded := pqdv.PadRoot(s.Root)
+		unpadded[pqdv.RootSize-1] = 1
+		require.False(t, pqdv.Verify(tc.xmss, unpadded, s.Signature[:]))
 
 		leaf, err := tc.layout.AttestationLeaf(slot / slotsPerEpoch)
 		require.NoError(t, err)
@@ -979,7 +987,7 @@ func TestAttesterFaults(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, signed.Root, otherRoot)
 
-	_, err = vc.signer.Round2Shares(sel.Leaf, otherRoot, pqdv.Members(sel.Quorums[0]), *sel.Rho)
+	_, err = vc.signer.Round2Shares(sel.Leaf, pqdv.PadRoot(otherRoot), pqdv.Members(sel.Quorums[0]), *sel.Rho)
 	require.ErrorIs(t, err, pqdv.ErrRefused)
 
 	// 3. charon refuses a partial for data other than the decided data.
@@ -1489,7 +1497,7 @@ func TestSignerOpenModes(t *testing.T) {
 	files, xmss := keys(t, lock.Definition, p2pKeys)
 	f := files[0]
 
-	layout, err := dvlayout.New(anchorEpoch, 1)
+	layout, err := dvlayout.NewGasperV0(anchorEpoch).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	const epoch = anchorEpoch + 2
@@ -1606,8 +1614,16 @@ func TestPinnedImport(t *testing.T) {
 		require.ErrorContains(t, err, name, "signer")
 	}
 
-	// A pinned layout must match the cluster's.
-	layout, err := dvlayout.New(anchorEpoch+1, 1)
+	// A pinned layout must match the cluster's: its name, role and anchor epoch.
+	require.NoError(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch)))
+	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch+1)), "anchor epoch")
+
+	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch)
 	require.NoError(t, err)
-	require.ErrorContains(t, f.pin.CheckLayout(layout), "anchor epoch")
+	require.ErrorContains(t, f.pin.CheckLayout(core), "layout differs")
+
+	// A gasper-v0 key's one-offs and aggregate class cross the regions of orbit-v0.
+	orbitPin := f.pin
+	orbitPin.Layout, orbitPin.Role = dvlayout.OrbitV0, dvlayout.RoleCore
+	require.ErrorContains(t, orbitPin.CheckLayout(core), "crosses")
 }

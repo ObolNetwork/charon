@@ -20,8 +20,10 @@ import (
 const (
 	// maxPQRound1Entries bounds the DVs of the round-1 shares of one COMMIT.
 	maxPQRound1Entries = 1 << 14
-	// maxPQRound1Shares bounds the round-1 share bytes of one DV: 16 bytes for each of at most 128 quorums.
-	maxPQRound1Shares = 16 * 128
+	// pqShareSize is the size of one round-1 share (core/pqdv ShareSize).
+	pqShareSize = 18
+	// maxPQRound1Shares bounds the round-1 share bytes of one DV: 18 bytes for each of at most 128 quorums.
+	maxPQRound1Shares = pqShareSize * 128
 )
 
 // PQHook is the post-quantum (threshold leanXMSS) signing hook of the consensus. A PRAWNS round-1 share opens the
@@ -81,7 +83,7 @@ func verifyPQRound1(msg *pbv1.QBFTMsg) error {
 	}
 
 	for _, e := range entries {
-		if n := len(e.GetShares()); n == 0 || n > maxPQRound1Shares || n%16 != 0 {
+		if n := len(e.GetShares()); n == 0 || n > maxPQRound1Shares || n%pqShareSize != 0 {
 			return errors.New("invalid pq round-1 shares length", z.Int("length", n))
 		}
 	}

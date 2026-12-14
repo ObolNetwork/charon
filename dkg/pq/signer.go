@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/core/pqdv"
 )
 
 // signatureSize is the size of a leanXMSS signature.
@@ -31,7 +32,7 @@ type signer struct {
 	Threshold int
 	Operators int
 	Leaves    int
-	PublicKey [32]byte
+	PublicKey [pqdv.PublicKeySize]byte
 }
 
 // openSigner loads a keystore with its public cache; records is the directory of the operator's leaf records. The
@@ -95,17 +96,17 @@ func (s *signer) Close() {
 
 var errSignerClosed = errors.NewSentinel("signer closed")
 
-// Round1Share returns this operator's 16-byte round-1 share of rho at leaf for quorum, masked under context.
-func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([16]byte, error) {
+// Round1Share returns this operator's 18-byte round-1 share of rho at leaf for quorum, masked under context.
+func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([pqdv.ShareSize]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.h == nil {
-		return [16]byte{}, errSignerClosed
+		return [pqdv.ShareSize]byte{}, errSignerClosed
 	}
 
 	var (
-		share [16]byte
+		share [pqdv.ShareSize]byte
 		buf   = make([]byte, errLen)
 		q     = cquorum(quorum)
 	)
@@ -120,19 +121,19 @@ func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([16]b
 }
 
 // CombineRound1 returns rho from the quorum's round-1 shares, in quorum order, checked against the commitment.
-func (s *signer) CombineRound1(leaf uint32, quorum []int, shares [][16]byte) ([16]byte, error) {
+func (s *signer) CombineRound1(leaf uint32, quorum []int, shares [][pqdv.ShareSize]byte) ([pqdv.ShareSize]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.h == nil {
-		return [16]byte{}, errSignerClosed
+		return [pqdv.ShareSize]byte{}, errSignerClosed
 	}
 
 	var (
-		rho  [16]byte
+		rho  [pqdv.ShareSize]byte
 		buf  = make([]byte, errLen)
 		q    = cquorum(quorum)
-		flat = make([]byte, 0, 16*len(shares))
+		flat = make([]byte, 0, pqdv.ShareSize*len(shares))
 	)
 
 	for _, share := range shares {
@@ -153,7 +154,7 @@ func (s *signer) CombineRound1(leaf uint32, quorum []int, shares [][16]byte) ([1
 }
 
 // Round2Shares returns this operator's round-2 share for root at leaf; it records (leaf, root) first.
-func (s *signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [16]byte) ([]byte, error) {
+func (s *signer) Round2Shares(leaf uint32, root [pqdv.RootSize]byte, quorum []int, rho [pqdv.ShareSize]byte) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -178,7 +179,7 @@ func (s *signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [16]
 }
 
 // CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 shares, in quorum order.
-func (s *signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [16]byte, shares [][]byte) ([signatureSize]byte, error) {
+func (s *signer) CombineRound2(leaf uint32, root [pqdv.RootSize]byte, quorum []int, rho [pqdv.ShareSize]byte, shares [][]byte) ([signatureSize]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -221,7 +222,7 @@ func (s *signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [16
 }
 
 // verify checks a signature with the unmodified leanVM verifier.
-func verify(pubkey, msg [32]byte, sig []byte) bool {
+func verify(pubkey [pqdv.PublicKeySize]byte, msg [pqdv.RootSize]byte, sig []byte) bool {
 	if len(sig) == 0 {
 		return false
 	}

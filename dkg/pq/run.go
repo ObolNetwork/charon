@@ -30,6 +30,7 @@ import (
 	"github.com/obolnetwork/charon/app/version"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/dkg/bcast"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
@@ -597,7 +598,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, err
 	}
 
-	if res.ErasureFailed && res.PublicKey == [32]byte{} {
+	if res.ErasureFailed && res.PublicKey == [pqdv.PublicKeySize]byte{} {
 		res.PublicKey = pubkey // An aborted result may carry no public key; the reload and the lock exchange check it.
 	} else if pubkey != res.PublicKey {
 		return LockValidator{}, errors.New("exported public key differs from the ceremony")
@@ -627,6 +628,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		VRFSlots:    conf.VRFSlots,
 		Leaves:      conf.ranges,
 		Layout:      conf.Layout,
+		Role:        conf.Role,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),
 	}
 
@@ -684,8 +686,8 @@ func loadKey(ctx context.Context, dataDir string, testKey *k1.PrivateKey, def cl
 
 // paramsDigest is the digest of the parameters that all operators must share.
 func paramsDigest(conf Config, t, n, numVals int) [32]byte {
-	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%s layout=%s anchor=%d vrf_slots=%d batch=%d",
-		lockVersion, scheme, t, n, numVals, dvlayout.String(conf.ranges), conf.Layout, conf.AnchorEpoch, conf.VRFSlots,
+	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%s layout=%s role=%s anchor=%d vrf_slots=%d batch=%d",
+		lockVersion, scheme, t, n, numVals, dvlayout.String(conf.ranges), conf.Layout, conf.Role, conf.AnchorEpoch, conf.VRFSlots,
 		conf.TestConfig.BatchSize))
 }
 

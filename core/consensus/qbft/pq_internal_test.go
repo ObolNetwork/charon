@@ -19,7 +19,7 @@ import (
 )
 
 func TestVerifyPQRound1(t *testing.T) {
-	entry := &pbv1.QBFTPQRound1{Pubkey: []byte{1}, Shares: make([]byte, 48)}
+	entry := &pbv1.QBFTPQRound1{Pubkey: []byte{1}, Shares: make([]byte, 3*pqShareSize)}
 
 	msg := func(typ qbft.MsgType, entries ...*pbv1.QBFTPQRound1) *pbv1.QBFTMsg {
 		return &pbv1.QBFTMsg{Type: int64(typ), Round: 1, PqRound1: entries}
@@ -32,7 +32,7 @@ func TestVerifyPQRound1(t *testing.T) {
 		require.ErrorContains(t, verifyPQRound1(msg(typ, entry)), "non-commit")
 	}
 
-	for _, n := range []int{0, 15, 16*128 + 16} {
+	for _, n := range []int{0, 16, 17, 48, pqShareSize*128 + pqShareSize} {
 		require.ErrorContains(t, verifyPQRound1(msg(qbft.MsgCommit, &pbv1.QBFTPQRound1{Shares: make([]byte, n)})), "length")
 	}
 }
@@ -49,7 +49,7 @@ func TestPQRound1Signed(t *testing.T) {
 	require.NoError(t, err)
 
 	withShares := proto.Clone(signed).(*pbv1.QBFTMsg)
-	withShares.PqRound1 = []*pbv1.QBFTPQRound1{{Pubkey: []byte{1}, Shares: make([]byte, 16)}}
+	withShares.PqRound1 = []*pbv1.QBFTPQRound1{{Pubkey: []byte{1}, Shares: make([]byte, pqShareSize)}}
 
 	ok, err := verifyMsgSig(signed, key.PubKey())
 	require.NoError(t, err)

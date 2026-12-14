@@ -22,8 +22,9 @@ const (
 	// lockVersion is the experimental major version of a PQ cluster lock. It is deliberately not a version that the
 	// cluster package accepts, so charon run and the normal lock loading paths refuse a PQ lock.
 	lockVersion = "v2.0.0"
-	// scheme is the PQ signature scheme id.
-	scheme = "tlxmss"
+	// scheme is the PQ signature scheme id: the scheme of the tlxmss keystores and caches (format v0, leanXMSS at
+	// leanVM bindings-v0.23.0, parameter set leanXMSS:n18:h32:w4v72T147).
+	scheme = "leanxmss-threshold-prawns-v0"
 )
 
 // Lock is the experimental v2.0.0 cluster lock of a PQ key ceremony. It reuses the v1.11 shape: the definition the
@@ -53,10 +54,12 @@ type LockValidator struct {
 	VRFSlots   uint32 `json:"vrf_slots"`
 	// Leaves are the inclusive ranges of leaves (one-time keys) of the key.
 	Leaves []LeafRange `json:"leaves"`
-	// Layout is the leaf layout of the key (dv-v1), with its anchor epoch; empty for a key of the first leaves.
-	Layout      string `json:"layout,omitempty"`
-	AnchorEpoch uint64 `json:"anchor_epoch,omitempty"`
-	CacheSHA256 string `json:"cache_sha256"`
+	// Layout is the leaf layout of the key (gasper-v0 or orbit-v0), with its role under orbit-v0 (core or orbit) and
+	// its anchor epoch; empty for a key of the first leaves.
+	Layout      string        `json:"layout,omitempty"`
+	Role        dvlayout.Role `json:"role,omitempty"`
+	AnchorEpoch uint64        `json:"anchor_epoch,omitempty"`
+	CacheSHA256 string        `json:"cache_sha256"`
 }
 
 // LeafRange is an inclusive range of leaves (one-time keys) of a validator key.
@@ -289,11 +292,11 @@ func ReadLock(path string) (Lock, error) {
 // Pin returns the fields of the validator's key that the lock commits to, for pqdv.OpenCombiner and pqdv.OpenSigner.
 func (v LockValidator) Pin() (pqdv.Pin, error) {
 	if v.Scheme != scheme {
-		return pqdv.Pin{}, errors.New("not a tlxmss key", z.Str("scheme", v.Scheme))
+		return pqdv.Pin{}, errors.New("not a leanxmss-threshold-prawns-v0 key", z.Str("scheme", v.Scheme))
 	}
 
 	pubkey, err := hex.DecodeString(strings.TrimPrefix(v.XMSSPubKey, "0x"))
-	if err != nil || len(pubkey) != 32 {
+	if err != nil || len(pubkey) != pqdv.PublicKeySize {
 		return pqdv.Pin{}, errors.New("invalid xmss_pubkey in lock")
 	}
 
@@ -307,12 +310,13 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 	}
 
 	return pqdv.Pin{
-		PublicKey:   [32]byte(pubkey),
+		PublicKey:   [pqdv.PublicKeySize]byte(pubkey),
 		CacheSHA256: [32]byte(sum),
 		Threshold:   v.Threshold,
 		Operators:   v.Operators,
 		Ranges:      slices.Clone(v.Leaves),
 		Layout:      v.Layout,
+		Role:        v.Role,
 		AnchorEpoch: v.AnchorEpoch,
 	}, nil
 }

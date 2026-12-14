@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ type xorKey struct {
 	rho [ShareSize]byte
 }
 
-func (xorKey) PublicKey() [32]byte { return [32]byte{} }
+func (xorKey) PublicKey() [PublicKeySize]byte { return [PublicKeySize]byte{} }
 
 func (xorKey) Ranges() []dvlayout.Range {
 	return []dvlayout.Range{{First: dvlayout.AttestationBase, Last: dvlayout.AttestationBase + 100}}
@@ -50,7 +51,7 @@ func (k xorKey) CombineRound1(_ uint32, _ []int, shares [][ShareSize]byte) ([Sha
 	return rho, nil
 }
 
-func (xorKey) CombineRound2(uint32, [32]byte, []int, [ShareSize]byte, [][]byte) ([SignatureSize]byte, error) {
+func (xorKey) CombineRound2(uint32, [RootSize]byte, []int, [ShareSize]byte, [][]byte) ([SignatureSize]byte, error) {
 	return [SignatureSize]byte{1}, nil
 }
 
@@ -71,7 +72,7 @@ var (
 	testIndices = map[core.PubKey]eth2p0.ValidatorIndex{testPubkey: testVal, testOther: testVal + 1}
 )
 
-// testShares returns each operator's round-0 blob (16 bytes per quorum containing it, canonical order), such that
+// testShares returns each operator's round-0 blob (18 bytes per quorum containing it, canonical order), such that
 // every quorum XORs to rho: member k < t-1 of J takes a fixed value per (member, J), the last member the remainder.
 func testShares(rho [ShareSize]byte) map[int][]byte {
 	share := func(set uint16, m int) [ShareSize]byte {
@@ -124,7 +125,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		keys[pubkey] = ValidatorKey{Key: xorKey{rho: [ShareSize]byte{9}}, Index: testIndices[pubkey]}
 	}
 
-	layout, err := dvlayout.New(0, 1)
+	layout, err := dvlayout.NewGasperV0(0).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	c, err := New(Config{
@@ -136,7 +137,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		Rounds:        map[core.DutyType]int{core.DutyAttester: testK},
 		Keys:          keys,
 		SigningRoot:   func(context.Context, eth2p0.AttestationData) ([32]byte, error) { return [32]byte{}, nil },
-		Verify:        func(_, _ [32]byte, _ []byte) bool { return true },
+		Verify:        func([PublicKeySize]byte, [RootSize]byte, []byte) bool { return true },
 		CurrentSlot:   func() uint64 { return boot },
 		RhoWait:       time.Second,
 		Deadline:      func(core.Duty) time.Time { return testDeadline },
@@ -204,7 +205,7 @@ func TestRound0NeverOnCommit(t *testing.T) {
 	c := newTestComponent(t, 0, 0)
 	ctx := t.Context()
 	slot := uint64(20)
-	r0, r1, r2 := make([]byte, 48), make([]byte, 48), make([]byte, 48)
+	r0, r1, r2 := make([]byte, 3*ShareSize), make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)
 	r0[0], r1[0], r2[0] = 0, 1, 2
 
 	require.Error(t, c.SubmitShares(ctx, entry(slot, r0, r1)))
@@ -255,7 +256,7 @@ func TestRestartedInstance(t *testing.T) {
 				c.bootTime = tc.boot
 			}
 
-			r := make([]byte, 48)
+			r := make([]byte, 3*ShareSize)
 			require.NoError(t, c.SubmitShares(t.Context(), entry(tc.slot, r, r, r)))
 
 			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1, testValue(t, tc.slot, testPubkey))
@@ -375,7 +376,7 @@ func TestParticipationFence(t *testing.T) {
 	require.False(t, second.Observer(core.Duty{Slot: 20, Type: core.DutyProposer}), "BLS duties keep today's behaviour")
 
 	// Round >= 1 shares of a fenced slot are kept as round 0 only, never attached to a COMMIT.
-	r := make([]byte, 48)
+	r := make([]byte, 3*ShareSize)
 	require.NoError(t, second.SubmitShares(ctx, entry(20, r, r, r)))
 
 	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1, testValue(t, 20, testPubkey))
@@ -437,7 +438,7 @@ func TestRound0Fallback(t *testing.T) {
 	var nodes []*Component
 	for i := range testN {
 		c := newTestComponent(t, i, 0)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 48), make([]byte, 48))))
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 		nodes = append(nodes, c)
 	}
 
@@ -479,7 +480,7 @@ func TestRound0Fallback(t *testing.T) {
 	require.Equal(t, uint16(0b0111), sels[0].Quorums[0])
 
 	// After the decision, a round >= 1 post is late for a DV with rho.
-	err = nodes[0].SubmitShares(ctx, entry(slot, shares[0], make([]byte, 48), make([]byte, 48)))
+	err = nodes[0].SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
 	require.ErrorContains(t, err, "some entries failed")
 }
 
@@ -529,7 +530,7 @@ func TestDecidedMembership(t *testing.T) {
 	duty := core.NewAttesterDuty(slot)
 	hash := [32]byte{1}
 	shares := testShares([ShareSize]byte{9})
-	r1 := make([]byte, 48)
+	r1 := make([]byte, 3*ShareSize)
 
 	both := testValue(t, slot, testPubkey, testOther)
 	onlyFirst := testValue(t, slot, testPubkey)
@@ -661,7 +662,7 @@ func testRound0SilentPeer(t *testing.T, silent bool) {
 
 	for i := range testN {
 		c := newTestComponent(t, i, 0)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 48), make([]byte, 48))))
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 		nodes = append(nodes, c)
 	}
 
@@ -764,8 +765,8 @@ func TestDutyCutoff(t *testing.T) {
 		c := newNode(0, clock)
 		peer := newNode(1, clock)
 
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 48), make([]byte, 48))))
-		require.NoError(t, peer.SubmitShares(ctx, entry(slot, shares[1], make([]byte, 48), make([]byte, 48))))
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, peer.SubmitShares(ctx, entry(slot, shares[1], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 
 		resp, err := c.CommitShares(ctx, duty, 1, value)
 		require.NoError(t, err)
@@ -778,7 +779,7 @@ func TestDutyCutoff(t *testing.T) {
 
 		clock.Set(cutoff)
 
-		err = c.SubmitShares(ctx, entry(slot+1, shares[0], make([]byte, 48), make([]byte, 48)))
+		err = c.SubmitShares(ctx, entry(slot+1, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
 		require.ErrorContains(t, err, "some entries failed")
 
 		var rerr RequestError
@@ -803,7 +804,7 @@ func TestDutyCutoff(t *testing.T) {
 	t.Run("no rho at the cutoff", func(t *testing.T) {
 		clock := &testClock{now: cutoff.Add(-time.Second)}
 		c := newNode(0, clock)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 48), make([]byte, 48))))
+		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 
 		// No peer answers: rho stays missing.
 		c.Decided(ctx, duty, hash, value, 5, nil)
@@ -893,4 +894,45 @@ func TestDutyCutoff(t *testing.T) {
 			require.Len(t, published, 1)
 		}
 	})
+}
+
+// TestWireSizes pins the bytes of an Eth-DV-Selections header entry and of a distributed_validator_selections request
+// entry at 3-of-4 (a 7-digit validator index, an attestation leaf of 8 digits, 18-byte rho and shares, three quorums
+// of the operator, K = 3), and the validators whose selections fit a header of 4 and 8 KiB.
+func TestWireSizes(t *testing.T) {
+	rho := "0x" + strings.Repeat("ab", ShareSize)
+	sel := selectionJSON{
+		ValidatorIndex: "1234567",
+		Leaf:           strconv.FormatUint(uint64(dvlayout.AttestationBase+246_543), 10),
+		Rho:            &rho,
+		Quorums:        []string{"7", "11", "13"},
+	}
+
+	b, err := json.Marshal(sel)
+	require.NoError(t, err)
+	require.Len(t, b, 126)
+
+	// A header of n entries is n × 126 bytes, n - 1 commas and the brackets.
+	fit := func(limit int) int { return (limit - 1) / (len(b) + 1) }
+	require.Equal(t, 32, fit(4096))
+	require.Equal(t, 64, fit(8192))
+
+	quorums := len(Quorums(testN, testT, 0))
+	shares := make([]string, DefaultAttesterRounds+1)
+	for r := range shares {
+		shares[r] = "0x" + strings.Repeat("00", ShareSize*quorums)
+	}
+
+	require.Equal(t, 216, ShareSize*quorums*(DefaultAttesterRounds+1))
+
+	b, err = json.Marshal(SharesEntry{
+		ValidatorIndex:   "1234567",
+		Duty:             dutyAttestationJS,
+		Slot:             "12345678",
+		LeafIndex:        sel.Leaf,
+		RandomnessShares: shares,
+	})
+	require.NoError(t, err)
+	require.Len(t, b, 566)
+	require.Less(t, 8192*(len(b)+1), 16<<20, "the body limit of core/validatorapi")
 }

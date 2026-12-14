@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -54,13 +55,13 @@ func TestTlxmssDKG3of4FromLock(t *testing.T) {
 	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}}, []uint32{0, 1})
 }
 
-// TestTlxmssDKG3of4Layout runs a ceremony of a tiny dv-v1 key: the reserved leaves, 8 attestation epochs and one leaf
-// per rare-duty class, and signs at an attestation leaf and a rare leaf.
+// TestTlxmssDKG3of4Layout runs a ceremony of a tiny gasper-v0 key: the one-off leaves, 8 attestation epochs and one
+// leaf per rare-duty class, and signs at an attestation leaf and a rare leaf.
 func TestTlxmssDKG3of4Layout(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, 1, 3, 4, 0, rand.New(rand.NewSource(0)))
 
 	dirs := runCluster(t, lock.Definition, keys, nil, func(_ int, conf *Config) {
-		conf.Layout = dvlayout.DVV1
+		conf.Layout = dvlayout.GasperV0
 		conf.AnchorEpoch = 100
 		conf.StartEpoch = 102
 		conf.LifetimeEpochs = 8
@@ -71,10 +72,10 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 
 	pqLock := requireSameLocks(t, dirs, 1)
 	val := pqLock.Validators[0]
-	require.Equal(t, dvlayout.DVV1, val.Layout)
+	require.Equal(t, dvlayout.GasperV0, val.Layout)
 	require.EqualValues(t, 100, val.AnchorEpoch)
 
-	layout, err := dvlayout.New(100, 1)
+	layout, err := dvlayout.NewGasperV0(100).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	want, err := layout.KeyRanges(102, 8)
@@ -101,7 +102,9 @@ func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quor
 		pkBytes, err := hex.DecodeString(strings.TrimPrefix(val.XMSSPubKey, "0x"))
 		require.NoError(t, err)
 
-		var pubkey [32]byte
+		require.Len(t, pkBytes, pqdv.PublicKeySize)
+
+		var pubkey [pqdv.PublicKeySize]byte
 
 		copy(pubkey[:], pkBytes)
 
@@ -127,22 +130,23 @@ func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quor
 		}
 
 		for k, quorum := range quorums {
-			msg := [32]byte{byte(v), byte(k), 0xaa}
+			msg := pqdv.PadRoot([32]byte{byte(v), byte(k), 0xaa})
 			sig := sign(t, signers, leaves[k], msg, quorum)
 
+			require.Len(t, sig, pqdv.SignatureSize)
 			require.True(t, verify(pubkey, msg, sig[:]))
-			require.False(t, verify(pubkey, [32]byte{}, sig[:]))
+			require.False(t, verify(pubkey, [pqdv.RootSize]byte{}, sig[:]))
 		}
 	}
 }
 
 // sign runs the two signing rounds of the tlxmss C ABI for one quorum.
-func sign(t *testing.T, signers []*signer, leaf uint32, root [32]byte, quorum []int) [signatureSize]byte {
+func sign(t *testing.T, signers []*signer, leaf uint32, root [pqdv.RootSize]byte, quorum []int) [signatureSize]byte {
 	t.Helper()
 
 	var context [32]byte
 
-	round1 := make([][16]byte, len(quorum))
+	round1 := make([][pqdv.ShareSize]byte, len(quorum))
 
 	for i, j := range quorum {
 		share, err := signers[j].Round1Share(leaf, quorum, context)

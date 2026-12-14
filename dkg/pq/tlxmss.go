@@ -23,12 +23,21 @@ import (
 	"unsafe"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/core/pqdv"
 )
 
 // Supported is true when charon is built with the `pq` build tag and the tlxmss library.
 const Supported = true
 
 const errLen = 512
+
+// The sizes of the Go side are those of the C ABI.
+var (
+	_ [pqdv.PublicKeySize - C.TLXMSS_PUBLIC_KEY_SIZE]struct{}
+	_ [C.TLXMSS_PUBLIC_KEY_SIZE - pqdv.PublicKeySize]struct{}
+	_ [vrfRootSize - C.TLXMSS_VRF_ROOT_SIZE]struct{}
+	_ [C.TLXMSS_VRF_ROOT_SIZE - vrfRootSize]struct{}
+)
 
 func defaultEngine() engine {
 	return tlxmssEngine{}
@@ -218,6 +227,9 @@ func (c *tlxmssCeremony) Wait(timeout time.Duration) (ceremonyResult, bool, erro
 	resp.HasVRFRoot = res.has_vrf_root != 0
 	for i := range resp.PublicKey {
 		resp.PublicKey[i] = byte(res.public_key[i])
+	}
+
+	for i := range resp.VRFRoot {
 		resp.VRFRoot[i] = byte(res.vrf_root[i])
 	}
 
@@ -265,7 +277,7 @@ func (c *tlxmssCeremony) Close() {
 	C.free(unsafe.Pointer(c.ctx))
 }
 
-func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
+func (tlxmssEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) {
 	strs := []*C.char{C.CString(params.StagingDir), C.CString(params.Keystore), C.CString(params.Cache)}
 	defer func() {
 		for _, s := range strs {
@@ -279,7 +291,7 @@ func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
 	}
 
 	var (
-		pubkey [32]byte
+		pubkey [pqdv.PublicKeySize]byte
 		buf    = make([]byte, errLen)
 	)
 
@@ -297,16 +309,16 @@ func (tlxmssEngine) Export(params exportParams) ([32]byte, error) {
 	return pubkey, nil
 }
 
-func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string) ([32]byte, error) {
+func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, error) {
 	records, err := os.MkdirTemp("", "pq-records-")
 	if err != nil {
-		return [32]byte{}, errors.Wrap(err, "create records dir")
+		return [pqdv.PublicKeySize]byte{}, errors.Wrap(err, "create records dir")
 	}
 	defer os.RemoveAll(records)
 
 	s, err := openSigner(keystore, password, cache, filepath.Join(records, "r"), openProvision)
 	if err != nil {
-		return [32]byte{}, err
+		return [pqdv.PublicKeySize]byte{}, err
 	}
 	defer s.Close()
 

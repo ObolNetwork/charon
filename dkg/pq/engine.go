@@ -5,6 +5,7 @@ package pq
 import (
 	"time"
 
+	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -29,10 +30,13 @@ type ceremonyParams struct {
 	Timeout         time.Duration
 }
 
+// vrfRootSize is the size of the root of a key's VRF tree.
+const vrfRootSize = 36
+
 // ceremonyResult is the public outcome of a finished ceremony.
 type ceremonyResult struct {
-	PublicKey  [32]byte
-	VRFRoot    [32]byte
+	PublicKey  [pqdv.PublicKeySize]byte
+	VRFRoot    [vrfRootSize]byte
 	HasVRFRoot bool
 	// ErasureFailed is set when the key is complete in the staging dir but erasing the ceremony's MPC keys failed
 	// (TLXMSS_ERASURE): the key can be exported, and the staging storage must then be destroyed.
@@ -80,9 +84,9 @@ type exportParams struct {
 type engine interface {
 	NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error)
 	// Export writes the keystore and the public cache of a finished ceremony directory and returns the public key.
-	Export(params exportParams) ([32]byte, error)
+	Export(params exportParams) ([pqdv.PublicKeySize]byte, error)
 	// CheckKeystore loads a keystore with its cache, as a signer would, and returns its public key.
-	CheckKeystore(keystore string, password []byte, cache string) ([32]byte, error)
+	CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, error)
 	// CleanupStaging wipes the staging dir of a ceremony after it is closed (and exported): the only step that removes
 	// its plaintext. It returns an error naming what may still hold secrets.
 	CleanupStaging(dir string) error

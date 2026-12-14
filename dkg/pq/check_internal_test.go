@@ -40,12 +40,12 @@ func TestEstimate(t *testing.T) {
 	require.NoError(t, err)
 
 	leaves := float64(1 << 18)
-	upload := leaves * 883_199
+	upload := leaves * 1_015_593
 	batches := leaves/2 + leaves/128
 	latency := 110 * batches / 16 * 0.002
 	compute := leaves * 2.5 / 1000
 
-	require.Equal(t, uint64(883_199), est.BytesPerLeaf)
+	require.Equal(t, uint64(1_015_593), est.BytesPerLeaf)
 	require.Equal(t, uint64(upload), est.UploadBytes)
 	require.InDelta(t, upload/2/(100*mbps), est.UploadSecs, 1e-6)
 	require.InDelta(t, latency, est.LatencySecs, 1e-6)
@@ -84,7 +84,7 @@ func TestEstimate(t *testing.T) {
 	four := []LinkMeasure{fast[0], fast[1], fast[0]}
 	est, err = estimate(EstimateParams{Operators: 4, Threshold: 3, Leaves: 16, Validators: 1}, four)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1_110_804), est.BytesPerLeaf)
+	require.Equal(t, uint64(1_280_614), est.BytesPerLeaf)
 
 	five := []LinkMeasure{fast[0], fast[1], fast[0], fast[1], fast[0]}
 	_, err = estimate(EstimateParams{Operators: 6, Threshold: 3, Leaves: 16, Validators: 1}, five)
@@ -180,7 +180,7 @@ func TestRunCheck(t *testing.T) {
 		require.Len(t, report.Peers, 2)
 		require.NotNil(t, report.Estimate)
 		require.Positive(t, report.Estimate.TotalSecs)
-		require.Equal(t, uint64(883_199), report.Estimate.BytesPerLeaf)
+		require.Equal(t, uint64(1_015_593), report.Estimate.BytesPerLeaf)
 		require.Positive(t, report.AggregateUploadBps)
 
 		for _, peer := range report.Peers {

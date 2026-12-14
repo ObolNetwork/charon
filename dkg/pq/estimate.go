@@ -19,11 +19,13 @@ const (
 	roundTripsPerBatch = 110
 )
 
-// bytesPerLeaf are the bytes that one operator sends per leaf in a tlxmss ceremony (to all peers together), by shape.
+// bytesPerLeaf are the bytes that one operator sends per leaf in a tlxmss ceremony (to all peers together), by shape,
+// at leanVM bindings-v0.23.0 (N = 18, V = 72): the means of the tlxmss bench at 2-of-3 and 3-of-4, and at 3-of-5 the
+// earlier measurement at N = 16, V = 64 (1,069,066 B) scaled by the 1.15 ratio of 2-of-3.
 var bytesPerLeaf = map[[2]int]uint64{
-	{3, 2}: 883_199,
-	{4, 3}: 1_110_804,
-	{5, 3}: 1_069_066,
+	{3, 2}: 1_015_593,
+	{4, 3}: 1_280_614,
+	{5, 3}: 1_229_322,
 }
 
 // EstimateParams are the inputs of a ceremony time estimate, besides the links.

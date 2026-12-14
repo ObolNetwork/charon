@@ -11,10 +11,11 @@ import (
 
 // PQPartialSize is the size of a post-quantum partial signature: the size of a leanXMSS signature, so it travels in
 // the signature field of the normal submit endpoints.
-const PQPartialSize = 1556
+const PQPartialSize = 1894
 
-// pqPartialMarker starts every PQ partial: a leaf index (u32le 2^32-1) that no key holds, then ASCII "PQDV". No BLS
-// signature starts with it (0xFF sets the compression, infinity and sign flags, which no valid G2 point has).
+// pqPartialMarker starts every PQ partial: a leaf index (u32le 2^32-1) that no key holds, then ASCII "PQDV". A leanXMSS
+// signature starts with its u32le leaf, below 2^31 in every layout, so no signature starts with the marker; nor does
+// a BLS signature (0xFF sets the compression, infinity and sign flags, which no valid G2 point has).
 var pqPartialMarker = []byte{0xff, 0xff, 0xff, 0xff, 'P', 'Q', 'D', 'V'}
 
 // IsPQPartial returns true if the signature bytes are a PQ partial signature (PQ_PARTIAL_V1 and later).

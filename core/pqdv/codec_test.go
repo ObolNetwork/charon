@@ -23,7 +23,7 @@ func TestQuorums(t *testing.T) {
 }
 
 func TestRound1Context(t *testing.T) {
-	var key [32]byte
+	var key [pqdv.PublicKeySize]byte
 
 	a := pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1)
 	require.Equal(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1))
@@ -35,19 +35,25 @@ func TestRound1Context(t *testing.T) {
 }
 
 func TestPartialCodec(t *testing.T) {
-	const chains = 35
+	const chains = 41 // About the average m at V = 72.
 
+	// (1894 - 16) / (2 + 18m): 3 quorums up to m = 34, 2 up to 52, then 1, down to the 72 chains of TLXMSS_ROUND2_MAX.
+	require.Equal(t, 1894, core.PQPartialSize)
 	require.Equal(t, 2, pqdv.PartialCapacity(chains))
-	require.Equal(t, 4, pqdv.PartialCapacity(20))
-	require.Equal(t, 1, pqdv.PartialCapacity(59))
+	require.Equal(t, 3, pqdv.PartialCapacity(34))
+	require.Equal(t, 2, pqdv.PartialCapacity(35))
+	require.Equal(t, 2, pqdv.PartialCapacity(52))
+	require.Equal(t, 1, pqdv.PartialCapacity(53))
+	require.Equal(t, 1, pqdv.PartialCapacity(72))
+	require.Equal(t, 4, pqdv.PartialCapacity(25))
 
 	p := pqdv.Partial{
 		Operator: 1,
 		Leaf:     1<<24 + 7,
 		Chains:   chains,
 		Blocks: []pqdv.QuorumBlock{
-			{Quorum: 7, Shares: bytes.Repeat([]byte{0xaa}, 16*chains)},
-			{Quorum: 14, Shares: bytes.Repeat([]byte{0xbb}, 16*chains)},
+			{Quorum: 7, Shares: bytes.Repeat([]byte{0xaa}, pqdv.ShareSize*chains)},
+			{Quorum: 14, Shares: bytes.Repeat([]byte{0xbb}, pqdv.ShareSize*chains)},
 		},
 	}
 
@@ -80,18 +86,32 @@ func TestPartialCodec(t *testing.T) {
 		return err
 	}
 
-	require.Error(t, mutate(func(c []byte) { c[8] = 2 }))                                           // version
-	require.Error(t, mutate(func(c []byte) { c[16] = 8 }))                                          // quorum 8 lacks operator 1
-	require.Error(t, mutate(func(c []byte) { c[len(c)-1] = 1 }))                                    // padding
-	require.Error(t, mutate(func(c []byte) { binary.LittleEndian.PutUint16(c[18+16*chains:], 7) })) // duplicate quorum
-	require.Error(t, mutate(func(c []byte) { c[0] = 0 }))                                           // marker
+	require.Error(t, mutate(func(c []byte) { c[8] = 2 }))                                                       // version
+	require.Error(t, mutate(func(c []byte) { c[16] = 8 }))                                                      // quorum 8 lacks operator 1
+	require.Error(t, mutate(func(c []byte) { c[len(c)-1] = 1 }))                                                // padding
+	require.Error(t, mutate(func(c []byte) { binary.LittleEndian.PutUint16(c[18+pqdv.ShareSize*chains:], 7) })) // duplicate quorum
+	require.Error(t, mutate(func(c []byte) { c[0] = 0 }))                                                       // marker
 
-	// A BLS-sized signature is not a partial.
+	// A BLS-sized signature is not a partial, nor is a shorter one.
 	require.False(t, core.IsPQPartial(b[:96]))
+	require.False(t, core.IsPQPartial(b[:core.PQPartialSize-1]))
+
+	// The most chains, 72, fit one quorum block; more are refused.
+	full := pqdv.Partial{Operator: 1, Leaf: 1, Chains: 72, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, pqdv.ShareSize*72)}}}
+	b, err = pqdv.EncodePartial(full)
+	require.NoError(t, err)
+	got, err = pqdv.DecodePartial(b)
+	require.NoError(t, err)
+	require.Equal(t, full, got)
+
+	full.Chains = 73
+	full.Blocks[0].Shares = make([]byte, pqdv.ShareSize*73)
+	_, err = pqdv.EncodePartial(full)
+	require.Error(t, err)
 }
 
 func TestPQPartialJSON(t *testing.T) {
-	p := pqdv.Partial{Operator: 0, Leaf: 5, Chains: 20, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, 320)}}}
+	p := pqdv.Partial{Operator: 0, Leaf: 5, Chains: 20, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, pqdv.ShareSize*20)}}}
 	b, err := pqdv.EncodePartial(p)
 	require.NoError(t, err)
 
@@ -116,7 +136,7 @@ func TestRound1ContextRounds(t *testing.T) {
 	seen := make(map[[32]byte]uint32)
 
 	for r := range uint32(pqdv.DefaultAttesterRounds + 1) {
-		ctx := pqdv.Round1Context([32]byte{1}, pqdv.DutyAttestation, 99, r)
+		ctx := pqdv.Round1Context([pqdv.PublicKeySize]byte{1}, pqdv.DutyAttestation, 99, r)
 		prev, ok := seen[ctx]
 		require.False(t, ok, "round %d has the context of round %d", r, prev)
 

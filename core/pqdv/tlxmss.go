@@ -25,6 +25,22 @@ const Supported = true
 
 const errLen = 512
 
+// The sizes of the Go side are those of the C ABI.
+var (
+	_ [PublicKeySize - C.TLXMSS_PUBLIC_KEY_SIZE]struct{}
+	_ [C.TLXMSS_PUBLIC_KEY_SIZE - PublicKeySize]struct{}
+	_ [RootSize - C.TLXMSS_MESSAGE_SIZE]struct{}
+	_ [C.TLXMSS_MESSAGE_SIZE - RootSize]struct{}
+	_ [ShareSize - C.TLXMSS_VALUE_SIZE]struct{}
+	_ [C.TLXMSS_VALUE_SIZE - ShareSize]struct{}
+	_ [SignatureSize - C.TLXMSS_SIGNATURE_SIZE]struct{}
+	_ [C.TLXMSS_SIGNATURE_SIZE - SignatureSize]struct{}
+	_ [ShareSize*maxChains - C.TLXMSS_ROUND2_MAX]struct{}
+	_ [C.TLXMSS_ROUND2_MAX - ShareSize*maxChains]struct{}
+	_ [32 - C.TLXMSS_CONTEXT_SIZE]struct{}
+	_ [C.TLXMSS_CONTEXT_SIZE - 32]struct{}
+)
+
 // Signer is a handle on one operator's threshold leanXMSS key share with its public cache and leaf records, from the
 // signing steps of the tlxmss C ABI. A VC computes round-1 shares and round-2 outputs with it; charon never opens one:
 // it combines with a Combiner.
@@ -33,7 +49,7 @@ type Signer struct {
 	id        int
 	threshold int
 	operators int
-	publicKey [32]byte
+	publicKey [PublicKeySize]byte
 	ranges    []dvlayout.Range
 }
 
@@ -45,8 +61,11 @@ func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
 	}
 
 	var p C.TlxmssPin
-	for i := range 32 {
+	for i := range pin.PublicKey {
 		p.public_key[i] = C.uint8_t(pin.PublicKey[i])
+	}
+
+	for i := range pin.CacheSHA256 {
 		p.cache_sha256[i] = C.uint8_t(pin.CacheSHA256[i])
 	}
 
@@ -157,8 +176,8 @@ func (s *Signer) Threshold() int { return s.threshold }
 // Operators returns n.
 func (s *Signer) Operators() int { return s.operators }
 
-// PublicKey returns the 32-byte group public key.
-func (s *Signer) PublicKey() [32]byte { return s.publicKey }
+// PublicKey returns the 36-byte group public key.
+func (s *Signer) PublicKey() [PublicKeySize]byte { return s.publicKey }
 
 // Ranges returns the leaf ranges of the key.
 func (s *Signer) Ranges() []dvlayout.Range { return s.ranges }
@@ -227,9 +246,10 @@ func (s *Signer) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]by
 	return rho, nil
 }
 
-// Round2Shares returns this operator's round-2 output for root at leaf in the quorum, 16 bytes per opened chain. It
+// Round2Shares returns this operator's round-2 output for root (the padded signing root) at leaf in the quorum, 18
+// bytes per opened chain. It
 // first records (leaf, root) durably and refuses another root at a used leaf (ErrRefused).
-func (s *Signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte) ([]byte, error) {
+func (s *Signer) Round2Shares(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte) ([]byte, error) {
 	var (
 		out    = make([]byte, C.TLXMSS_ROUND2_MAX)
 		outLen C.size_t
@@ -247,7 +267,7 @@ func (s *Signer) Round2Shares(leaf uint32, root [32]byte, quorum []int, rho [Sha
 }
 
 // CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 outputs, in quorum order.
-func (s *Signer) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
+func (s *Signer) CombineRound2(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
 	var (
 		sig [SignatureSize]byte
 		buf = make([]byte, errLen)
@@ -276,7 +296,7 @@ type Combiner struct {
 	pin       Pin
 	threshold int
 	operators int
-	publicKey [32]byte
+	publicKey [PublicKeySize]byte
 	ranges    []dvlayout.Range
 }
 
@@ -355,8 +375,8 @@ func (c *Combiner) Pinned() Pin { return c.pin }
 // Operators returns n.
 func (c *Combiner) Operators() int { return c.operators }
 
-// PublicKey returns the 32-byte group public key.
-func (c *Combiner) PublicKey() [32]byte { return c.publicKey }
+// PublicKey returns the 36-byte group public key.
+func (c *Combiner) PublicKey() [PublicKeySize]byte { return c.publicKey }
 
 // Ranges returns the leaf ranges of the key.
 func (c *Combiner) Ranges() []dvlayout.Range { return c.ranges }
@@ -394,7 +414,7 @@ func (c *Combiner) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]
 }
 
 // CombineRound2 returns the verified signature of root at leaf from the quorum's round-2 outputs, in quorum order.
-func (c *Combiner) CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
+func (c *Combiner) CombineRound2(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error) {
 	var (
 		sig [SignatureSize]byte
 		buf = make([]byte, errLen)
@@ -445,7 +465,7 @@ func flattenRound2(quorum []int, shares [][]byte) ([]byte, error) {
 }
 
 // Verify checks a leanXMSS signature with the unmodified leanVM verifier.
-func Verify(pubkey, msg [32]byte, sig []byte) bool {
+func Verify(pubkey [PublicKeySize]byte, msg [RootSize]byte, sig []byte) bool {
 	if len(sig) == 0 {
 		return false
 	}

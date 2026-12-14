@@ -13,7 +13,8 @@ import (
 	"github.com/obolnetwork/charon/core/pqdv"
 )
 
-// maxPQSelectionsBody bounds a distributed_validator_selections request: 8192 entries of a few hundred bytes.
+// maxPQSelectionsBody bounds a distributed_validator_selections request: 8192 entries of a few hundred bytes (566 B at
+// 3-of-4 with K = 3: 216 bytes of 18-byte shares in hex).
 const maxPQSelectionsBody = 16 << 20
 
 // PQHandler serves the experimental post-quantum DV extensions of the validator API (core/pqdv).

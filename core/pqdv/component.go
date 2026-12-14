@@ -31,8 +31,8 @@ import (
 type ValidatorKey struct {
 	Key   Key
 	Index eth2p0.ValidatorIndex
-	// Context is the key context of the round-1 mask context: the keystore context, else the group public key.
-	Context [32]byte
+	// Context is the key context of the round-1 mask context: the 36-byte group public key.
+	Context [PublicKeySize]byte
 }
 
 // Config configures the component.
@@ -42,7 +42,8 @@ type Config struct {
 	Threshold int
 	// Index is the 0-based operator index of this node (share index - 1).
 	Index int
-	// Layout is the cluster's leaf layout.
+	// Layout is the cluster's leaf layout: gasper-v0, or orbit-v0 for a core validator (epoch-indexed attestations).
+	// An orbit validator's planned attestations are not supported yet.
 	Layout dvlayout.Layout
 	// SlotsPerEpoch of the network.
 	SlotsPerEpoch uint64
@@ -51,10 +52,11 @@ type Config struct {
 	Rounds map[core.DutyType]int
 	// Keys are the DVs by root public key.
 	Keys map[core.PubKey]ValidatorKey
-	// SigningRoot returns the signing root of attestation data (DOMAIN_BEACON_ATTESTER).
+	// SigningRoot returns the 32-byte signing root of attestation data (DOMAIN_BEACON_ATTESTER); the component pads
+	// it to the 36-byte signed message (PadRoot).
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
 	// Verify checks a full leanXMSS signature.
-	Verify func(pubkey, msg [32]byte, sig []byte) bool
+	Verify func(pubkey [PublicKeySize]byte, msg [RootSize]byte, sig []byte) bool
 	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares. New refuses a config with
 	// neither CurrentSlot nor EarliestStart: the restart fence and barrier fail closed.
 	CurrentSlot func() uint64
@@ -224,7 +226,7 @@ type Component struct {
 	keysClosed bool
 
 	mu        sync.Mutex
-	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 16 bytes per quorum of this node, nil if absent.
+	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 18 bytes per quorum of this node, nil if absent.
 	leafSlots map[leafKey]uint64
 	slots     map[uint64]*slotState
 }
@@ -262,6 +264,10 @@ func New(conf Config) (*Component, error) {
 		if k < 1 || k > maxRounds {
 			return nil, errors.New("invalid pq rounds", z.Any("duty", typ), z.Int("rounds", k))
 		}
+	}
+
+	if _, err := conf.Layout.AttestationLeaf(conf.Layout.AnchorEpoch); err != nil {
+		return nil, errors.Wrap(err, "pq attester signing needs epoch-indexed attestation leaves", z.Str("layout", conf.Layout.ID()), z.Str("role", string(conf.Layout.Role)))
 	}
 
 	// A key pinned from the signed lock must match the cluster shape and the layout.
@@ -467,7 +473,7 @@ type SharesEntry struct {
 	Duty           string `json:"duty"`
 	Slot           string `json:"slot"`
 	LeafIndex      string `json:"leaf_index"`
-	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 16-byte
+	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 18-byte
 	// shares of every quorum that contains the operator, in ascending order of the quorum bitmask, under
 	// Round1Context(context, ATTESTATION, slot, r). A just-in-time entry after a selection without rho holds round 0
 	// only.
@@ -983,7 +989,7 @@ func (c *Component) storeRound0(s *slotState, peer int, entries []*pbv1.QBFTPQRo
 	}
 }
 
-// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 16 bytes for each of at most 128 quorums.
+// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 18 bytes for each of at most 128 quorums.
 const maxQuorumShares = ShareSize * 128
 
 // combineRound0 tries to form rho of the pending DVs from the round-0 shares held; true once none is pending.
@@ -1207,7 +1213,8 @@ type selectionJSON struct {
 }
 
 // SelectionHeader returns the Eth-DV-Selections header of a slot: the JSON array of the selections of the DVs that
-// attest in the slot. It waits up to RhoWait for the decision.
+// attest in the slot. An entry is about 126 bytes at 3-of-4 (a 7-digit index, an 8-digit leaf, 18-byte rho, three
+// quorums), so a 4 KiB header holds 32 validators of a slot and an 8 KiB one 64. It waits up to RhoWait for the decision.
 func (c *Component) SelectionHeader(ctx context.Context, slot uint64) (string, error) {
 	sels, err := c.Selections(ctx, slot)
 	if err != nil {
@@ -1579,7 +1586,7 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 			err error
 		)
 
-		if !c.useKeys(func() { sig, err = key.Key.CombineRound2(sel.Leaf, root, members, *sel.Rho, shares) }) {
+		if !c.useKeys(func() { sig, err = key.Key.CombineRound2(sel.Leaf, PadRoot(root), members, *sel.Rho, shares) }) {
 			return
 		}
 		if err != nil {
@@ -1587,7 +1594,7 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 			continue
 		}
 
-		if !c.conf.Verify(key.Key.PublicKey(), root, sig[:]) {
+		if !c.conf.Verify(key.Key.PublicKey(), PadRoot(root), sig[:]) {
 			log.Warn(ctx, "PQ signature does not verify, trying another quorum", nil, z.U64("quorum", uint64(set)))
 			continue
 		}

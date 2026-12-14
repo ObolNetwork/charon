@@ -16,11 +16,12 @@
 //   - The attestation_data response gets the Eth-DV-Selections header: per validator of the slot, its leaf, rho and
 //     quorums.
 //   - The VC submits its round-2 outputs through the normal attestation submit endpoint, in the signature field,
-//     encoded as PQ_PARTIAL_V1 (an 8-byte marker, see core.IsPQPartial). charon exchanges them via parsigex, combines
-//     the first complete quorum with the public cache, verifies the leanXMSS signature and hands it to its subscribers
-//     (a PQ beacon node does not exist yet).
+//     encoded as PQ_PARTIAL_V1 (an 8-byte marker, see core.IsPQPartial) in the 1,894 bytes of a leanXMSS signature.
+//     charon exchanges them via parsigex, combines the first complete quorum with the public cache, verifies the
+//     leanXMSS signature and hands it to its subscribers (a PQ beacon node does not exist yet).
 //
-// Leaves follow the dv-v1 layout (eth2util/dvlayout): the attestation of epoch e signs at 2^24 + (e - anchor_epoch).
+// Leaves follow the gasper-v0 layout, or orbit-v0 for a core validator (eth2util/dvlayout): the attestation of epoch e
+// signs at 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 36 bytes (PadRoot).
 package pqdv
 
 import (
@@ -30,8 +31,27 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-// SignatureSize is the size of a leanXMSS signature.
-const SignatureSize = 1556
+// The sizes of leanXMSS at leanVM bindings-v0.23.0 (N = 18, V = 72), as tlxmss.h defines them (TLXMSS_*_SIZE; a
+// tagged test checks them).
+const (
+	// PublicKeySize is the size of a group public key, root || P.
+	PublicKeySize = 36
+	// RootSize is the size of the message that leanXMSS signs: a 32-byte consensus signing root padded with 4 zero
+	// bytes, as the pq specs' compute_signing_root returns it (see PadRoot).
+	RootSize = 36
+	// SignatureSize is the size of a leanXMSS signature.
+	SignatureSize = 1894
+)
+
+// PadRoot returns the 36-byte message of a 32-byte signing root: the root and 4 zero bytes, as the pq specs'
+// compute_signing_root pads it. charon keeps 32-byte roots in its consensus and parsigex and pads them only at the
+// tlxmss boundary.
+func PadRoot(root [32]byte) [RootSize]byte {
+	var resp [RootSize]byte
+	copy(resp[:], root[:])
+
+	return resp
+}
 
 // HeaderSelections is the response header of attestation_data with the selections of the slot.
 const HeaderSelections = "Eth-DV-Selections"
@@ -60,11 +80,11 @@ const (
 // Key is the public combining handle of a DV key: rho from round-1 shares and the signature from round-2 outputs,
 // both checked against the public cache.
 type Key interface {
-	PublicKey() [32]byte
+	PublicKey() [PublicKeySize]byte
 	// Ranges are the leaf ranges of the key.
 	Ranges() []dvlayout.Range
 	CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]byte) ([ShareSize]byte, error)
-	CombineRound2(leaf uint32, root [32]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error)
+	CombineRound2(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error)
 }
 
 // Failure is a failed entry of a request, by request index.
@@ -112,7 +132,7 @@ const (
 //   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
 //     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
 //     past the 6.6 s cutoff. K = 3 covers every round that can still decide in time; a later decision uses round 0.
-//     It costs 4 × C(n−1, t−1) × 16 B per attestation: 192 B at 3-of-4.
+//     It costs 4 × C(n−1, t−1) × 18 B per attestation: 216 B at 3-of-4.
 //   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
 //     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round, round 0 for the slow path.
 //   - Proposer: the Gloas proposer timer (eager double linear, timer.gloasProposerRound = 1.5 s rounds from the slot
@@ -126,7 +146,8 @@ const (
 	DefaultPayloadAttestationRounds = 1
 	DefaultProposerRounds           = 3
 	defaultOtherRounds              = 1
-	// maxRounds bounds a configured K: 11 rounds of 128 quorums are 22.5 KB per DV, under the QBFT share limit.
+	// maxRounds bounds a configured K: 11 rounds of 128 quorums of 18 B are 25,344 B per DV, under the QBFT share
+	// limit.
 	maxRounds = 10
 )
 
@@ -148,21 +169,23 @@ func DefaultRounds(typ core.DutyType) int {
 // (charon) and the signer (a VC) open a key only with the pin of its lock, so a cache or keystore that differs from what
 // the operators agreed at the ceremony is refused at import, not at signing time.
 type Pin struct {
-	PublicKey   [32]byte
+	PublicKey   [PublicKeySize]byte
 	CacheSHA256 [32]byte
 	Threshold   int
 	Operators   int
 	Ranges      []dvlayout.Range
-	// Layout and AnchorEpoch are the leaf layout of the key; tlxmss does not know layouts, charon checks them.
+	// Layout, Role and AnchorEpoch are the leaf layout of the key; tlxmss does not know layouts, charon checks them.
 	Layout      string
+	Role        dvlayout.Role
 	AnchorEpoch uint64
 }
 
-// CheckLayout returns an error unless the pin's layout is the dv-v1 layout l, and every pinned range lies within one
-// region of it: the reserved leaves, the attestation region, or one rare-duty class region.
+// CheckLayout returns an error unless the pin's layout is l (its name, role and anchor epoch), and every pinned range
+// lies within one region of it: the one-off leaves, the attestation region, or the region of one class of l.
 func (p Pin) CheckLayout(l dvlayout.Layout) error {
-	if p.Layout != l.ID() {
-		return errors.New("pinned key layout differs", z.Str("pinned", p.Layout), z.Str("expected", l.ID()))
+	if p.Layout != l.ID() || p.Role != l.Role {
+		return errors.New("pinned key layout differs", z.Str("pinned", p.Layout), z.Str("pinned_role", string(p.Role)),
+			z.Str("expected", l.ID()), z.Str("expected_role", string(l.Role)))
 	}
 
 	if p.AnchorEpoch != l.AnchorEpoch {
@@ -170,8 +193,8 @@ func (p Pin) CheckLayout(l dvlayout.Layout) error {
 	}
 
 	for _, r := range p.Ranges {
-		if !dvlayout.WithinRegion(r) {
-			return errors.New("pinned key range crosses a dv-v1 region", z.U64("first", uint64(r.First)), z.U64("last", uint64(r.Last)))
+		if !l.WithinRegion(r) {
+			return errors.New("pinned key range crosses a layout region", z.Str("layout", l.ID()), z.U64("first", uint64(r.First)), z.U64("last", uint64(r.Last)))
 		}
 	}
 

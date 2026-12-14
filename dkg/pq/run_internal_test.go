@@ -30,7 +30,9 @@ import (
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core/pqdv"
 	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
 	"github.com/obolnetwork/charon/testutil/relay"
@@ -68,8 +70,26 @@ func TestValidateFlags(t *testing.T) {
 	bad.Validators = -1
 	require.Error(t, validateFlags(bad))
 
-	layout := Config{Layout: "dv-v1", LifetimeEpochs: 8, CeremonyTimeout: time.Hour}
+	layout := Config{Layout: "gasper-v0", LifetimeEpochs: 8, CeremonyTimeout: time.Hour}
 	require.NoError(t, validateFlags(layout))
+
+	for _, role := range []dvlayout.Role{dvlayout.RoleCore, dvlayout.RoleOrbit} {
+		orbit := layout
+		orbit.Layout, orbit.Role = "orbit-v0", role
+		require.NoError(t, validateFlags(orbit))
+	}
+
+	bad = layout
+	bad.Role = dvlayout.RoleCore
+	require.Error(t, validateFlags(bad))
+
+	bad = layout
+	bad.Layout = "orbit-v0"
+	require.Error(t, validateFlags(bad))
+
+	bad = conf
+	bad.Role = dvlayout.RoleCore
+	require.ErrorContains(t, validateFlags(bad), "--pq-role")
 
 	bad = layout
 	bad.LifetimeEpochs = 0
@@ -80,8 +100,8 @@ func TestValidateFlags(t *testing.T) {
 	require.Error(t, validateFlags(bad))
 
 	bad = layout
-	bad.Layout = "dv-v0"
-	require.ErrorContains(t, validateFlags(bad), "unknown --pq-layout")
+	bad.Layout = "dv-v1"
+	require.ErrorContains(t, validateFlags(bad), "unknown leaf layout")
 }
 
 func TestKeyRanges(t *testing.T) {
@@ -92,16 +112,31 @@ func TestKeyRanges(t *testing.T) {
 	require.Equal(t, []LeafRange{{First: 0, Last: 15}}, ranges)
 
 	// Mainnet genesis 1606824023: one day later is epoch 225.
-	ranges, err = keyRanges(Config{Layout: "dv-v1", LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
-	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
+	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+3<<16, 1<<30+3<<16)}, ranges)
+
+	// orbit-v0: 15 one-offs and no aggregate class; an orbit validator has a planned attestation class and no
+	// epoch-indexed leaves.
+	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleCore, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
+
+	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleOrbit, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+4<<16, 1<<30+4<<16+1<<14-1)}, ranges)
+
+	// The devnet lifetime of a gasper-v0 key at the default class leaves.
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: dvlayout.DevnetLifetimeEpochs}, def)
+	require.NoError(t, err)
+	require.EqualValues(t, 78_392, dvlayout.Count(ranges))
 
 	// The anchor bounds the derived start.
-	ranges, err = keyRanges(Config{Layout: "dv-v1", AnchorEpoch: 1000, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", AnchorEpoch: 1000, LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
 	require.Equal(t, LeafRange{First: 1 << 24, Last: 1<<24 + 3}, ranges[1])
 
-	ranges, err = keyRanges(Config{Layout: "dv-v1", StartEpoch: 7, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", StartEpoch: 7, LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
 	require.Equal(t, LeafRange{First: 1<<24 + 7, Last: 1<<24 + 10}, ranges[1])
 }
@@ -432,7 +467,7 @@ func (c *fakeCeremony) Wait(timeout time.Duration) (ceremonyResult, bool, error)
 			return ceremonyResult{ErasureFailed: true}, true, nil
 		}
 
-		return ceremonyResult{PublicKey: sha256.Sum256(fmt.Appendf(nil, "pk%d", c.params.Session))}, true, nil
+		return ceremonyResult{PublicKey: fakePubkey(c.params.Session)}, true, nil
 	default:
 		return ceremonyResult{}, false, nil
 	}
@@ -455,9 +490,9 @@ func (c *fakeCeremony) Close() {
 	<-c.sent
 }
 
-func (fakeEngine) Export(params exportParams) ([32]byte, error) {
+func (fakeEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) {
 	session := filepath.Base(filepath.Dir(params.StagingDir)) // validator_<i>
-	pubkey := sha256.Sum256(fmt.Appendf(nil, "pk%d", mustValidator(session)+1))
+	pubkey := fakePubkey(mustValidator(session) + 1)
 
 	if _, err := os.Stat(filepath.Join(params.StagingDir, "share.bin")); err != nil {
 		return pubkey, errors.Wrap(err, "no staged share")
@@ -496,13 +531,23 @@ func (fakeEngine) CleanupStaging(dir string) error {
 	return nil
 }
 
-func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([32]byte, error) {
+func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([pqdv.PublicKeySize]byte, error) {
 	b, err := os.ReadFile(cache)
 	if err != nil {
-		return [32]byte{}, errors.Wrap(err, "read cache")
+		return [pqdv.PublicKeySize]byte{}, errors.Wrap(err, "read cache")
 	}
 
-	return sha256.Sum256(fmt.Appendf(nil, "pk%d", mustValidator(string(b))+1)), nil
+	return fakePubkey(mustValidator(string(b)) + 1), nil
+}
+
+// fakePubkey is the public key of the fake engine for a session.
+func fakePubkey(session any) [pqdv.PublicKeySize]byte {
+	var resp [pqdv.PublicKeySize]byte
+
+	sum := sha256.Sum256(fmt.Appendf(nil, "pk%d", session))
+	copy(resp[:], sum[:])
+
+	return resp
 }
 
 func mustValidator(name string) int {
@@ -657,7 +702,7 @@ func TestRunFakeEngine(t *testing.T) {
 		require.Equal(t, 2, val.Threshold)
 		require.Equal(t, 3, val.Operators)
 
-		pk := sha256.Sum256(fmt.Appendf(nil, "pk%d", v+1))
+		pk := fakePubkey(v + 1)
 		require.Equal(t, fmt.Sprintf("%#x", pk), val.XMSSPubKey)
 	}
 }

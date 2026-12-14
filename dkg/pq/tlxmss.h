@@ -18,12 +18,13 @@
  * caller owns the buffer and wipes it after the call; the library reads it during the call only and keeps no copy
  * past the call, other than in buffers it zeroes on drop. It need not be NUL-terminated.
  *
- * The flow of a signing at `leaf` of the 32-byte `root` with a quorum J of t operators:
+ * The flow of a signing at `leaf` of the 36-byte `root` (a consensus signing root padded with 4 zero bytes, as the
+ * pq specs sign it) with a quorum J of t operators:
  *   round 1: each member of J sends tlxmss_round1_share(leaf, J, context); release it only once `root` is fixed at
  *            `leaf`, under a context that names the step of the agreement that releases it;
  *   rho     = tlxmss_combine_round1(leaf, J, the parts in the order of J), checked against the commitment c_e;
  *   round 2: each member of J sends tlxmss_round2_shares(leaf, root, J, rho), which first records root at leaf;
- *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 1,556 bytes, verified.
+ *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 1,894 bytes, verified.
  *
  * Combining needs no secret. A host that only combines, such as a DV client next to the validator clients that hold the
  * shares, opens a TlxmssCombiner (tlxmss_combiner_open_pinned) from the public cache and the clear fields of a keystore (or
@@ -67,8 +68,15 @@ extern "C" {
 #define TLXMSS_OPEN_RESUME 2
 #define TLXMSS_OPEN_RECOVER 3
 
-#define TLXMSS_SIGNATURE_SIZE 1556
-#define TLXMSS_ROUND2_MAX 1024 /* 16 bytes for each of at most 64 chains */
+/* The sizes of leanXMSS at leanVM bindings-v0.23.0 (N = 18, V = 72) and of the PRAWNS parts. A test of the crate checks
+ * them against the Rust constants. */
+#define TLXMSS_PUBLIC_KEY_SIZE 36 /* root || P */
+#define TLXMSS_MESSAGE_SIZE 36    /* the signed root */
+#define TLXMSS_VALUE_SIZE 18      /* N: a round-1 share, rho, and each chain value of a round-2 share */
+#define TLXMSS_CONTEXT_SIZE 32    /* the context of a round-1 share */
+#define TLXMSS_VRF_ROOT_SIZE 36
+#define TLXMSS_SIGNATURE_SIZE 1894
+#define TLXMSS_ROUND2_MAX 1296 /* 18 bytes for each of at most 72 chains */
 
 typedef struct TlxmssSigner TlxmssSigner;
 
@@ -83,7 +91,7 @@ typedef struct TlxmssRange {
  * cache, the shape and the leaf ranges (canonical or not). A keystore's own cache_checksum only shows that the keystore
  * and the cache came together; the pin shows they are the ones the operators agreed at the ceremony. */
 typedef struct TlxmssPin {
-    uint8_t public_key[32];
+    uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE];
     uint8_t cache_sha256[32];
     uint32_t threshold;
     uint32_t operators;
@@ -129,7 +137,7 @@ void tlxmss_signer_free(TlxmssSigner *signer);
 
 /* `leaves` is the count of the leaves of all ranges of the key; tlxmss_signer_ranges gives the ranges. */
 int tlxmss_signer_info(const TlxmssSigner *signer, uint32_t *id, uint32_t *threshold, uint32_t *operators,
-                       uint32_t *leaves, uint8_t public_key[32], char *err, size_t err_len);
+                       uint32_t *leaves, uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE], char *err, size_t err_len);
 
 /* The ranges of the key in canonical order into `ranges` of `cap` entries (16 always suffice); `*len` gets their count,
  * also with TLXMSS_BUFFER when `cap` is too small. */
@@ -137,20 +145,22 @@ int tlxmss_signer_ranges(const TlxmssSigner *signer, TlxmssRange *ranges, size_t
                          size_t err_len);
 
 int tlxmss_round1_share(const TlxmssSigner *signer, uint32_t leaf, const uint32_t *quorum, size_t quorum_len,
-                        const uint8_t context[32], uint8_t share[16], char *err, size_t err_len);
+                        const uint8_t context[TLXMSS_CONTEXT_SIZE], uint8_t share[TLXMSS_VALUE_SIZE], char *err,
+                        size_t err_len);
 
-/* `shares` holds 16 bytes for each quorum member, in the order of `quorum`. */
+/* `shares` holds TLXMSS_VALUE_SIZE bytes for each quorum member, in the order of `quorum`. */
 int tlxmss_combine_round1(const TlxmssSigner *signer, uint32_t leaf, const uint32_t *quorum, size_t quorum_len,
-                          const uint8_t *shares, uint8_t rho[16], char *err, size_t err_len);
+                          const uint8_t *shares, uint8_t rho[TLXMSS_VALUE_SIZE], char *err, size_t err_len);
 
-int tlxmss_round2_shares(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[32], const uint32_t *quorum,
-                         size_t quorum_len, const uint8_t rho[16], uint8_t *share, size_t share_cap,
-                         size_t *share_len, char *err, size_t err_len);
+int tlxmss_round2_shares(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[TLXMSS_MESSAGE_SIZE],
+                         const uint32_t *quorum, size_t quorum_len, const uint8_t rho[TLXMSS_VALUE_SIZE], uint8_t *share,
+                         size_t share_cap, size_t *share_len, char *err, size_t err_len);
 
 /* `shares` holds `share_len` bytes for each quorum member, in the order of `quorum`. */
-int tlxmss_combine_round2(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[32], const uint32_t *quorum,
-                          size_t quorum_len, const uint8_t rho[16], const uint8_t *shares, size_t share_len,
-                          uint8_t signature[TLXMSS_SIGNATURE_SIZE], char *err, size_t err_len);
+int tlxmss_combine_round2(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[TLXMSS_MESSAGE_SIZE],
+                          const uint32_t *quorum, size_t quorum_len, const uint8_t rho[TLXMSS_VALUE_SIZE],
+                          const uint8_t *shares, size_t share_len, uint8_t signature[TLXMSS_SIGNATURE_SIZE], char *err,
+                          size_t err_len);
 
 /*
  * The combiner: public data only.
@@ -172,7 +182,7 @@ void tlxmss_combiner_free(TlxmssCombiner *combiner);
 
 /* As tlxmss_signer_info, without an operator number. */
 int tlxmss_combiner_info(const TlxmssCombiner *combiner, uint32_t *threshold, uint32_t *operators, uint32_t *leaves,
-                         uint8_t public_key[32], char *err, size_t err_len);
+                         uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE], char *err, size_t err_len);
 
 /* As tlxmss_signer_ranges. */
 int tlxmss_combiner_ranges(const TlxmssCombiner *combiner, TlxmssRange *ranges, size_t cap, size_t *len, char *err,
@@ -180,23 +190,23 @@ int tlxmss_combiner_ranges(const TlxmssCombiner *combiner, TlxmssRange *ranges, 
 
 /* TLXMSS_OK if `rho` is the value of the commitment c_e of `leaf`, TLXMSS_FAILED if not, TLXMSS_REFUSED for a leaf with
  * no key. */
-int tlxmss_combiner_check_rho(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t rho[16], char *err,
-                              size_t err_len);
+int tlxmss_combiner_check_rho(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t rho[TLXMSS_VALUE_SIZE],
+                              char *err, size_t err_len);
 
 /* As tlxmss_combine_round1. */
 int tlxmss_combiner_combine_round1(const TlxmssCombiner *combiner, uint32_t leaf, const uint32_t *quorum,
-                                   size_t quorum_len, const uint8_t *shares, uint8_t rho[16], char *err,
+                                   size_t quorum_len, const uint8_t *shares, uint8_t rho[TLXMSS_VALUE_SIZE], char *err,
                                    size_t err_len);
 
 /* As tlxmss_combine_round2: the same signature for the same parts, verified. */
-int tlxmss_combiner_combine_round2(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t root[32],
-                                   const uint32_t *quorum, size_t quorum_len, const uint8_t rho[16],
-                                   const uint8_t *shares, size_t share_len, uint8_t signature[TLXMSS_SIGNATURE_SIZE],
-                                   char *err, size_t err_len);
+int tlxmss_combiner_combine_round2(const TlxmssCombiner *combiner, uint32_t leaf,
+                                   const uint8_t root[TLXMSS_MESSAGE_SIZE], const uint32_t *quorum, size_t quorum_len,
+                                   const uint8_t rho[TLXMSS_VALUE_SIZE], const uint8_t *shares, size_t share_len,
+                                   uint8_t signature[TLXMSS_SIGNATURE_SIZE], char *err, size_t err_len);
 
 /* 1 if the signature passes the leanVM verifier, else 0. */
-int tlxmss_verify(const uint8_t public_key[32], const uint8_t message[32], const uint8_t *signature,
-                  size_t signature_len);
+int tlxmss_verify(const uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE], const uint8_t message[TLXMSS_MESSAGE_SIZE],
+                  const uint8_t *signature, size_t signature_len);
 
 /*
  * A key ceremony (DKG) over a transport of the host (src/ffi/dkg.rs). Each operator of the cluster runs one handle;
@@ -255,8 +265,8 @@ typedef struct TlxmssDkgSettings {
 typedef struct TlxmssDkgResult {
     uint32_t status; /* TLXMSS_DKG_* */
     uint32_t has_vrf_root;
-    uint8_t public_key[32];
-    uint8_t vrf_root[32];
+    uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE];
+    uint8_t vrf_root[TLXMSS_VRF_ROOT_SIZE];
 } TlxmssDkgResult;
 
 typedef struct TlxmssDkgStats {
@@ -298,8 +308,8 @@ int tlxmss_dkg_stats(const TlxmssDkg *dkg, TlxmssDkgStats *stats, char *err, siz
 /* Stops the ceremony if it runs and frees the handle. A null handle is fine. */
 void tlxmss_dkg_free(TlxmssDkg *dkg);
 
-/* Writes the keystore (scheme "tlxmss") and the public cache of the key share in the staging directory `dir`, as
- * `tlxmss export`. The 32-byte public key goes to `public_key` if it is not null. The folders of `keystore` and `cache`
+/* Writes the keystore (scheme "leanxmss-threshold-prawns-v0") and the public cache of the key share in the staging directory `dir`, as
+ * `tlxmss export`. The 36-byte public key goes to `public_key` if it is not null. The folders of `keystore` and `cache`
  * must be apart from `dir` (TLXMSS_INVALID otherwise). The password is a byte buffer, as for tlxmss_signer_open. */
 int tlxmss_dkg_export(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf, uint32_t kdf_param,
                       const char *keystore, const char *cache, uint8_t *public_key, char *err, size_t err_len);

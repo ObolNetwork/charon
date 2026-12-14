@@ -133,7 +133,7 @@ func (x *QBFTMsg) GetPqRound1() []*QBFTPQRound1 {
 	return nil
 }
 
-// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 16 bytes for each quorum that contains the sender, in
+// QBFTPQRound1 holds one DV's round-1 shares of a COMMIT: 18 bytes for each quorum that contains the sender, in
 // ascending order of the quorum bitmask, under the mask context of the COMMIT's duty and round.
 type QBFTPQRound1 struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`

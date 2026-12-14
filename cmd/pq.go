@@ -12,6 +12,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/dkg/pq"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 func newPQCmd(cmds ...*cobra.Command) *cobra.Command {
@@ -27,7 +28,11 @@ func newPQCmd(cmds ...*cobra.Command) *cobra.Command {
 }
 
 func newPQDKGCmd(runFunc func(context.Context, pq.Config) error) *cobra.Command {
-	var config pq.Config
+	var (
+		config pq.Config
+		role   string
+		devnet bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "dkg",
@@ -43,6 +48,16 @@ The unencrypted key shares are staged under --pq-staging-dir (tmpfs by default),
 			if cmd.Flags().Changed("definition-file") && config.LockFile != "" {
 				return errors.New("set only one of --definition-file and --lock-file")
 			}
+
+			if devnet {
+				if cmd.Flags().Changed("pq-lifetime-epochs") {
+					return errors.New("set only one of --pq-devnet-lifetime and --pq-lifetime-epochs")
+				}
+
+				config.LifetimeEpochs = dvlayout.DevnetLifetimeEpochs
+			}
+
+			config.Role = dvlayout.Role(role)
 
 			return nil
 		},
@@ -72,11 +87,13 @@ The unencrypted key shares are staged under --pq-staging-dir (tmpfs by default),
 	flags.StringVar(&config.MonitoringAddr, "monitoring-address", "127.0.0.1:3620", "Listening address (ip and port) for the prometheus metrics of the ceremony; a busy address only logs a warning. Empty disables it.")
 	flags.StringVar(&config.ReportFile, "report-file", "", "Write a JSON report of the ceremony (durations, rounds, bytes per peer, link info) to this file.")
 	flags.Uint32Var(&config.Leaves, "pq-leaves", 1024, "One-time keys (signatures) per validator key, a power of two: the leaves 0..pq-leaves-1. Ignored with --pq-layout.")
-	flags.StringVar(&config.Layout, "pq-layout", "", "Leaf layout of the keys: empty for the first --pq-leaves leaves, or dv-v1 (reserved leaves, the attestation leaves of --pq-lifetime-epochs epochs and --pq-class-leaves leaves per rare-duty class).")
-	flags.Uint64Var(&config.AnchorEpoch, "pq-anchor-epoch", 0, "Anchor epoch of the dv-v1 layout: the PQ fork epoch of the network. All clusters of a network use the same value.")
-	flags.Uint64Var(&config.StartEpoch, "pq-start-epoch", 0, "First epoch of the dv-v1 attestation window; 0 uses the epoch of the definition timestamp (at least the anchor epoch).")
-	flags.Uint64Var(&config.LifetimeEpochs, "pq-lifetime-epochs", 246544, "Epochs of the dv-v1 attestation window; 246544 is about three years.")
-	flags.Uint32Var(&config.ClassLeaves, "pq-class-leaves", 0, "Leaves of each dv-v1 rare-duty class (proposer, PTC, aggregate), a power of two up to 65536; 0 uses 16384.")
+	flags.StringVar(&config.Layout, "pq-layout", "", "Leaf layout of the keys: empty for the first --pq-leaves leaves, gasper-v0 (consensus-specs pq: one-off leaves, the attestation leaves of --pq-lifetime-epochs epochs and --pq-class-leaves leaves per class: proposer, preferences, PTC, aggregate) or orbit-v0 (consensus-specs pq-orbit, with --pq-role: no aggregate class).")
+	flags.StringVar(&role, "pq-role", "", "Attesting role of the validators under --pq-layout orbit-v0: core (epoch-indexed attestation leaves) or orbit (a planned attestation class). Empty for gasper-v0.")
+	flags.Uint64Var(&config.AnchorEpoch, "pq-anchor-epoch", 0, "Anchor epoch of the leaf layout: the PQ fork epoch of the network. All clusters of a network use the same value.")
+	flags.Uint64Var(&config.StartEpoch, "pq-start-epoch", 0, "First epoch of the key's attestation window; 0 uses the epoch of the definition timestamp (at least the anchor epoch).")
+	flags.Uint64Var(&config.LifetimeEpochs, "pq-lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Epochs of the key's attestation window; 246544 is about three years.")
+	flags.BoolVar(&devnet, "pq-devnet-lifetime", false, "Use the devnet key lifetime of 12600 epochs (about 8 weeks) instead of --pq-lifetime-epochs.")
+	flags.Uint32Var(&config.ClassLeaves, "pq-class-leaves", 0, "Leaves of each class of the leaf layout, a power of two up to 65536; 0 uses 16384. The classes dominate a devnet key: a smaller value shrinks it.")
 	flags.IntVar(&config.BatchesInFlight, "pq-batches-in-flight", 96, "tlxmss batches in flight per ceremony; more hide more round-trip latency at the cost of memory.")
 	flags.Uint32Var(&config.VRFSlots, "pq-vrf-slots", 0, "VRF slots per validator key; 0 for none.")
 	flags.IntVar(&config.Threshold, "pq-threshold", 0, "Threshold of the PQ keys; 0 uses the definition threshold. The DKG supports 2-of-3, 3-of-4, 3-of-5 and other t-of-(2t-1) shapes, not 5-of-7 or 5-of-6.")
