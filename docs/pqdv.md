@@ -32,7 +32,8 @@ on ethresear.ch.
 |---|---|
 | `charon alpha pq dkg`: dealerless ceremony over charon's p2p, from a cluster definition or lock | works |
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
-| Deterministic leaf layout `dv-v1` (`eth2util/dvlayout`; to be renamed `gasper-v0`) | works |
+| Deterministic leaf layouts `gasper-v0` and `orbit-v0` (core or orbit role) in `eth2util/dvlayout`, `--pq-layout`, `--pq-role` | works; signing uses the epoch-indexed attestation leaves (gasper-v0, orbit-v0 core) |
+| leanXMSS at leanVM bindings-v0.23.0: 36 B keys and messages, 18 B shares and ρ, 1,894 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
@@ -52,13 +53,17 @@ The consensus target is moving. The [pq-orbit](https://github.com/ethereum/conse
 capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregation) may land on devnets before the
 `pq` branch this work started from. We'll follow whichever runs first, in roughly this order:
 
-1. **Layouts named after their consensus.** `dv-v1` becomes `gasper-v0`, and `orbit-v0` adds:
-   - one-off leaves exactly at the spec's fixed leaves: proof of possession 0, exit 1, preregistration 2;
+1. **Layouts named after their consensus.** Done: `dv-v1` is now `gasper-v0`, and `orbit-v0` is ported from tlxmss:
+   - the proof of possession at leaf 0 and 15 counted one-offs after it (255 in `gasper-v0`);
    - epoch-indexed attestations for core validators;
-   - planned-counter attestations for orbit validators, whose set is known two epochs ahead;
+   - a planned attestation class (class 4) for orbit validators, whose set is known two epochs ahead;
    - no aggregation class.
-2. **Signature parameters,** once the fork settles them: a new leanVM pin in tlxmss, and the cache and keystore
-   format bump that goes with it.
+
+   Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
+   just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
+2. **Signature parameters.** Done for leanVM bindings-v0.23.0 (144-bit leanXMSS, `leanXMSS:n18:h32:w4v72T147`, keystore
+   and cache scheme `leanxmss-threshold-prawns-v0`). The formats stay v0, without migrations, until a key runs on a
+   public devnet; a later pin changes them again.
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
 4. **Registration tooling before the fork.** For each cluster:
@@ -85,10 +90,18 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 
 ## VC interface (draft)
 
-- `POST /eth/v1/validator/distributed_validator_selections`: the VC posts randomness shares for next epoch's duties.
-- An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ and the
-  signing quorums.
-- Partials go through the existing submit endpoints, marked so charon routes them to the PQ path.
+- `POST /eth/v1/validator/distributed_validator_selections`: the VC posts randomness shares for next epoch's duties:
+  18 B per quorum containing the operator, for each QBFT round 0..K. At 3-of-4 with K = 3 that is 18 × 4 × 3 = 216 B
+  per attestation, 566 B of JSON per entry.
+- An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (18 B) and the
+  signing quorums. An entry is about 126 B at 3-of-4 (a 7-digit validator index, an 8-digit leaf, three quorums), so a
+  4 KiB header holds the selections of 32 validators of a slot and an 8 KiB header 64.
+- Partials go through the existing submit endpoints, marked so charon routes them to the PQ path. A partial
+  (`PQ_PARTIAL_V1`) fills the 1,894 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
+  bitmask and 18 B for each of the m opened chains. That fits 3 quorums for m ≤ 34, 2 for m ≤ 52 and 1 above; m is
+  about 41 on average (23 to 69), so a partial usually carries 2 of the 3 quorums of a 3-of-4 operator.
+- The signed message is the 32 B signing root padded with 4 zero bytes, as the pq specs' `compute_signing_root`
+  returns it.
 
 The keystore for one operator's share is a draft ERC:
 [ObolNetwork/ERCs#1](https://github.com/ObolNetwork/ERCs/pull/1).
@@ -102,7 +115,7 @@ The keystore for one operator's share is a draft ERC:
 | `core/consensus/qbft/` | randomness shares on COMMIT, observer mode after restart |
 | `core/consensus/timer/` | round-timer lead times used by the restart fence |
 | `core/validatorapi/` | the selections endpoint, header and PQ submit routing |
-| `eth2util/dvlayout/` | the `dv-v1` leaf layout |
+| `eth2util/dvlayout/` | the `gasper-v0` and `orbit-v0` leaf layouts |
 | `p2p/hybrid.go` | the hybrid post-quantum TLS transport |
 
 ## Build and test

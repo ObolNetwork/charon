@@ -22,16 +22,45 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go build -tags pq -o charon .
 CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 ```
 
-`tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version.
+`tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version. It is
+the header of leanXMSS at leanVM bindings-v0.23.0 (`leanXMSS:n18:h32:w4v72T147`): 36-byte public keys and messages,
+18-byte shares and ρ, 1,894-byte signatures, and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
+which the lock's `scheme` names too. The formats change without migration until a key runs on a public devnet.
 
 ## Leaves
 
-By default a key covers the first `--pq-leaves` leaves. With `--pq-layout dv-v1` it covers the leaves of charon's
-deterministic leaf layout (`eth2util/dvlayout`, a port of tlxmss `src/layout.rs`): the reserved leaves 0..255, the
-attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch` (default:
-the epoch of the definition timestamp, which the definition hash covers), and `--pq-class-leaves` leaves of each
-rare-duty class from `2^30`. `--pq-anchor-epoch` is the PQ fork epoch of the network. The ceremony cost is per leaf,
-wherever the leaves are. The lock records the ranges (`leaves`), the `layout` and the `anchor_epoch`.
+By default a key covers the first `--pq-leaves` leaves. With `--pq-layout gasper-v0` (the consensus-specs `pq` branch)
+or `--pq-layout orbit-v0 --pq-role core|orbit` (`pq-orbit`) it covers the leaves of a deterministic leaf layout
+(`eth2util/dvlayout`, a port of tlxmss `src/layout.rs`):
+
+- the one-off leaves: the proof of possession at 0 and the counted one-offs after it, 0..255 in `gasper-v0` and
+  0..15 in `orbit-v0`;
+- the attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch`
+  (default: the epoch of the definition timestamp, which the definition hash covers), except for an orbit validator;
+- `--pq-class-leaves` leaves of each class from `2^30 + k·2^16`: proposer (0), proposer preferences (1), PTC (2), and
+  aggregate (3) in `gasper-v0` only, or the planned orbit attestations (4) of an orbit validator in `orbit-v0`.
+
+`--pq-anchor-epoch` is the PQ fork epoch of the network. `--pq-lifetime-epochs` defaults to 246,544 epochs (about 3
+years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the ranges (`leaves`), the `layout`, the
+`role` and the `anchor_epoch`.
+
+### Ceremony size
+
+The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.23.0 (`N = 18`, `V = 72`) an operator
+sends about 1.28 MB per leaf at 3-of-4 (1,280,614 B measured) and 1.02 MB at 2-of-3. At the default 16,384 leaves per
+class:
+
+| Key | Leaves | Sent per operator at 3-of-4 |
+| --- | ---: | ---: |
+| `gasper-v0`, 3 years | 256 + 246,544 + 4 × 16,384 = 312,336 | about 400 GB |
+| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 16,384 = 78,392 | about 100 GB |
+| `orbit-v0` core, 3 years | 16 + 246,544 + 3 × 16,384 = 295,712 | about 379 GB |
+| `orbit-v0` orbit, any lifetime | 16 + 4 × 16,384 = 65,552 | about 84 GB |
+
+A devnet key is four times smaller than a 3-year one, and its classes dominate it: its one-offs and attestations
+alone are 12,856 leaves, about 16.5 GB. A smaller `--pq-class-leaves` shrinks it, at 1,024 to 16,952 leaves (about
+21.7 GB), but a devnet of few validators has more rare duties per validator, so size the classes for its validator
+count.
 
 `--pq-batches-in-flight` (default 96) bounds the tlxmss batches in flight per ceremony; more batches hide more
 round-trip latency.
@@ -42,8 +71,8 @@ The ceremony follows charon's DKG conventions:
 
 1. **Sync.** `dkg/sync` (`/charon/dkg/sync/1.0.0/`) connects all operators. Each operator signs a session hash,
    `sha256` over the protocol ID, the definition hash and a digest of the PQ parameters (lock version, scheme, t, n,
-   validators, leaves, VRF slots, batch size). A peer with another definition or other `--pq-*` flags is refused
-   before any frame: "peer runs another PQ DKG: the definition and the --pq-* flags must match at all operators".
+   validators, leaves, layout, role, anchor epoch, VRF slots, batch size). A peer with another definition or other
+   `--pq-*` flags is refused before any frame: "peer runs another PQ DKG: the definition and the --pq-* flags must match at all operators".
    The sync wire format is unchanged. Sync steps: 1 connected, 2 all listen on the frame protocol, 3 all ceremonies
    done, 4 shutdown.
 2. **Frames.** `/charon/dkg/tlxmss/0.1.0` is one long-lived, ordered, outbound stream per peer, as per-message
