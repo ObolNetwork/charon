@@ -5,6 +5,7 @@ package validatorapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -24,7 +25,7 @@ type fakePQ struct {
 	submitted int
 }
 
-func (*fakePQ) SubmitShares(context.Context, []byte) error { return nil }
+func (*fakePQ) SubmitShares(context.Context, []byte) ([]pqdv.SharesResult, error) { return nil, nil }
 
 func (*fakePQ) SelectionHeader(context.Context, uint64, eth2p0.AttestationData) (string, error) {
 	return "[]", nil
@@ -163,4 +164,58 @@ func TestPQCarrier(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Empty(t, resp.Header.Get("Cache-Control"))
 	require.Equal(t, 1, bls)
+}
+
+// resultsPQ is a PQ handler whose selections reply carries results: all stored, or a partial failure.
+type resultsPQ struct {
+	fakePQ
+
+	fail bool
+}
+
+func (r *resultsPQ) SubmitShares(context.Context, []byte) ([]pqdv.SharesResult, error) {
+	results := []pqdv.SharesResult{{ValidatorIndex: "7", LeafIndex: "16777217"}}
+	if r.fail {
+		return nil, pqdv.RequestError{Message: "some entries failed", Failures: []pqdv.Failure{{Index: 0, Message: "LATE: past the duty's cutoff"}}, Data: results}
+	}
+
+	return results, nil
+}
+
+// TestPQSelectionsResults: the selections reply carries the per-entry results in data, in a 200 and next to the
+// failures of a 400, and never in a header.
+func TestPQSelectionsResults(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		router, err := NewRouter(testHandler{}, false, WithPQ(&resultsPQ{fail: fail}))
+		require.NoError(t, err)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))
+		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}))
+		req.Header.Set("Content-Type", "application/json")
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		var body struct {
+			Code     int                 `json:"code"`
+			Failures []indexedFailure    `json:"failures"`
+			Data     []pqdv.SharesResult `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+		require.Len(t, body.Data, 1)
+		require.Equal(t, "16777217", body.Data[0].LeafIndex)
+		require.Contains(t, rec.Body.String(), `"commitment":null,"proof":null`)
+
+		for name := range rec.Header() {
+			require.NotContains(t, strings.ToLower(name), "proof")
+		}
+
+		if fail {
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Len(t, body.Failures, 1)
+		} else {
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Empty(t, body.Failures)
+		}
+	}
 }

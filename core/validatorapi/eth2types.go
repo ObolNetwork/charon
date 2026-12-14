@@ -21,6 +21,8 @@ type errorResponse struct {
 	Code     int              `json:"code"`
 	Message  string           `json:"message"`
 	Failures []indexedFailure `json:"failures,omitempty"`
+	// Data is the per-entry results of a batch request that has them, as the PQ selections endpoint returns.
+	Data any `json:"data,omitempty"`
 	// TODO(corver): Maybe add stacktraces field for debugging.
 }
 

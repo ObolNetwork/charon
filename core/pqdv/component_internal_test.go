@@ -4,6 +4,7 @@ package pqdv
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +55,21 @@ func (k xorKey) CombineRound1(_ uint32, _ []int, shares [][ShareSize]byte) ([Sha
 
 func (xorKey) CombineRound2(uint32, [RootSize]byte, []int, [ShareSize]byte, [][]byte) ([SignatureSize]byte, error) {
 	return [SignatureSize]byte{1}, nil
+}
+
+// proofCalls counts the CommitmentProof calls of every xorKey.
+var proofCalls atomic.Int64
+
+// CommitmentProof returns a fake proof that names its leaf.
+func (xorKey) CommitmentProof(leaf uint32) (CommitmentProof, error) {
+	proofCalls.Add(1)
+
+	var p CommitmentProof
+	binary.BigEndian.PutUint32(p.Commitment[:], leaf)
+	p.RowsRoot[0] = 1
+	p.Branch = [][32]byte{{2}, {3}}
+
+	return p, nil
 }
 
 const (
@@ -195,6 +212,139 @@ func entryFor(vIdx eth2p0.ValidatorIndex, slot uint64, rounds ...[]byte) []byte 
 	return b
 }
 
+// TestSharesResults: every entry gets a result in request order, with the leaf's commitment and proof whenever its leaf
+// is the agreed leaf and in the key's ranges: a stored, a duplicate, a malformed, a late and a refetched (round 0
+// alone) entry all get it, in a 200 or a 400 body; a wrong leaf, an unknown validator and a leaf out of range get null.
+// Proofs are cached by (key, leaf).
+func TestSharesResults(t *testing.T) {
+	c := newTestComponent(t, 0, 0)
+	ctx := t.Context()
+	r := make([]byte, 3*ShareSize)
+	slot := uint64(20)
+	leaf := dvlayout.AttestationBase + uint32(slot/16)
+
+	var batch []SharesEntry
+	for _, b := range [][]byte{
+		entry(slot, r, r, r),
+		entry(slot, r, r, r), // A duplicate.
+		entry(slot, r, r),    // Bad shares, at the agreed leaf.
+		entryFor(testVal+5, slot, r, r, r),
+	} {
+		var es []SharesEntry
+		require.NoError(t, json.Unmarshal(b, &es))
+		batch = append(batch, es...)
+	}
+
+	mismatch := batch[0]
+	mismatch.LeafIndex = strconv.FormatUint(uint64(leaf+1), 10)
+	batch = append(batch, mismatch)
+
+	body, err := json.Marshal(batch)
+	require.NoError(t, err)
+
+	calls := proofCalls.Load()
+	results, err := c.SubmitShares(ctx, body)
+	require.Nil(t, results)
+
+	var rerr RequestError
+	require.ErrorAs(t, err, &rerr)
+	require.Equal(t, []int{2, 3, 4}, failureIndices(rerr.Failures))
+
+	data, ok := rerr.Data.([]SharesResult)
+	require.True(t, ok)
+	require.Len(t, data, len(batch))
+
+	want, err := xorKey{}.CommitmentProof(leaf)
+	require.NoError(t, err)
+
+	for i, res := range data {
+		require.Equal(t, batch[i].ValidatorIndex, res.ValidatorIndex)
+		require.Equal(t, batch[i].LeafIndex, res.LeafIndex)
+
+		p, has, err := res.CommitmentProof()
+		require.NoError(t, err)
+
+		if i >= 3 {
+			require.False(t, has, "entry %d", i)
+			require.Nil(t, res.Commitment)
+			require.Nil(t, res.Proof)
+
+			continue
+		}
+
+		require.True(t, has, "entry %d", i)
+		require.Equal(t, want, p)
+	}
+
+	require.Equal(t, calls+2, proofCalls.Load(), "one proof computed, cached for the batch (plus the reference)")
+
+	// A refetch: round 0 alone of a stored duty is a duplicate, a 200 with the proof.
+	results, err = c.SubmitShares(ctx, entry(slot, r))
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	p, has, err := results[0].CommitmentProof()
+	require.NoError(t, err)
+	require.True(t, has)
+	require.Equal(t, want, p)
+
+	// Past the duty's cutoff: LATE, and still the proof.
+	c.conf.Deadline = func(core.Duty) time.Time { return time.Now().Add(-time.Hour) }
+	_, err = c.SubmitShares(ctx, entry(slot, r))
+	require.ErrorAs(t, err, &rerr)
+	require.Contains(t, rerr.Failures[0].Message, codeLate)
+	_, has, err = rerr.Data.([]SharesResult)[0].CommitmentProof()
+	require.NoError(t, err)
+	require.True(t, has)
+
+	// A leaf the key does not cover: no proof.
+	far := uint64(101 * 16)
+	c = newTestComponent(t, 0, far)
+	_, err = c.SubmitShares(ctx, entry(far+1, r, r, r))
+	require.ErrorAs(t, err, &rerr)
+	require.Contains(t, rerr.Failures[0].Message, codeLeafRange)
+	require.Nil(t, rerr.Data.([]SharesResult)[0].Proof)
+
+	// A whole-request error has no results.
+	_, err = c.SubmitShares(ctx, []byte("{"))
+	require.ErrorAs(t, err, &rerr)
+	require.Nil(t, rerr.Data)
+}
+
+// TestProofCacheBound: the proofs by (key, leaf) are bounded by maxProofs, oldest evicted first.
+func TestProofCacheBound(t *testing.T) {
+	c := newTestComponent(t, 0, 0)
+	pubkey := testPubkey
+
+	for i := range maxProofs + 3 {
+		c.proofMu.Lock()
+		lk := leafKey{pubkey: pubkey, leaf: uint32(1_000_000 + i)}
+		if len(c.proofOrder) >= maxProofs {
+			delete(c.proofs, c.proofOrder[0])
+			c.proofOrder = c.proofOrder[1:]
+		}
+		c.proofs[lk] = CommitmentProof{}
+		c.proofOrder = append(c.proofOrder, lk)
+		c.proofMu.Unlock()
+	}
+
+	r := make([]byte, 3*ShareSize)
+	_, err := c.SubmitShares(t.Context(), entry(20, r, r, r))
+	require.NoError(t, err)
+	require.Len(t, c.proofs, maxProofs)
+	require.Len(t, c.proofOrder, maxProofs)
+	_, ok := c.proofs[leafKey{pubkey: pubkey, leaf: dvlayout.AttestationBase + 1}]
+	require.True(t, ok)
+}
+
+func failureIndices(fs []Failure) []int {
+	var resp []int
+	for _, f := range fs {
+		resp = append(resp, f.Index)
+	}
+
+	return resp
+}
+
 func TestDefaultRounds(t *testing.T) {
 	require.Equal(t, 3, DefaultRounds(core.DutyAttester))
 	require.Equal(t, 1, DefaultRounds(core.DutyPayloadAttestation))
@@ -211,9 +361,9 @@ func TestRound0NeverOnCommit(t *testing.T) {
 	r0, r1, r2 := make([]byte, 3*ShareSize), make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)
 	r0[0], r1[0], r2[0] = 0, 1, 2
 
-	require.Error(t, c.SubmitShares(ctx, entry(slot, r0, r1)))
-	require.NoError(t, c.SubmitShares(ctx, entry(slot, r0, r1, r2)))
-	require.NoError(t, c.SubmitShares(ctx, entry(slot, r0))) // A duplicate round 0.
+	require.Error(t, submitErr(c, ctx, entry(slot, r0, r1)))
+	require.NoError(t, submitErr(c, ctx, entry(slot, r0, r1, r2)))
+	require.NoError(t, submitErr(c, ctx, entry(slot, r0))) // A duplicate round 0.
 
 	for round, want := range map[int64][]byte{0: nil, 1: r1, 2: r2, 3: nil} {
 		resp, err := c.CommitShares(ctx, core.NewAttesterDuty(slot), round, testValue(t, slot, testPubkey))
@@ -260,7 +410,7 @@ func TestRestartedInstance(t *testing.T) {
 			}
 
 			r := make([]byte, 3*ShareSize)
-			require.NoError(t, c.SubmitShares(t.Context(), entry(tc.slot, r, r, r)))
+			require.NoError(t, submitErr(c, t.Context(), entry(tc.slot, r, r, r)))
 
 			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1, testValue(t, tc.slot, testPubkey))
 			require.NoError(t, err)
@@ -382,7 +532,7 @@ func TestParticipationFence(t *testing.T) {
 
 	// Round >= 1 shares of a fenced slot are kept as round 0 only, never attached to a COMMIT.
 	r := make([]byte, 3*ShareSize)
-	require.NoError(t, second.SubmitShares(ctx, entry(20, r, r, r)))
+	require.NoError(t, submitErr(second, ctx, entry(20, r, r, r)))
 
 	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1, testValue(t, 20, testPubkey))
 	require.NoError(t, err)
@@ -457,7 +607,7 @@ func TestRound0Fallback(t *testing.T) {
 	var nodes []*Component
 	for i := range testN {
 		c := newTestComponent(t, i, 0)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 		nodes = append(nodes, c)
 	}
 
@@ -499,7 +649,7 @@ func TestRound0Fallback(t *testing.T) {
 	require.Equal(t, uint16(0b0111), sels[0].Quorums[0])
 
 	// After the decision, a round >= 1 post is late for a DV with rho.
-	err = nodes[0].SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
+	err = submitErr(nodes[0], ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
 	require.ErrorContains(t, err, "some entries failed")
 }
 
@@ -558,8 +708,8 @@ func TestDecidedMembership(t *testing.T) {
 
 	for i := range testN {
 		c := newTestComponentKeys(t, i, 0, testPubkey, testOther)
-		require.NoError(t, c.SubmitShares(ctx, entryFor(testVal, slot, shares[i], r1, r1)))
-		require.NoError(t, c.SubmitShares(ctx, entryFor(testVal+1, slot, shares[i], r1, r1)))
+		require.NoError(t, submitErr(c, ctx, entryFor(testVal, slot, shares[i], r1, r1)))
+		require.NoError(t, submitErr(c, ctx, entryFor(testVal+1, slot, shares[i], r1, r1)))
 		nodes = append(nodes, c)
 	}
 
@@ -624,7 +774,7 @@ func TestDecidedMembership(t *testing.T) {
 	require.NotNil(t, sels[0].Rho)
 
 	// A just-in-time post for the missing DV does not open a selection.
-	err = nodes[0].SubmitShares(ctx, entryFor(testVal+1, slot, shares[0]))
+	err = submitErr(nodes[0], ctx, entryFor(testVal+1, slot, shares[0]))
 	require.ErrorContains(t, err, "some entries failed")
 
 	nodes[0].mu.Lock()
@@ -682,7 +832,7 @@ func testRound0SilentPeer(t *testing.T, silent bool) {
 
 	for i := range testN {
 		c := newTestComponent(t, i, 0)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 		nodes = append(nodes, c)
 	}
 
@@ -797,8 +947,8 @@ func TestDutyCutoff(t *testing.T) {
 		c := newNode(0, clock)
 		peer := newNode(1, clock)
 
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
-		require.NoError(t, peer.SubmitShares(ctx, entry(slot, shares[1], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(peer, ctx, entry(slot, shares[1], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 
 		resp, err := c.CommitShares(ctx, duty, 1, value)
 		require.NoError(t, err)
@@ -811,7 +961,7 @@ func TestDutyCutoff(t *testing.T) {
 
 		clock.Set(cutoff)
 
-		err = c.SubmitShares(ctx, entry(slot+1, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
+		err = submitErr(c, ctx, entry(slot+1, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
 		require.ErrorContains(t, err, "some entries failed")
 
 		var rerr RequestError
@@ -836,7 +986,7 @@ func TestDutyCutoff(t *testing.T) {
 	t.Run("no rho at the cutoff", func(t *testing.T) {
 		clock := &testClock{now: cutoff.Add(-time.Second)}
 		c := newNode(0, clock)
-		require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
 
 		// No peer answers: rho stays missing.
 		c.Decided(ctx, duty, hash, value, 5, nil)
@@ -1001,7 +1151,7 @@ func TestRound0LocalShareAfterDecision(t *testing.T) {
 				require.Empty(t, sels, "no shares anywhere: no selection")
 			}
 
-			require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0])))
+			require.NoError(t, submitErr(c, ctx, entry(slot, shares[0])))
 
 			if !after {
 				decide()
@@ -1038,7 +1188,7 @@ func TestCombineWhenRhoArrives(t *testing.T) {
 	signed := make(chan Signed, 1)
 	c.Subscribe(func(_ context.Context, s Signed) { signed <- s })
 
-	require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0])))
+	require.NoError(t, submitErr(c, ctx, entry(slot, shares[0])))
 	c.Decided(ctx, duty, [32]byte{1}, testValue(t, slot, testPubkey), 5, nil)
 
 	// Three peers' partials of quorum {1, 2, 3} before rho.
@@ -1191,4 +1341,11 @@ func TestParticipationFenceRecover(t *testing.T) {
 	conf.EarliestStart = func(core.Duty) time.Time { return time.Now() }
 	_, err = New(conf)
 	require.ErrorContains(t, err, "needs the current slot")
+}
+
+// submitErr submits a selections body and returns only its error.
+func submitErr(c *Component, ctx context.Context, body []byte) error {
+	_, err := c.SubmitShares(ctx, body)
+
+	return err
 }

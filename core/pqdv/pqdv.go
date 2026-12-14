@@ -92,6 +92,9 @@ type Key interface {
 	Ranges() []dvlayout.Range
 	CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]byte) ([ShareSize]byte, error)
 	CombineRound2(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte, shares [][]byte) ([SignatureSize]byte, error)
+	// CommitmentProof returns the commitment c_e of the leaf with its SSZ proof against the cache root that every node
+	// signed in the lock.
+	CommitmentProof(leaf uint32) (CommitmentProof, error)
 }
 
 // Failure is a failed entry of a request, by request index.
@@ -105,6 +108,8 @@ type Failure struct {
 type RequestError struct {
 	Message  string
 	Failures []Failure
+	// Data is the per-entry results of the request, if it has any (the selections results).
+	Data any
 }
 
 func (e RequestError) Error() string {

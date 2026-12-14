@@ -22,8 +22,9 @@ const maxPQSelectionsBody = 16 << 20
 
 // PQHandler serves the experimental post-quantum DV extensions of the validator API (core/pqdv).
 type PQHandler interface {
-	// SubmitShares stores the round-1 shares of a distributed_validator_selections request.
-	SubmitShares(ctx context.Context, body []byte) error
+	// SubmitShares stores the round-1 shares of a distributed_validator_selections request and returns the per-entry
+	// results (with each leaf's commitment proof). A pqdv.RequestError carries the results as Data.
+	SubmitShares(ctx context.Context, body []byte) ([]pqdv.SharesResult, error)
 	// SelectionHeader returns the Eth-DV-Selections header of an attestation_data response for a slot: an object
 	// with the signing root of data, the response body, and the selections of the validators whose decided signing
 	// root is that root.
@@ -62,7 +63,7 @@ func pqError(err error) error {
 		return err
 	}
 
-	aerr := apiError{StatusCode: http.StatusBadRequest, Message: rerr.Message, Err: err}
+	aerr := apiError{StatusCode: http.StatusBadRequest, Message: rerr.Message, Err: err, Data: rerr.Data}
 	for _, f := range rerr.Failures {
 		aerr.Failures = append(aerr.Failures, indexedFailure{Index: f.Index, Message: f.Message})
 	}
@@ -70,14 +71,22 @@ func pqError(err error) error {
 	return aerr
 }
 
-// pqSubmitShares returns the handler of POST /eth/v1/validator/distributed_validator_selections.
+// sharesResponse is the 200 body of distributed_validator_selections: a result per request entry, in request order.
+type sharesResponse struct {
+	Data []pqdv.SharesResult `json:"data"`
+}
+
+// pqSubmitShares returns the handler of POST /eth/v1/validator/distributed_validator_selections. Every reply that
+// processed the entries (200, and 400 with failures) carries data: one result per entry with the leaf's commitment
+// and its SSZ proof against the lock's cache root. Proofs travel only in this body, never in a header.
 func pqSubmitShares(h PQHandler) handlerFunc {
 	return func(ctx context.Context, _ map[string]string, _ http.Header, _ url.Values, _ contentType, body []byte) (any, http.Header, error) {
-		if err := h.SubmitShares(ctx, body); err != nil {
+		results, err := h.SubmitShares(ctx, body)
+		if err != nil {
 			return nil, nil, pqError(err)
 		}
 
-		return nil, nil, nil
+		return sharesResponse{Data: results}, nil, nil
 	}
 }
 

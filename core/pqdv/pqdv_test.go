@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/bits"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -510,12 +511,15 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 		return n
 	}
 
-	// The VC's first open after the ceremony: fresh leaf records.
-	signer, err := pqdv.OpenSigner(tc.files[i].keystore, tc.files[i].password, tc.files[i].cache, t.TempDir(), pqdv.OpenProvision, tc.files[i].pin)
+	// The VC's first open after the ceremony: fresh leaf records, and no cache: it takes each commitment by proof from
+	// the selections replies.
+	signer, err := pqdv.OpenProvedSigner(tc.files[i].keystore, tc.files[i].password, t.TempDir(), pqdv.OpenProvision, tc.files[i].pin)
 	require.NoError(t, err)
 	t.Cleanup(signer.Close)
+	require.True(t, signer.Proved())
+	require.Equal(t, tc.files[i].pin.CacheRoot, signer.CacheRoot())
 
-	n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc}
+	n.vc = &mockVC{t: t, url: n.server.URL, signer: signer, cluster: tc, refetches: make(map[uint32]int)}
 
 	return n
 }
@@ -601,6 +605,12 @@ type mockVC struct {
 	url     string
 	signer  *pqdv.Signer
 	cluster *testCluster
+	// withhold drops the proofs of the selections replies, as if charon withheld them.
+	withhold atomic.Bool
+
+	mu sync.Mutex
+	// refetches counts the proof refetches per leaf (the VC has one key), at most pqdv.ProofRefetchMax.
+	refetches map[uint32]int
 }
 
 // shares returns the round-1 shares entry of the attestation of a slot.
@@ -642,14 +652,78 @@ func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
 	return entry
 }
 
-// postShares posts round-1 shares and returns the status and body.
+// postShares posts round-1 shares and returns the status and body. It gives its signer the commitment proof of each
+// result whose validator and leaf are those of the entry it posted at that position; it ignores any other proof.
 func (vc *mockVC) postShares(entries ...pqdv.SharesEntry) (int, string) {
 	vc.t.Helper()
 
 	b, err := json.Marshal(entries)
 	require.NoError(vc.t, err)
 
-	return vc.post("/eth/v1/validator/distributed_validator_selections", b)
+	status, body := vc.post("/eth/v1/validator/distributed_validator_selections", b)
+	if status != http.StatusOK && status != http.StatusBadRequest {
+		return status, body
+	}
+
+	var reply struct {
+		Data []pqdv.SharesResult `json:"data"`
+	}
+	require.NoError(vc.t, json.Unmarshal([]byte(body), &reply), body)
+	require.Len(vc.t, reply.Data, len(entries), body)
+
+	if vc.withhold.Load() {
+		return status, body
+	}
+
+	for i, res := range reply.Data {
+		if res.ValidatorIndex != entries[i].ValidatorIndex || res.LeafIndex != entries[i].LeafIndex {
+			continue // Not what this call asked for.
+		}
+
+		proof, ok, err := res.CommitmentProof()
+		require.NoError(vc.t, err)
+
+		if !ok {
+			continue
+		}
+
+		leaf, err := strconv.ParseUint(res.LeafIndex, 10, 32)
+		require.NoError(vc.t, err)
+
+		// A proof for a leaf whose round 1 this signer never computed is refused, as unsolicited.
+		if err := vc.signer.AddProof(uint32(leaf), proof); err != nil {
+			require.ErrorIs(vc.t, err, pqdv.ErrRefused, "entry %d", i)
+		}
+	}
+
+	return status, body
+}
+
+// round2 returns the round-2 output of a quorum at leaf. Without a verified commitment it refetches the proof by
+// re-posting the duty's round-0 entry alone, at most pqdv.ProofRefetchMax times per leaf.
+func (vc *mockVC) round2(slot uint64, leaf uint32, root [32]byte, set uint16, rho [pqdv.ShareSize]byte) ([]byte, error) {
+	for {
+		// Round2Shares checks rho against c_e and records (leaf, root) before computing.
+		out, err := vc.signer.Round2Shares(leaf, pqdv.PadRoot(root), pqdv.Members(set), rho)
+		if !errors.Is(err, pqdv.ErrNoCommitment) {
+			return out, err
+		}
+
+		vc.mu.Lock()
+		n := vc.refetches[leaf]
+		vc.refetches[leaf]++
+		vc.mu.Unlock()
+
+		if n >= pqdv.ProofRefetchMax {
+			return nil, err
+		}
+
+		// After the decision charon stores nothing (LATE, a 400), but the result still carries the proof.
+		entry := vc.shares(slot)
+		entry.RandomnessShares = entry.RandomnessShares[:1]
+		status, body := vc.postShares(entry)
+		require.Contains(vc.t, []int{http.StatusOK, http.StatusBadRequest}, status, body)
+	}
 }
 
 func (vc *mockVC) post(path string, body []byte) (int, string) {
@@ -711,6 +785,24 @@ func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.Atte
 	require.Equal(vc.t, strconv.Itoa(valIdx), sels[0].ValidatorIndex)
 
 	return body.Data, sels[0]
+}
+
+// selectionHeader returns the raw Eth-DV-Selections header of the attestation_data of a slot.
+func (vc *mockVC) selectionHeader(ctx context.Context, slot uint64) string {
+	vc.t.Helper()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("%s/eth/v1/validator/attestation_data?slot=%d&committee_index=0", vc.url, slot), nil)
+	require.NoError(vc.t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(vc.t, err)
+
+	defer resp.Body.Close()
+
+	require.Equal(vc.t, http.StatusOK, resp.StatusCode)
+
+	return resp.Header.Get(pqdv.HeaderSelections)
 }
 
 // partials computes the round-2 partials of the attestation for every listed quorum, in the listed order: as many
@@ -784,8 +876,7 @@ func (vc *mockVC) partialsOf(ctx context.Context, data eth2p0.AttestationData, s
 			continue
 		}
 
-		// Round2Shares checks rho against c_e and records (leaf, root) before computing.
-		out, err := vc.signer.Round2Shares(uint32(leaf), pqdv.PadRoot(root), pqdv.Members(uint16(set)), [pqdv.ShareSize]byte(rhoBytes))
+		out, err := vc.round2(uint64(data.Slot), uint32(leaf), root, uint16(set), [pqdv.ShareSize]byte(rhoBytes))
 		if err != nil {
 			return nil, err
 		}
@@ -1007,6 +1098,90 @@ func TestAttesterHappyPath(t *testing.T) {
 	status, body = vc.submit(blsData, bytes.Repeat([]byte{0xab}, 96))
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, "BAD_PARTIAL")
+}
+
+// TestProofWithheld covers the VCs' commitment proofs (they never open the cache): one VC loses the proofs of its
+// epoch-ahead post, so its round 2 waits for a refetch (round 0 alone, a duplicate answered with the proof) and then
+// signs; a VC whose proofs stay withheld stops after pqdv.ProofRefetchMax refetches and opens nothing, while the other
+// three sign. A proof the VC did not ask for is refused; the selections header carries no proof.
+func TestProofWithheld(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tc := startCluster(t, ctx, nil, nil)
+	slot := uint64(1*slotsPerEpoch + 4)
+	leaf, err := tc.layout.AttestationLeaf(slot / slotsPerEpoch)
+	require.NoError(t, err)
+
+	late, stuck := tc.nodes[1].vc, tc.nodes[2].vc
+
+	// An unsolicited proof, valid and for the next epoch's leaf, which no round 1 asked for: refused, nothing kept.
+	next, err := tc.layout.AttestationLeaf(slot/slotsPerEpoch + 1)
+	require.NoError(t, err)
+
+	proof, err := tc.nodes[0].combiner.CommitmentProof(next)
+	require.NoError(t, err)
+	leaves := dvlayout.Count(tc.nodes[0].combiner.Ranges())
+	require.Len(t, proof.Bytes(), 50+32*bits.Len64(leaves-1), "50 + 32 ceil(log2 L) bytes")
+	require.ErrorIs(t, late.signer.AddProof(next, proof), pqdv.ErrRefused)
+
+	tc.currentSlot.Store(slot - slotsPerEpoch)
+	late.withhold.Store(true)
+	stuck.withhold.Store(true)
+
+	for _, n := range tc.nodes {
+		status, body := n.vc.postShares(n.vc.shares(slot))
+		require.Equal(t, http.StatusOK, status, body)
+		require.Contains(t, body, `"proof":{"rows_root":"0x`)
+	}
+
+	late.withhold.Store(false)
+	tc.propose(ctx, slot, byte(slot))
+
+	// The header serves the selection, never a commitment or proof.
+	_, sel := late.attestationData(ctx, slot)
+	require.NotNil(t, sel.Rho)
+	raw := late.selectionHeader(ctx, slot)
+	require.NotContains(t, raw, "proof")
+	require.NotContains(t, raw, "commitment")
+
+	var wg sync.WaitGroup
+
+	for _, n := range tc.nodes {
+		if n.vc == stuck {
+			continue
+		}
+
+		wg.Go(func() { n.vc.attest(ctx, slot) })
+	}
+
+	wg.Wait()
+
+	data, hsel := stuck.attestationData(ctx, slot)
+	_, err = stuck.partials(ctx, data, hsel)
+	require.ErrorIs(t, err, pqdv.ErrNoCommitment)
+
+	tc.requireSigned(t, slot)
+
+	late.mu.Lock()
+	require.Equal(t, 1, late.refetches[leaf])
+	late.mu.Unlock()
+
+	stuck.mu.Lock()
+	require.Equal(t, pqdv.ProofRefetchMax+1, stuck.refetches[leaf], "two refetches, then it gives up")
+	stuck.mu.Unlock()
+
+	// The stuck VC opened nothing: its leaf is still free for the decided root once a proof arrives.
+	stuck.withhold.Store(false)
+	entry := stuck.shares(slot)
+	entry.RandomnessShares = entry.RandomnessShares[:1]
+	status, body := stuck.postShares(entry)
+	require.Equal(t, http.StatusBadRequest, status, body)
+	require.Contains(t, body, "LATE")
+	require.Contains(t, body, `"proof":{"rows_root":"0x`)
+
+	_, err = stuck.partials(ctx, data, hsel)
+	require.NoError(t, err)
 }
 
 // TestAttesterFaults covers one node down and a re-sign at a used leaf.
@@ -1731,9 +1906,10 @@ func TestPinnedImport(t *testing.T) {
 
 	// Inconsistent import metadata, field by field.
 	for name, mutate := range map[string]func(*pqdv.Pin){
-		"pubkey": func(p *pqdv.Pin) { p.PublicKey[0] ^= 1 },
-		"shape":  func(p *pqdv.Pin) { p.Threshold = 2 },
-		"leaves": func(p *pqdv.Pin) { p.Ranges = p.Ranges[:1] },
+		"pubkey":               func(p *pqdv.Pin) { p.PublicKey[0] ^= 1 },
+		"shape":                func(p *pqdv.Pin) { p.Threshold = 2 },
+		"leaves":               func(p *pqdv.Pin) { p.Ranges = p.Ranges[:1] },
+		"cache.hash_tree_root": func(p *pqdv.Pin) { p.CacheRoot[0] ^= 1 },
 	} {
 		pin := f.pin
 		pin.Ranges = slices.Clone(f.pin.Ranges)
@@ -1744,7 +1920,41 @@ func TestPinnedImport(t *testing.T) {
 
 		_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, pin)
 		require.ErrorContains(t, err, name, "signer")
+
+		_, err = pqdv.OpenProvedSigner(f.keystore, f.password, t.TempDir(), pqdv.OpenProvision, pin)
+		require.ErrorContains(t, err, name, "signer without the cache")
 	}
+
+	// The combiner serves the root it computed, the lock's.
+	c, err := pqdv.OpenCombiner(f.public, f.cache, f.pin)
+	require.NoError(t, err)
+	defer c.Close()
+
+	root, err := c.CacheRoot()
+	require.NoError(t, err)
+	require.Equal(t, f.pin.CacheRoot, root)
+
+	// A keystore without cache.hash_tree_root does not support proofs; with the cache it still opens, checked against
+	// the pinned root.
+	var full map[string]any
+	ks, err := os.ReadFile(f.keystore)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(ks, &full))
+	delete(full["cache"].(map[string]any), "hash_tree_root")
+	ks, err = json.Marshal(full)
+	require.NoError(t, err)
+
+	rootless := filepath.Join(t.TempDir(), "keystore.json")
+	require.NoError(t, os.WriteFile(rootless, ks, 0o600))
+
+	_, err = pqdv.OpenProvedSigner(rootless, f.password, t.TempDir(), pqdv.OpenProvision, f.pin)
+	require.ErrorContains(t, err, "does not support commitment proofs")
+
+	s, err := pqdv.OpenSigner(rootless, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, f.pin)
+	require.NoError(t, err)
+	require.False(t, s.Proved())
+	require.Equal(t, f.pin.CacheRoot, s.CacheRoot())
+	s.Close()
 
 	// A pinned layout must match the cluster's: its name, role and anchor epoch.
 	require.NoError(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs)))

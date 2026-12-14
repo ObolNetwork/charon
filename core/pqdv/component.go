@@ -233,6 +233,11 @@ type Component struct {
 	keysMu     sync.RWMutex
 	keysClosed bool
 
+	// proofMu guards the bounded commitment proofs by (key, leaf), oldest first in proofOrder.
+	proofMu    sync.Mutex
+	proofs     map[leafKey]CommitmentProof
+	proofOrder []leafKey
+
 	mu        sync.Mutex
 	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 18 bytes per quorum of this node, nil if absent.
 	leafSlots map[leafKey]uint64
@@ -314,6 +319,7 @@ func New(conf Config) (*Component, error) {
 		shares:    make(map[dutyKey][][]byte),
 		leafSlots: make(map[leafKey]uint64),
 		slots:     make(map[uint64]*slotState),
+		proofs:    make(map[leafKey]CommitmentProof),
 		broadcast: func(context.Context, core.Duty, core.ParSignedDataSet) error { return nil },
 
 		bootMark:    bootMark,
@@ -488,31 +494,107 @@ type SharesEntry struct {
 	RandomnessShares []string `json:"randomness_shares"`
 }
 
-// SubmitShares stores the round-1 shares of a JSON request body. It returns a RequestError with the failed entries;
-// the other entries are stored.
-func (c *Component) SubmitShares(_ context.Context, body []byte) error {
+// SubmitShares stores the round-1 shares of a JSON request body and returns a result per entry, in request order,
+// with the leaf's commitment and its proof against the cache root (see SharesResult). It returns a RequestError with
+// the failed entries, which carries the same results as Data; the other entries are stored. A whole-request error
+// (a malformed body, too many entries) has no results.
+//
+// A VC refetches a missing proof by re-posting the duty's round-0 entry alone: the reply carries the proof whether or
+// not the share is stored (a DUPLICATE, LATE). Proofs come only in this reply, never in a header.
+func (c *Component) SubmitShares(_ context.Context, body []byte) ([]SharesResult, error) {
 	var entries []SharesEntry
 	if err := json.Unmarshal(body, &entries); err != nil {
-		return RequestError{Message: "invalid request body"}
+		return nil, RequestError{Message: "invalid request body"}
 	}
 
 	if len(entries) > 8192 {
-		return RequestError{Message: "too many entries"}
+		return nil, RequestError{Message: "too many entries"}
 	}
 
-	var failures []Failure
+	var (
+		failures []Failure
+		results  = make([]SharesResult, 0, len(entries))
+	)
 
 	for i, e := range entries {
 		if code, msg := c.submitShares(e); code != "" && code != codeDuplicate {
 			failures = append(failures, Failure{Index: i, Message: code + ": " + msg})
 		}
+
+		results = append(results, newSharesResult(e, c.entryProof(e)))
 	}
 
 	if len(failures) > 0 {
-		return RequestError{Message: "some entries failed", Failures: failures}
+		return nil, RequestError{Message: "some entries failed", Failures: failures, Data: results}
 	}
 
-	return nil
+	return results, nil
+}
+
+// maxProofs bounds the commitment proofs a component keeps by (key, leaf): two epochs of 8,192 validators. A proof
+// evicted is computed again from the combiner's retained tree.
+const maxProofs = 2 * 8192
+
+// entryProof returns the commitment proof of an entry's leaf if the leaf is the agreed leaf of the entry's duty and in
+// its key's ranges, else nil. It does not depend on what the entry's submit did, so a duplicate, late or conflicting
+// entry, or a refetch, gets the proof too. Proofs are cached by (key, leaf), bounded by maxProofs.
+func (c *Component) entryProof(e SharesEntry) *CommitmentProof {
+	if e.Duty != dutyAttestationJS {
+		return nil
+	}
+
+	vIdx, err1 := strconv.ParseUint(e.ValidatorIndex, 10, 64)
+	slot, err2 := strconv.ParseUint(e.Slot, 10, 64)
+	leaf, err3 := strconv.ParseUint(e.LeafIndex, 10, 32)
+
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nil
+	}
+
+	pubkey, ok := c.byIndex[eth2p0.ValidatorIndex(vIdx)]
+	if !ok {
+		return nil
+	}
+
+	want, err := c.leaf(slot)
+	if err != nil || uint32(leaf) != want {
+		return nil
+	}
+
+	key := c.conf.Keys[pubkey].Key
+	if !dvlayout.Contains(key.Ranges(), want) {
+		return nil
+	}
+
+	lk := leafKey{pubkey: pubkey, leaf: want}
+
+	c.proofMu.Lock()
+	p, ok := c.proofs[lk]
+	c.proofMu.Unlock()
+
+	if ok {
+		return &p
+	}
+
+	var perr error
+	if !c.useKeys(func() { p, perr = key.CommitmentProof(want) }) || perr != nil {
+		return nil
+	}
+
+	c.proofMu.Lock()
+	defer c.proofMu.Unlock()
+
+	if _, ok := c.proofs[lk]; !ok {
+		if len(c.proofOrder) >= maxProofs {
+			delete(c.proofs, c.proofOrder[0])
+			c.proofOrder = c.proofOrder[1:]
+		}
+
+		c.proofs[lk] = p
+		c.proofOrder = append(c.proofOrder, lk)
+	}
+
+	return &p
 }
 
 func (c *Component) submitShares(e SharesEntry) (string, string) {

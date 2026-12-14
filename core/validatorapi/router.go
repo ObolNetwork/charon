@@ -479,6 +479,8 @@ type apiError struct {
 	Err error
 	// Failures are the failed entries of a batch request (beacon-API IndexedErrorMessage).
 	Failures []indexedFailure
+	// Data is the per-entry results of a batch request that has them (the PQ selections), or nil.
+	Data any
 }
 
 func (a apiError) Error() string {
@@ -2599,6 +2601,7 @@ func writeError(ctx context.Context, w http.ResponseWriter, endpoint string, err
 		Code:     aerr.StatusCode,
 		Message:  aerr.Message,
 		Failures: aerr.Failures,
+		Data:     aerr.Data,
 		// TODO(corver): Add support for debug mode error and stacktraces.
 	}
 
