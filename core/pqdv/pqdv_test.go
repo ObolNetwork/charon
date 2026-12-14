@@ -1055,6 +1055,13 @@ func TestAttesterHappyPath(t *testing.T) {
 		}
 	}
 
+	// Every VC verified its proofs from the epoch-ahead replies: none needed a refetch.
+	for _, n := range tc.nodes {
+		n.vc.mu.Lock()
+		require.Empty(t, n.vc.refetches, "operator %d", n.idx)
+		n.vc.mu.Unlock()
+	}
+
 	tc.requireSharesOnlyOnCommits(t, 1)
 
 	// Invalid share posts are refused per entry.

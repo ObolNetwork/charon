@@ -1151,7 +1151,13 @@ func TestRound0LocalShareAfterDecision(t *testing.T) {
 				require.Empty(t, sels, "no shares anywhere: no selection")
 			}
 
-			require.NoError(t, submitErr(c, ctx, entry(slot, shares[0])))
+			// The just-in-time round 0 gets the leaf's proof in its result, before or after the decision.
+			results, err := c.SubmitShares(ctx, entry(slot, shares[0]))
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			_, hasProof, err := results[0].CommitmentProof()
+			require.NoError(t, err)
+			require.True(t, hasProof)
 
 			if !after {
 				decide()
