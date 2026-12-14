@@ -592,6 +592,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		Password:   password,
 		Keystore:   keystore,
 		Cache:      cache,
+		Layout:     conf.Layout,
 		FastKDF:    conf.TestConfig.FastKDF,
 	})
 	if err != nil {

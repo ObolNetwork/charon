@@ -1587,7 +1587,10 @@ func TestPinnedImport(t *testing.T) {
 	require.NoError(t, json.Unmarshal(pub, &fields))
 
 	sum := sha256.Sum256(b)
-	fields["cache_checksum"] = hex.EncodeToString(sum[:])
+	cache, ok := fields["cache"].(map[string]any)
+	require.True(t, ok, "keystore cache object")
+
+	cache["sha256"] = hex.EncodeToString(sum[:])
 	pub, err = json.Marshal(fields)
 	require.NoError(t, err)
 
@@ -1595,7 +1598,7 @@ func TestPinnedImport(t *testing.T) {
 	require.NoError(t, os.WriteFile(rewritten, pub, 0o600))
 
 	_, err = pqdv.OpenCombiner(rewritten, replaced, f.pin)
-	require.ErrorContains(t, err, "cache_checksum differs from the pinned one")
+	require.ErrorContains(t, err, "cache.sha256 differs from the pinned one")
 
 	// Inconsistent import metadata, field by field.
 	for name, mutate := range map[string]func(*pqdv.Pin){

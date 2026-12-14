@@ -77,7 +77,9 @@ type exportParams struct {
 	Password []byte
 	Keystore string
 	Cache    string
-	FastKDF  bool
+	// Layout is the keystore's `layout`, the leaf layout of the key (gasper-v0 or orbit-v0); empty for none.
+	Layout  string
+	FastKDF bool
 }
 
 // engine creates ceremonies and exports their keys.

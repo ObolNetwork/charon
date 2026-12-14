@@ -82,6 +82,22 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	require.Equal(t, dvlayout.GasperV0, val.Layout)
 	require.EqualValues(t, 100, val.AnchorEpoch)
 
+	// The keystore names its layout and nests its cache pin.
+	b, err := os.ReadFile(filepath.Join(dirs[0], pqDirName, "validator_0", keystoreName))
+	require.NoError(t, err)
+
+	var keystore struct {
+		Layout string `json:"layout"`
+		Cache  struct {
+			SHA256 string `json:"sha256"`
+			Size   uint64 `json:"size"`
+		} `json:"cache"`
+	}
+	require.NoError(t, json.Unmarshal(b, &keystore))
+	require.Equal(t, dvlayout.GasperV0, keystore.Layout)
+	require.Equal(t, strings.TrimPrefix(val.CacheSHA256, "0x"), strings.TrimPrefix(keystore.Cache.SHA256, "0x"))
+	require.NotZero(t, keystore.Cache.Size)
+
 	layout, err := dvlayout.NewGasperV0(100).WithClassLeaves(1)
 	require.NoError(t, err)
 

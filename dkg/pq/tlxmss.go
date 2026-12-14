@@ -300,8 +300,14 @@ func (tlxmssEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error
 		return pubkey, err
 	}
 
-	code := C.tlxmss_dkg_export(strs[0], password, passwordLen, kdf, kdfParam, strs[1], strs[2], (*C.uint8_t)(&pubkey[0]),
-		cbuf(buf), errLen)
+	var layout *C.char
+	if params.Layout != "" {
+		layout = C.CString(params.Layout)
+		defer C.free(unsafe.Pointer(layout))
+	}
+
+	code := C.tlxmss_dkg_export_layout(strs[0], password, passwordLen, kdf, kdfParam, layout, strs[1], strs[2],
+		(*C.uint8_t)(&pubkey[0]), cbuf(buf), errLen)
 	if code != C.TLXMSS_OK {
 		return pubkey, ffiError(code, buf)
 	}

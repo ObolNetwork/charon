@@ -88,7 +88,7 @@ typedef struct TlxmssRange {
 } TlxmssRange;
 
 /* The fields of a key that the operator-signed cluster lock pins: the group public key, the SHA-256 of the public
- * cache, the shape and the leaf ranges (canonical or not). A keystore's own cache_checksum only shows that the keystore
+ * cache, the shape and the leaf ranges (canonical or not). A keystore's own cache.sha256 only shows that the keystore
  * and the cache came together; the pin shows they are the ones the operators agreed at the ceremony. */
 typedef struct TlxmssPin {
     uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE];
@@ -166,10 +166,10 @@ int tlxmss_combine_round2(const TlxmssSigner *signer, uint32_t leaf, const uint8
  * The combiner: public data only.
  *
  * `public` is the path of a keystore JSON or of its public part. Only the clear fields `version`, `scheme`, `pubkey`,
- * `threshold`, `operators`, `leaves` and `cache_checksum` are read; `crypto` may be absent or anything, and `index` is
- * not needed. They must equal `expected` (not null), the pin of the key in the operator-signed cluster lock. The SHA-256
- * of `cache` must be the pinned checksum, its chain ends must give the root of `pubkey`, and its leaves must be
- * `leaves` (TLXMSS_LOAD otherwise). Any operator's keystore of a key gives the same combiner. There is no unpinned
+ * `threshold`, `operators`, `leaves` and `cache` are read; `crypto` may be absent or anything, and `index` is
+ * not needed. They must equal `expected` (not null), the pin of the key in the operator-signed cluster lock. The size
+ * and SHA-256 of `cache` must be the keystore's `cache` (and the SHA-256 the pinned one), its header must have the
+ * ranges `leaves` and the halves of `pubkey`, and its chain ends must give the root (TLXMSS_LOAD otherwise). Any operator's keystore of a key gives the same combiner. There is no unpinned
  * combiner open.
  */
 typedef struct TlxmssCombiner TlxmssCombiner;
@@ -313,6 +313,12 @@ void tlxmss_dkg_free(TlxmssDkg *dkg);
  * must be apart from `dir` (TLXMSS_INVALID otherwise). The password is a byte buffer, as for tlxmss_signer_open. */
 int tlxmss_dkg_export(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf, uint32_t kdf_param,
                       const char *keystore, const char *cache, uint8_t *public_key, char *err, size_t err_len);
+
+/* As tlxmss_dkg_export, with `layout` (a C string, or null for none) as the keystore's `layout`: the name and version
+ * of the leaf layout the key was made for, such as "gasper-v0". */
+int tlxmss_dkg_export_layout(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf,
+                             uint32_t kdf_param, const char *layout, const char *keystore, const char *cache,
+                             uint8_t *public_key, char *err, size_t err_len);
 
 /* Wipes the staging directory after tlxmss_dkg_free: each file of the key share is overwritten with zeros, synced and
  * removed, and the directory is left empty and synced. TLXMSS_OK once all is wiped, or if the directory does not
