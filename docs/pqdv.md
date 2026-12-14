@@ -96,7 +96,12 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 
 - `POST /eth/v1/validator/distributed_validator_selections`: the VC posts randomness shares for next epoch's duties:
   18 B per quorum containing the operator, for each QBFT round 0..K. At 3-of-4 with K = 3 that is 18 × 4 × 3 = 216 B
-  per attestation, 566 B of JSON per entry.
+  per attestation, 566 B of JSON per entry. The reply (200, or 400 next to the failures) has `data`, one result per
+  entry in request order with the leaf's commitment `c_e` and its SSZ proof against the cache's `hash_tree_root`,
+  which every node signs in the lock (`cache_root`). It is filled whenever the leaf is the agreed one and in the key's
+  ranges, including duplicates, late entries and a refetch (the duty's round-0 entry posted alone), and is 530 B per
+  entry for an eight-week key, 658 B for three years. The VC opens its keystore without the cache, verifies each proof
+  before round 2, and refetches a missing one at most twice per (key, leaf). Proofs never travel in headers.
 - An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (18 B) and the
   signing quorums. An entry is about 126 B at 3-of-4 (a 7-digit validator index, an 8-digit leaf, three quorums), so a
   4 KiB header holds the selections of 32 validators of a slot and an 8 KiB header 64.
