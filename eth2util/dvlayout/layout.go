@@ -9,18 +9,25 @@
 //	                              gasper-v0                         orbit-v0
 //	leaf 0                        proof of possession (EIP-8483)    proof of possession (EIP-8483)
 //	leaves 1 ..                   2^8 - 1 one-offs                  2^4 - 1 one-offs
-//	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          core: as gasper-v0
-//	                              2^24 + (e - anchor_epoch)
+//	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          as gasper-v0, every role;
+//	                              2^24 + (e - anchor_epoch)         signed only when selected
 //	leaves 2^30 + k·2^16 ..       rare-duty class k, a counter region of 2^16 leaves:
 //	                                k = 0 proposer (block, payload envelope)    planned
 //	                                k = 1 proposer preferences                  just in time
 //	                                k = 2 PTC                                   planned
 //	                                k = 3 aggregate                             planned, gasper-v0 only
-//	                                k = 4 orbit attestation                     planned, orbit-v0 only
+//	                                k = 4 orbit attestation                     planned, orbit-v0 only, off
+//	                                                                            by default
 //
-// pq-orbit has two attesting roles. A core validator attests every epoch at epoch-indexed leaves, as in gasper-v0. An
-// orbit validator attests only in the epochs it is drawn into the orbit, known two epochs ahead, so its attestations are
-// the planned class 4. pq-orbit has no aggregation, so orbit-v0 has no aggregate class.
+// pq-orbit has two attesting roles: a core validator attests every epoch, an orbit validator only in the epochs it is
+// drawn into the orbit. A validator moves between them as the core changes, so the role describes it when the key is
+// made. Every orbit-v0 key, of either role, has the epoch-indexed attestation window, and a validator signs an epoch's
+// leaf only when it is selected to attest: promotions and demotions need nothing else. The counted attestation class 4
+// stays in the layout but is off by default. PTC has its own default size (DefaultPTCLeaves), as pq-orbit caps the
+// attesters of an epoch. pq-orbit has no aggregation, so orbit-v0 has no aggregate class.
+//
+// A leaf guard keeps one record per partition of the key's leaves (Partitions): the ranges split at the regions above,
+// whatever the canonical form merges, so the window or recovery fence of one class never moves another.
 //
 // A rare duty takes the next leaf of its class: base + counter. Planned classes take their leaves from the canonical
 // plan of the duties of a planning period (Layout.Plan); the just-in-time class (proposer preferences) takes them in
@@ -95,13 +102,30 @@ func DefaultClassLeaves(lifetimeEpochs uint64) uint32 {
 	}
 }
 
-// Role is the attesting role of a validator under pq-orbit (orbit-v0); empty for gasper-v0.
+// DefaultPTCLeaves returns the default count of leaves of the PTC class of an orbit-v0 key of lifetimeEpochs: the next
+// power of two of ceil(lifetime / 8), from MinClassLeaves to ClassRegion. pq-orbit caps the attesters of an epoch at
+// 8,192, 256 a slot, and a slot's PTC takes at most 32 distinct seats from them, so an attester expects at most one PTC
+// duty in 8 epochs: 2,048 leaves for DevnetLifetimeEpochs, 32,768 for 3 years. gasper-v0 keeps DefaultClassLeaves.
+func DefaultPTCLeaves(lifetimeEpochs uint64) uint32 {
+	expected := lifetimeEpochs/8 + min(lifetimeEpochs%8, 1)
+
+	switch {
+	case expected <= uint64(MinClassLeaves):
+		return MinClassLeaves
+	case expected >= uint64(ClassRegion):
+		return ClassRegion
+	default:
+		return 1 << bits.Len32(uint32(expected)-1)
+	}
+}
+
+// Role is the attesting role of a validator under pq-orbit (orbit-v0) when its key is made; empty for gasper-v0.
 type Role string
 
 const (
-	// RoleCore attests every epoch: epoch-indexed attestation leaves.
+	// RoleCore attests every epoch.
 	RoleCore Role = "core"
-	// RoleOrbit attests in the epochs of its orbit, known two epochs ahead: the planned attestation class.
+	// RoleOrbit attests in the epochs of its orbit, known two epochs ahead. Its key has the same epoch window.
 	RoleOrbit Role = "orbit"
 )
 
@@ -204,19 +228,18 @@ type Counters [NumClasses]uint32
 type Layout struct {
 	// Name is GasperV0 or OrbitV0.
 	Name string
-	// Role is the attesting role of the validator under orbit-v0, empty under gasper-v0.
+	// Role is the attesting role of the validator under orbit-v0 when the key is made, empty under gasper-v0.
 	Role        Role
 	AnchorEpoch uint64
-	// ClassLeaves is the count of leaves of each class of the key but the orbit attestations.
-	ClassLeaves uint32
-	// OrbitAttestationLeaves is the count of leaves of the orbit attestation class that a key covers.
-	OrbitAttestationLeaves uint32
+	// ClassLeaves holds the count of leaves of each class that a key covers, in the order of AllClasses.
+	ClassLeaves [NumClasses]uint32
 	// Classes holds whether a key covers each class, in the order of AllClasses.
 	Classes [NumClasses]bool
 }
 
 // New returns the layout of name (GasperV0, or OrbitV0 with a role) from the anchor epoch, with its default classes
-// and, for each, the default leaves of a key of lifetimeEpochs (DefaultClassLeaves).
+// and, for each, the default leaves of a key of lifetimeEpochs (DefaultClassLeaves, and DefaultPTCLeaves for the PTC
+// class of orbit-v0).
 func New(name string, role Role, anchorEpoch, lifetimeEpochs uint64) (Layout, error) {
 	switch name {
 	case GasperV0:
@@ -231,16 +254,18 @@ func New(name string, role Role, anchorEpoch, lifetimeEpochs uint64) (Layout, er
 		return Layout{}, errors.New("unknown leaf layout, expected gasper-v0 or orbit-v0", z.Str("layout", name))
 	}
 
-	leaves := DefaultClassLeaves(lifetimeEpochs)
 	l := Layout{
-		Name:                   name,
-		Role:                   role,
-		AnchorEpoch:            anchorEpoch,
-		ClassLeaves:            leaves,
-		OrbitAttestationLeaves: leaves,
+		Name:        name,
+		Role:        role,
+		AnchorEpoch: anchorEpoch,
 	}
 	for _, class := range AllClasses {
+		l.ClassLeaves[class] = DefaultClassLeaves(lifetimeEpochs)
 		l.Classes[class] = l.defaultClass(class)
+	}
+
+	if name == OrbitV0 {
+		l.ClassLeaves[ClassPTC] = DefaultPTCLeaves(lifetimeEpochs)
 	}
 
 	return l, nil
@@ -266,19 +291,14 @@ func (l Layout) allows(class RareClass) bool {
 	}
 }
 
-// defaultClass returns true if the layout has the class by default: the attestation class only for the orbit role.
+// defaultClass returns true if the layout has the class by default: every class it allows but the counted orbit
+// attestations.
 func (l Layout) defaultClass(class RareClass) bool {
-	return l.allows(class) && (class != ClassAttestation || l.orbit())
+	return l.allows(class) && class != ClassAttestation
 }
 
-// orbit returns true for an orbit validator of orbit-v0.
-func (l Layout) orbit() bool {
-	return l.Name == OrbitV0 && l.Role == RoleOrbit
-}
-
-// WithClasses returns the layout with classLeaves leaves (a power of two up to ClassRegion) for each of classes. The
-// attestation class of an orbit validator is mandatory, a core validator of orbit-v0 may add it for a move to the
-// orbit, and a class that the layout does not have is refused.
+// WithClasses returns the layout with classLeaves leaves (a power of two up to ClassRegion) for each of classes, the
+// orbit attestation class among them, and no other class. A class that the layout does not have is refused.
 func (l Layout) WithClasses(classLeaves uint32, classes ...RareClass) (Layout, error) {
 	if bits.OnesCount32(classLeaves) != 1 || classLeaves > ClassRegion {
 		return Layout{}, errors.New("the leaves of a class are a power of two up to 2^16", z.U64("class_leaves", uint64(classLeaves)))
@@ -290,19 +310,22 @@ func (l Layout) WithClasses(classLeaves uint32, classes ...RareClass) (Layout, e
 		}
 	}
 
-	l.ClassLeaves = classLeaves
 	for _, class := range AllClasses {
-		l.Classes[class] = slices.Contains(classes, class) || (l.orbit() && class == ClassAttestation)
+		l.Classes[class] = slices.Contains(classes, class)
+		if l.Classes[class] {
+			l.ClassLeaves[class] = classLeaves
+		}
 	}
 
 	return l, nil
 }
 
-// WithClassLeaves returns the layout with its classes and classLeaves leaves (a power of two up to ClassRegion; 0 keeps
-// the leaves of the layout, by default those of its lifetime) for each but the orbit attestations.
+// WithClassLeaves returns the layout with its classes and classLeaves leaves (a power of two up to ClassRegion)
+// for every class of the key, the orbit attestation class too; 0 keeps the leaves of the layout, by default those of
+// its lifetime.
 func (l Layout) WithClassLeaves(classLeaves uint32) (Layout, error) {
 	if classLeaves == 0 {
-		classLeaves = l.ClassLeaves
+		return l, nil
 	}
 
 	var classes []RareClass
@@ -316,14 +339,19 @@ func (l Layout) WithClassLeaves(classLeaves uint32) (Layout, error) {
 	return l.WithClasses(classLeaves, classes...)
 }
 
-// WithOrbitAttestationLeaves returns the layout with leaves leaves of the orbit attestation class in a key, 1 to
-// ClassRegion.
-func (l Layout) WithOrbitAttestationLeaves(leaves uint32) (Layout, error) {
+// WithClassSize returns the layout with the class covered by leaves leaves, 1 to ClassRegion, the other classes as
+// they are. A class that the layout does not have is refused.
+func (l Layout) WithClassSize(class RareClass, leaves uint32) (Layout, error) {
 	if leaves == 0 || leaves > ClassRegion {
-		return Layout{}, errors.New("the orbit attestation leaves are 1 to 2^16", z.U64("leaves", uint64(leaves)))
+		return Layout{}, errors.New("the leaves of a class are 1 to 2^16", z.U64("leaves", uint64(leaves)))
 	}
 
-	l.OrbitAttestationLeaves = leaves
+	if !l.allows(class) {
+		return Layout{}, errors.New("the layout has no such class", z.Str("layout", l.Name), z.Str("class", class.String()))
+	}
+
+	l.ClassLeaves[class] = leaves
+	l.Classes[class] = true
 
 	return l, nil
 }
@@ -356,13 +384,9 @@ func (l Layout) OneOffLeaf(counter uint32) (uint32, error) {
 	return PoPLeaf + 1 + counter, nil
 }
 
-// AttestationLeaf returns the leaf of the attestation of an epoch, below the rare-duty regions. An orbit validator has
-// none: its attestations are the planned ClassAttestation.
+// AttestationLeaf returns the leaf of the attestation of an epoch, below the rare-duty regions, for every layout and
+// role: under orbit-v0 a validator signs at it only in the epochs that it is selected to attest.
 func (l Layout) AttestationLeaf(epoch uint64) (uint32, error) {
-	if l.orbit() {
-		return 0, errors.New("an orbit validator attests from the planned attestation class")
-	}
-
 	return l.epochLeaf(epoch)
 }
 
@@ -379,13 +403,13 @@ func (l Layout) epochLeaf(epoch uint64) (uint32, error) {
 	return AttestationBase + uint32(since), nil
 }
 
-// limit returns the count of leaves of the class that a key covers.
-func (l Layout) limit(class RareClass) uint32 {
-	if class == ClassAttestation {
-		return l.OrbitAttestationLeaves
+// Limit returns the count of leaves of the class that a key covers, if it covers the class.
+func (l Layout) Limit(class RareClass) uint32 {
+	if class >= NumClasses {
+		return 0
 	}
 
-	return l.ClassLeaves
+	return l.ClassLeaves[class]
 }
 
 // RareLeaf returns the leaf of the duty of a class that takes the counter value counter, within the leaves of the
@@ -395,7 +419,7 @@ func (l Layout) RareLeaf(class RareClass, counter uint32) (uint32, error) {
 		return 0, errors.New("the key has no such class", z.Str("class", class.String()))
 	}
 
-	if counter >= l.limit(class) {
+	if counter >= l.Limit(class) {
 		return 0, errors.New("the class has used all its leaves; rotate the key", z.Str("class", class.String()))
 	}
 
@@ -403,8 +427,8 @@ func (l Layout) RareLeaf(class RareClass, counter uint32) (uint32, error) {
 }
 
 // KeyRanges returns the leaves that a key of lifetime epochs from startEpoch covers: the one-off leaves, the
-// attestation leaves of its epochs (none for an orbit validator) and the first leaves of the region of each class of
-// the key, canonical (sorted and merged).
+// attestation leaves of its epochs and the first leaves of the region of each class of the key, canonical (sorted and
+// merged).
 func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 	if lifetime == 0 {
 		return nil, errors.New("the lifetime is at least one epoch")
@@ -424,14 +448,11 @@ func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 		return nil, err
 	}
 
-	ranges := []Range{{PoPLeaf, l.OneOffEnd() - 1}}
-	if !l.orbit() {
-		ranges = append(ranges, Range{first, last})
-	}
+	ranges := []Range{{PoPLeaf, l.OneOffEnd() - 1}, {first, last}}
 
 	for _, class := range AllClasses {
 		if l.HasClass(class) {
-			ranges = append(ranges, Range{class.Base(), class.Base() + l.limit(class) - 1})
+			ranges = append(ranges, Range{class.Base(), class.Base() + l.Limit(class) - 1})
 		}
 	}
 
@@ -493,24 +514,97 @@ func compareDuties(a, b Duty) int {
 	}
 }
 
-// WithinRegion returns true if the range lies within one region of the layout: the one-off leaves, the attestation
-// region (not for an orbit validator), or the region of one class of the layout.
-func (l Layout) WithinRegion(r Range) bool {
-	if r.First > r.Last {
-		return false
+// regionBoundaries are the boundaries of the logical regions of the layouts: the start of the attestation region, of
+// each class region and the end of the last one. Below the first are the one-offs.
+func regionBoundaries() []uint64 {
+	resp := []uint64{uint64(AttestationBase)}
+	for k := range uint64(NumClasses + 1) {
+		resp = append(resp, uint64(RareBase)+k*uint64(ClassRegion))
 	}
 
-	switch {
-	case r.Last < l.OneOffEnd():
-		return true
-	case r.First >= AttestationBase && r.Last < RareBase:
-		return !l.orbit()
-	case r.First >= RareBase:
-		class := RareClass((r.First - RareBase) / ClassRegion)
-		return class < NumClasses && l.allows(class) && class == RareClass((r.Last-RareBase)/ClassRegion)
-	default:
-		return false
+	return resp
+}
+
+// Partitions returns the leaves of the ranges partitioned by logical region: each range split at every region boundary
+// inside it, so a partition never spans the one-offs, the attestation region or two classes, whatever the canonical
+// form merges. Two adjacent full classes are one range of a key and two partitions. The tlxmss leaf guard keeps one
+// record per partition. Ascending for canonical ranges.
+func Partitions(ranges []Range) []Range {
+	var resp []Range
+
+	for _, r := range ranges {
+		start := uint64(r.First)
+		for _, b := range regionBoundaries() {
+			if b > uint64(r.First) && b <= uint64(r.Last) {
+				resp = append(resp, Range{First: uint32(start), Last: uint32(b - 1)})
+				start = b
+			}
+		}
+
+		resp = append(resp, Range{First: uint32(start), Last: r.Last})
 	}
+
+	return resp
+}
+
+// CheckKeyRanges returns an error unless the leaves of the ranges fit the regions of the layouts, the check before a key
+// is generated: every partition lies in one region, the one-offs start at the proof of possession and end below
+// GasperOneOffEnd, a class partition starts at the base of its class (a counter takes leaves from the base), and no
+// leaf lies between the regions or past the last class. It mirrors tlxmss layout::check_key_ranges.
+func CheckKeyRanges(ranges []Range) error {
+	for _, p := range Partitions(ranges) {
+		refuse := func(why string) error {
+			return errors.New("leaf range "+why, z.U64("first", uint64(p.First)), z.U64("last", uint64(p.Last)))
+		}
+
+		switch {
+		case p.First > p.Last:
+			return refuse("is empty")
+		case p.Last < AttestationBase:
+			if p.First != PoPLeaf || p.Last >= GasperOneOffEnd {
+				return refuse("is not a prefix of the one-off leaves")
+			}
+		case p.First >= AttestationBase && p.Last < RareBase:
+			// Any epochs of the attestation region.
+		case p.First >= RareBase:
+			class := (p.First - RareBase) / ClassRegion
+			if class >= NumClasses {
+				return refuse("is past the class regions")
+			}
+
+			if p.First != RareBase+class*ClassRegion {
+				return refuse("does not start at the base of its class")
+			}
+		default:
+			return refuse("is outside the regions of the layouts")
+		}
+	}
+
+	return nil
+}
+
+// CheckRanges returns an error unless the ranges fit the regions of the layouts (CheckKeyRanges) and each partition
+// lies in a region that the layout has: the one-offs below its one-off end, the attestation region, or one of its
+// classes.
+func (l Layout) CheckRanges(ranges []Range) error {
+	if err := CheckKeyRanges(ranges); err != nil {
+		return err
+	}
+
+	for _, p := range Partitions(ranges) {
+		switch {
+		case p.Last < AttestationBase:
+			if p.Last >= l.OneOffEnd() {
+				return errors.New("leaf range past the one-offs of the layout", z.Str("layout", l.ID()), z.U64("last", uint64(p.Last)))
+			}
+		case p.First >= RareBase:
+			if class := RareClass((p.First - RareBase) / ClassRegion); !l.allows(class) {
+				return errors.New("leaf range of a class the layout does not have", z.Str("layout", l.ID()), z.Str("class", class.String()))
+			}
+		}
+	}
+
+	return nil
 }
 
 // Range is an inclusive range of leaves.

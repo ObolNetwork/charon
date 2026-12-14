@@ -3,6 +3,7 @@
 package dvlayout_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -136,13 +137,50 @@ func TestDefaultClassLeaves(t *testing.T) {
 	}
 
 	l := dvlayout.NewGasperV0(anchor, dvlayout.DevnetLifetimeEpochs)
-	require.EqualValues(t, 1_024, l.ClassLeaves)
-	require.EqualValues(t, 1_024, l.OrbitAttestationLeaves)
+	require.Equal(t, [dvlayout.NumClasses]uint32{1_024, 1_024, 1_024, 1_024, 1_024}, l.ClassLeaves)
 
 	// 0 keeps the leaves of the lifetime.
 	kept, err := l.WithClassLeaves(0)
 	require.NoError(t, err)
-	require.EqualValues(t, 1_024, kept.ClassLeaves)
+	require.Equal(t, l, kept)
+}
+
+// TestDefaultPTCLeaves pins the vectors of the tlxmss default PTC leaves of orbit-v0 (src/layout.rs).
+func TestDefaultPTCLeaves(t *testing.T) {
+	for _, tc := range []struct {
+		lifetime uint64
+		leaves   uint32
+	}{
+		{0, 256},
+		{2_048, 256},
+		{2_049, 512},
+		{dvlayout.DevnetLifetimeEpochs, 2_048},
+		{16_384, 2_048},
+		{16_385, 4_096},
+		{dvlayout.MainnetLifetimeEpochs, 32_768},
+		{math.MaxUint64, 65_536},
+	} {
+		require.Equal(t, tc.leaves, dvlayout.DefaultPTCLeaves(tc.lifetime), "lifetime %d", tc.lifetime)
+	}
+
+	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, dvlayout.DevnetLifetimeEpochs)
+	require.NoError(t, err)
+	require.EqualValues(t, 2_048, orbit.Limit(dvlayout.ClassPTC))
+	require.EqualValues(t, 1_024, dvlayout.NewGasperV0(anchor, dvlayout.DevnetLifetimeEpochs).Limit(dvlayout.ClassPTC))
+
+	// The class override covers every class of the key, the counted attestations too; PTC can then be sized alone.
+	counted, err := orbit.WithClasses(1<<10, dvlayout.ClassProposer, dvlayout.ClassPTC, dvlayout.ClassAttestation)
+	require.NoError(t, err)
+	wide, err := counted.WithClassLeaves(1 << 12)
+	require.NoError(t, err)
+	require.Equal(t, [dvlayout.NumClasses]uint32{1 << 12, 1_024, 1 << 12, 1_024, 1 << 12}, wide.ClassLeaves)
+	sized, err := wide.WithClassSize(dvlayout.ClassPTC, 3_000)
+	require.NoError(t, err)
+	require.EqualValues(t, 3_000, sized.Limit(dvlayout.ClassPTC))
+	_, err = wide.WithClassSize(dvlayout.ClassAggregate, 8)
+	require.Error(t, err)
+	_, err = wide.WithClassSize(dvlayout.ClassPTC, 0)
+	require.Error(t, err)
 }
 
 // TestLeafCounts gives the leaves of a 3-year and of an 8-week (devnet) key of each layout at the default class size
@@ -161,10 +199,10 @@ func TestLeafCounts(t *testing.T) {
 	}{
 		{dvlayout.GasperV0, "", life, 312_336},
 		{dvlayout.GasperV0, "", devnet, 16_952},
-		{dvlayout.OrbitV0, dvlayout.RoleCore, life, 16 + 246_544 + 3*16_384},
-		{dvlayout.OrbitV0, dvlayout.RoleCore, devnet, 16 + 12_600 + 3*1_024},
-		{dvlayout.OrbitV0, dvlayout.RoleOrbit, life, 16 + 4*16_384},
-		{dvlayout.OrbitV0, dvlayout.RoleOrbit, devnet, 16 + 4*1_024},
+		{dvlayout.OrbitV0, dvlayout.RoleCore, life, 312_096},
+		{dvlayout.OrbitV0, dvlayout.RoleCore, devnet, 16_712},
+		{dvlayout.OrbitV0, dvlayout.RoleOrbit, life, 16 + 246_544 + 2*16_384 + 32_768},
+		{dvlayout.OrbitV0, dvlayout.RoleOrbit, devnet, 16 + 12_600 + 2*1_024 + 2_048},
 	} {
 		l, err := dvlayout.New(tc.name, tc.role, anchor, tc.lifetime)
 		require.NoError(t, err)
@@ -276,7 +314,8 @@ func TestOrbitCore(t *testing.T) {
 	require.NoError(t, err)
 
 	a := dvlayout.AttestationBase + 1000
-	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63), class(0), class(1), class(2)}, ranges)
+	ptc := r(dvlayout.ClassPTC.Base(), dvlayout.ClassPTC.Base()+1<<15-1)
+	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63), class(0), class(1), ptc}, ranges)
 
 	leaf, err := l.AttestationLeaf(anchor + 1000)
 	require.NoError(t, err)
@@ -309,7 +348,7 @@ func TestOrbitCore(t *testing.T) {
 		require.True(t, dvlayout.Contains(ranges, al.Leaf))
 	}
 
-	// A core key that may drop to the orbit covers both attestation schemes.
+	// A key may cover both attestation schemes.
 	both, err := l.WithClasses(1<<14, dvlayout.ClassProposer, dvlayout.ClassPreferences, dvlayout.ClassPTC, dvlayout.ClassAttestation)
 	require.NoError(t, err)
 
@@ -326,30 +365,45 @@ func TestOrbitCore(t *testing.T) {
 	require.True(t, dvlayout.Contains(ranges, planned[0].Leaf))
 }
 
-// TestOrbitOrbit: an orbit validator of orbit-v0 has no epoch-indexed attestation leaf: its attestations take the next
-// leaves of the planned attestation class, one per planned epoch, canonically, up to OrbitAttestationLeaves. Here an
-// 8-week devnet key.
+// TestOrbitOrbit: every orbit-v0 key has the epoch window whatever its role at generation, so a promoted or demoted
+// validator signs at the same leaves; the counted attestation class is off by default and an override covers it.
 func TestOrbitOrbit(t *testing.T) {
+	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
+	require.NoError(t, err)
 	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor, life)
 	require.NoError(t, err)
-	l, err = l.WithOrbitAttestationLeaves(1000)
-	require.NoError(t, err)
 
-	_, err = l.AttestationLeaf(anchor)
+	coreRanges, err := core.KeyRanges(anchor, 100)
+	require.NoError(t, err)
+	orbitRanges, err := l.KeyRanges(anchor, 100)
+	require.NoError(t, err)
+	require.Equal(t, coreRanges, orbitRanges)
+
+	leaf, err := l.AttestationLeaf(anchor + 7)
+	require.NoError(t, err)
+	require.Equal(t, dvlayout.AttestationBase+7, leaf)
+	require.False(t, l.HasClass(dvlayout.ClassAttestation))
+	_, err = l.RareLeaf(dvlayout.ClassAttestation, 0)
 	require.Error(t, err)
 
-	ranges, err := l.KeyRanges(anchor+5000, dvlayout.DevnetLifetimeEpochs)
+	counted, err := l.WithClasses(1<<10, dvlayout.ClassProposer, dvlayout.ClassPTC, dvlayout.ClassAttestation)
+	require.NoError(t, err)
+	counted, err = counted.WithClassSize(dvlayout.ClassAttestation, 1000)
+	require.NoError(t, err)
+
+	ranges, err := counted.KeyRanges(anchor+5000, 64)
 	require.NoError(t, err)
 
 	o := dvlayout.ClassAttestation.Base()
+	a := dvlayout.AttestationBase + 5000
+	prefix := func(base uint32) dvlayout.Range { return r(base, base+1<<10-1) }
 	require.Equal(t, dvlayout.RareBase+4<<16, o)
-	require.Equal(t, []dvlayout.Range{r(0, 15), class(0), class(1), class(2), r(o, o+999)}, ranges)
-	require.EqualValues(t, 16+3*(1<<14)+1000, dvlayout.Count(ranges))
+	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63), prefix(dvlayout.RareBase), prefix(dvlayout.ClassPTC.Base()), r(o, o+999)}, ranges)
 
 	// The orbit of epochs 7 and 9, learned two epochs ahead in any order, with a PTC seat: one leaf each.
 	attest := func(epoch uint64) dvlayout.Duty { return duty(dvlayout.DutyAttestation, 32*epoch) }
 
-	planned, counters, err := l.Plan(dvlayout.Counters{0, 0, 0, 0, 4}, []dvlayout.Duty{attest(9), duty(dvlayout.DutyPTC, 300), attest(7)})
+	planned, counters, err := counted.Plan(dvlayout.Counters{0, 0, 0, 0, 4}, []dvlayout.Duty{attest(9), duty(dvlayout.DutyPTC, 300), attest(7)})
 	require.NoError(t, err)
 	require.Equal(t, []dvlayout.Allocated{
 		{attest(7), o + 4},
@@ -358,36 +412,13 @@ func TestOrbitOrbit(t *testing.T) {
 	}, planned)
 	require.Equal(t, dvlayout.Counters{0, 0, 1, 0, 6}, counters)
 
-	for _, al := range planned {
-		require.True(t, dvlayout.Contains(ranges, al.Leaf))
-	}
-
 	// The class refuses once it has used its leaves.
-	leaf, err := l.RareLeaf(dvlayout.ClassAttestation, 999)
+	leaf, err = counted.RareLeaf(dvlayout.ClassAttestation, 999)
 	require.NoError(t, err)
 	require.Equal(t, o+999, leaf)
-	_, err = l.RareLeaf(dvlayout.ClassAttestation, 1000)
+	_, err = counted.RareLeaf(dvlayout.ClassAttestation, 1000)
 	require.Error(t, err)
-	_, _, err = l.Plan(dvlayout.Counters{0, 0, 0, 0, 1000}, []dvlayout.Duty{attest(20)})
-	require.Error(t, err)
-	_, _, err = l.Allocate(counters, []dvlayout.Duty{attest(10)})
-	require.Error(t, err)
-	_, _, err = l.Plan(counters, []dvlayout.Duty{duty(dvlayout.DutyAggregate, 300)})
-	require.Error(t, err)
-
-	// The attestation class stays with a smaller choice of the other classes.
-	small, err := l.WithClasses(1<<10, dvlayout.ClassProposer)
-	require.NoError(t, err)
-	require.True(t, small.HasClass(dvlayout.ClassAttestation))
-	require.False(t, small.HasClass(dvlayout.ClassPTC))
-
-	ranges, err = small.KeyRanges(anchor, 100)
-	require.NoError(t, err)
-	require.Equal(t, []dvlayout.Range{r(0, 15), r(dvlayout.RareBase, dvlayout.RareBase+1<<10-1), r(o, o+999)}, ranges)
-
-	_, err = l.WithOrbitAttestationLeaves(0)
-	require.Error(t, err)
-	_, err = l.WithOrbitAttestationLeaves(dvlayout.ClassRegion + 1)
+	_, _, err = counted.Allocate(counters, []dvlayout.Duty{attest(10)})
 	require.Error(t, err)
 }
 
@@ -409,38 +440,48 @@ func r(first, last uint32) dvlayout.Range {
 	return dvlayout.Range{First: first, Last: last}
 }
 
-func TestWithinRegion(t *testing.T) {
-	g := dvlayout.NewGasperV0(anchor, life)
-	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
+// TestPartitionsAndCheckRanges: the partitions of a key follow the regions whatever the canonical form merges, as the
+// tlxmss leaf guard keeps them, and the check before key generation refuses ranges that do not fit the regions.
+func TestPartitionsAndCheckRanges(t *testing.T) {
+	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0, dvlayout.DevnetLifetimeEpochs)
 	require.NoError(t, err)
-	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor, life)
+	full, err := core.WithClasses(dvlayout.ClassRegion, dvlayout.ClassProposer, dvlayout.ClassPreferences, dvlayout.ClassPTC)
 	require.NoError(t, err)
 
+	ranges, err := full.KeyRanges(0, dvlayout.DevnetLifetimeEpochs)
+	require.NoError(t, err)
+	require.Len(t, ranges, 3)
+
+	region := func(k uint32) dvlayout.Range {
+		return r(dvlayout.RareBase+k*dvlayout.ClassRegion, dvlayout.RareBase+(k+1)*dvlayout.ClassRegion-1)
+	}
+	require.Equal(t, []dvlayout.Range{
+		r(0, 15), r(dvlayout.AttestationBase, dvlayout.AttestationBase+12_599), region(0), region(1), region(2),
+	}, dvlayout.Partitions(ranges))
+	require.NoError(t, full.CheckRanges(ranges))
+
+	g := dvlayout.NewGasperV0(anchor, life)
 	agg, att := dvlayout.ClassAggregate.Base(), dvlayout.ClassAttestation.Base()
 
 	for _, tc := range []struct {
 		layout dvlayout.Layout
-		r      dvlayout.Range
-		want   bool
+		ranges []dvlayout.Range
+		ok     bool
 	}{
-		{g, r(0, 255), true},
-		{g, r(0, 256), false},
-		{g, r(dvlayout.AttestationBase, dvlayout.RareBase-1), true},
-		{g, r(dvlayout.AttestationBase, dvlayout.RareBase), false},
-		{g, r(dvlayout.ClassPTC.Base(), dvlayout.ClassPTC.Base()+10), true},
-		{g, r(dvlayout.ClassPTC.Base(), agg), false},
-		{g, r(256, 256), false},
-		{g, r(agg, agg+10), true},
-		{g, r(att, att+10), false},
-		{core, r(0, 15), true},
-		{core, r(0, 16), false},
-		{core, r(dvlayout.AttestationBase, dvlayout.AttestationBase+10), true},
-		{core, r(agg, agg+10), false},
-		{core, r(att, att+10), true},
-		{orbit, r(dvlayout.AttestationBase, dvlayout.AttestationBase+10), false},
-		{orbit, r(att, att+10), true},
-		{orbit, r(att+dvlayout.ClassRegion, att+dvlayout.ClassRegion), false},
+		{g, []dvlayout.Range{r(0, 255)}, true},
+		{g, []dvlayout.Range{r(0, 256)}, false},
+		{g, []dvlayout.Range{r(1, 255)}, false},
+		{g, []dvlayout.Range{r(dvlayout.AttestationBase, dvlayout.RareBase-1)}, true},
+		{g, []dvlayout.Range{r(dvlayout.ClassPTC.Base(), agg+10)}, true}, // A full PTC class and an aggregate prefix.
+		{g, []dvlayout.Range{r(dvlayout.ClassPTC.Base()+5, agg+10)}, false},
+		{g, []dvlayout.Range{r(256, 256)}, false},
+		{g, []dvlayout.Range{r(att, att+10)}, false},
+		{core, []dvlayout.Range{r(0, 16)}, false},
+		{core, []dvlayout.Range{r(agg, agg+10)}, false},
+		{core, []dvlayout.Range{r(att, att+10)}, true},
+		{core, []dvlayout.Range{r(att+dvlayout.ClassRegion, att+dvlayout.ClassRegion)}, false},
 	} {
-		require.Equal(t, tc.want, tc.layout.WithinRegion(tc.r), "%s %s %v", tc.layout.Name, tc.layout.Role, tc.r)
+		err := tc.layout.CheckRanges(tc.ranges)
+		require.Equal(t, tc.ok, err == nil, "%s %v: %v", tc.layout.Name, tc.ranges, err)
 	}
 }

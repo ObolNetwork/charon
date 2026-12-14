@@ -116,15 +116,22 @@ func TestKeyRanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+3<<16, 1<<30+3<<16)}, ranges)
 
-	// orbit-v0: 15 one-offs and no aggregate class; an orbit validator has a planned attestation class and no
-	// epoch-indexed leaves. Its orbit attestations keep the default of the lifetime, the least (256) for 4 epochs.
-	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleCore, LifetimeEpochs: 4, ClassLeaves: 1}, def)
-	require.NoError(t, err)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
+	// orbit-v0: 15 one-offs and no aggregate class; both roles have the epoch window and no counted attestation
+	// class. The class override covers every class, PTC too; --pq-ptc-leaves then sizes PTC alone.
+	for _, role := range []dvlayout.Role{dvlayout.RoleCore, dvlayout.RoleOrbit} {
+		ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: role, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+		require.NoError(t, err)
+		require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
+	}
 
-	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleOrbit, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleCore, LifetimeEpochs: 4, ClassLeaves: 1, PTCLeaves: 3}, def)
 	require.NoError(t, err)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+4<<16, 1<<30+4<<16+255)}, ranges)
+	require.Equal(t, lr(1<<30+2<<16, 1<<30+2<<16+2), ranges[len(ranges)-1])
+
+	// The default devnet orbit-v0 key: PTC at its own size (2,048).
+	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleCore, LifetimeEpochs: dvlayout.DevnetLifetimeEpochs}, def)
+	require.NoError(t, err)
+	require.EqualValues(t, 16+12_600+2*1_024+2_048, dvlayout.Count(ranges))
 
 	// The devnet lifetime of a gasper-v0 key at the default class leaves of that lifetime (1,024), and at 2^14.
 	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: dvlayout.DevnetLifetimeEpochs}, def)

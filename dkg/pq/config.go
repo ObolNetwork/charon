@@ -45,7 +45,7 @@ type Config struct {
 	Leaves uint32
 	// Layout is the leaf layout of the keys: empty for the first Leaves leaves, or dvlayout.GasperV0 or
 	// dvlayout.OrbitV0, whose key covers the one-off leaves, the attestation leaves of LifetimeEpochs epochs from
-	// StartEpoch (not for the orbit role) and ClassLeaves leaves of each class of the layout.
+	// StartEpoch (both orbit-v0 roles) and the leaves of each class of the layout.
 	Layout string
 	// Role is the attesting role of the validators under orbit-v0: dvlayout.RoleCore or dvlayout.RoleOrbit.
 	Role dvlayout.Role
@@ -56,9 +56,12 @@ type Config struct {
 	// LifetimeEpochs is the number of epochs of the key's attestation window: dvlayout.MainnetLifetimeEpochs (about 3
 	// years) or dvlayout.DevnetLifetimeEpochs (about 8 weeks) are the usual ones.
 	LifetimeEpochs uint64
-	// ClassLeaves is the number of leaves of each rare-duty class, a power of two; 0 is the default of the lifetime
-	// (dvlayout.DefaultClassLeaves: 16,384 for 3 years, 1,024 for the devnet lifetime).
+	// ClassLeaves is the number of leaves of every class of the key, the counted orbit attestations too, a power of
+	// two; 0 keeps the defaults of the lifetime (dvlayout.DefaultClassLeaves: 16,384 for 3 years, 1,024 for the devnet
+	// lifetime; dvlayout.DefaultPTCLeaves for the PTC class of orbit-v0).
 	ClassLeaves uint32
+	// PTCLeaves overrides the leaves of the PTC class after ClassLeaves when non-zero, 1 to 2^16.
+	PTCLeaves uint32
 	// BatchesInFlight bounds the tlxmss batches in flight of a ceremony.
 	BatchesInFlight int
 	// VRFSlots is the number of VRF slots of each key, 0 for none.
@@ -124,7 +127,18 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 		start = max(start, conf.AnchorEpoch)
 	}
 
-	return layout.KeyRanges(start, conf.LifetimeEpochs)
+	ranges, err := layout.KeyRanges(start, conf.LifetimeEpochs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Refuse ranges that do not fit the layout's regions before any key is generated, with the check that the
+	// signer's leaf guard and the pinned component apply.
+	if err := layout.CheckRanges(ranges); err != nil {
+		return nil, err
+	}
+
+	return ranges, nil
 }
 
 // newLayout returns the layout of the flags: its name, role and anchor epoch, and its class leaves (by default those
@@ -138,6 +152,13 @@ func newLayout(conf Config) (dvlayout.Layout, error) {
 	layout, err = layout.WithClassLeaves(conf.ClassLeaves)
 	if err != nil {
 		return dvlayout.Layout{}, errors.Wrap(err, "--pq-class-leaves")
+	}
+
+	if conf.PTCLeaves != 0 {
+		layout, err = layout.WithClassSize(dvlayout.ClassPTC, conf.PTCLeaves)
+		if err != nil {
+			return dvlayout.Layout{}, errors.Wrap(err, "--pq-ptc-leaves")
+		}
 	}
 
 	return layout, nil
