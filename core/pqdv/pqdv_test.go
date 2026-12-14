@@ -39,6 +39,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/cluster"
@@ -700,16 +701,36 @@ func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.Atte
 	return body.Data, sels[0]
 }
 
-// partial computes the round-2 partial of the attestation for the selection: as many quorums as fit, in order.
+// partials computes the round-2 partials of the attestation for every listed quorum, in the listed order: as many
+// quorums as fit in each partial, the rest in supplementary partials, all sent at once.
+func (vc *mockVC) partials(ctx context.Context, data eth2p0.AttestationData, sel headerSelection) ([][]byte, error) {
+	vc.t.Helper()
+
+	return vc.partialsOf(ctx, data, sel, func(uint16) bool { return true })
+}
+
+// partial computes the first round-2 partial of the attestation for the selection: as many quorums as fit, in order.
 func (vc *mockVC) partial(ctx context.Context, data eth2p0.AttestationData, sel headerSelection) ([]byte, error) {
 	vc.t.Helper()
 
 	return vc.partialOf(ctx, data, sel, func(uint16) bool { return true })
 }
 
-// partialOf computes the round-2 partial of the attestation for the listed quorums that include accepts: as many as
-// fit, in order.
+// partialOf computes the first round-2 partial of the attestation for the listed quorums that include accepts.
 func (vc *mockVC) partialOf(ctx context.Context, data eth2p0.AttestationData, sel headerSelection, include func(uint16) bool) ([]byte, error) {
+	vc.t.Helper()
+
+	all, err := vc.partialsOf(ctx, data, sel, include)
+	if err != nil {
+		return nil, err
+	}
+
+	return all[0], nil
+}
+
+// partialsOf computes the round-2 partials of the attestation for the listed quorums that include accepts, in order:
+// as many as fit in each partial.
+func (vc *mockVC) partialsOf(ctx context.Context, data eth2p0.AttestationData, sel headerSelection, include func(uint16) bool) ([][]byte, error) {
 	vc.t.Helper()
 
 	leaf, err := strconv.ParseUint(sel.Leaf, 10, 32)
@@ -722,7 +743,26 @@ func (vc *mockVC) partialOf(ctx context.Context, data eth2p0.AttestationData, se
 	root, err := vc.cluster.signingRoot(ctx, data)
 	require.NoError(vc.t, err)
 
-	p := pqdv.Partial{Operator: vc.signer.Index(), Leaf: uint32(leaf)}
+	var (
+		resp [][]byte
+		p    = pqdv.Partial{Operator: vc.signer.Index(), Leaf: uint32(leaf)}
+	)
+
+	flush := func() error {
+		if len(p.Blocks) == 0 {
+			return nil
+		}
+
+		b, err := pqdv.EncodePartial(p)
+		if err != nil {
+			return err
+		}
+
+		resp = append(resp, b)
+		p.Blocks = nil
+
+		return nil
+	}
 
 	for _, q := range sel.Quorums {
 		set, err := strconv.ParseUint(q, 10, 16)
@@ -740,13 +780,23 @@ func (vc *mockVC) partialOf(ctx context.Context, data eth2p0.AttestationData, se
 
 		p.Chains = len(out) / pqdv.ShareSize
 		if len(p.Blocks) == pqdv.PartialCapacity(p.Chains) {
-			break
+			if err := flush(); err != nil {
+				return nil, err
+			}
 		}
 
 		p.Blocks = append(p.Blocks, pqdv.QuorumBlock{Quorum: uint16(set), Shares: out})
 	}
 
-	return pqdv.EncodePartial(p)
+	if err := flush(); err != nil {
+		return nil, err
+	}
+
+	if len(resp) == 0 {
+		return nil, errors.New("no quorum to sign")
+	}
+
+	return resp, nil
 }
 
 // submit posts the attestation with the partial in its signature field.
@@ -762,17 +812,20 @@ func (vc *mockVC) submit(data eth2p0.AttestationData, sig []byte) (int, string) 
 	return vc.post("/eth/v2/beacon/pool/attestations", []byte(body))
 }
 
-// attest runs a VC's attestation of a slot: duty data and selection, partial, submit.
+// attest runs a VC's attestation of a slot: duty data and selection, the partials of every listed quorum, submit.
 func (vc *mockVC) attest(ctx context.Context, slot uint64) {
 	vc.t.Helper()
 
 	data, sel := vc.attestationData(ctx, slot)
 
-	sig, err := vc.partial(ctx, data, sel)
+	sigs, err := vc.partials(ctx, data, sel)
 	require.NoError(vc.t, err)
 
-	status, body := vc.submit(data, sig)
-	require.Equal(vc.t, http.StatusOK, status, body)
+	// Every listed quorum, at once: the first partial and the supplementary ones.
+	for _, sig := range sigs {
+		status, body := vc.submit(data, sig)
+		require.Equal(vc.t, http.StatusOK, status, body)
+	}
 }
 
 // requireSigned waits until every running node has the verified signature of the slot, and returns it.
@@ -1007,8 +1060,9 @@ func TestAttesterFaults(t *testing.T) {
 
 // TestAttesterWithholder covers one operator whose VC withholds its partial, with first partials that do not contain
 // the completing quorum: every other VC packs first only the quorums that include the withholder (as a large chain
-// count m would force), so no quorum completes. Their supplementary partials for the remaining listed quorum, the only
-// all-honest one, complete it, and every node signs with it.
+// count m forces when the preferred quorums follow a COMMIT quorum with the withholder). Each VC sends the remaining
+// listed quorum at once in a supplementary partial, without waiting for a request, and every node signs with the only
+// all-honest quorum.
 func TestAttesterWithholder(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1027,13 +1081,7 @@ func TestAttesterWithholder(t *testing.T) {
 
 	tc.propose(ctx, slot, byte(slot))
 
-	type pending struct {
-		vc   *mockVC
-		data eth2p0.AttestationData
-		sel  headerSelection
-	}
-
-	var vcs []pending
+	var wg sync.WaitGroup
 
 	for _, n := range tc.nodes {
 		if n.idx == withholder {
@@ -1043,51 +1091,88 @@ func TestAttesterWithholder(t *testing.T) {
 		data, sel := n.vc.attestationData(ctx, slot)
 		require.Contains(t, sel.Quorums, strconv.Itoa(int(honest)))
 
-		// The first partial: only the quorums with the withholder.
-		sig, err := n.vc.partialOf(ctx, data, sel, func(set uint16) bool { return set != honest })
-		require.NoError(t, err)
+		wg.Go(func() {
+			// The first partial: only the quorums with the withholder.
+			first, err := n.vc.partialOf(ctx, data, sel, func(set uint16) bool { return set != honest })
+			require.NoError(t, err)
 
-		p, err := pqdv.DecodePartial(sig)
-		require.NoError(t, err)
-		require.NotEmpty(t, p.Blocks)
+			p, err := pqdv.DecodePartial(first)
+			require.NoError(t, err)
 
-		for _, b := range p.Blocks {
-			require.NotEqual(t, honest, b.Quorum)
-		}
-
-		status, body := n.vc.submit(data, sig)
-		require.Equal(t, http.StatusOK, status, body)
-
-		vcs = append(vcs, pending{vc: n.vc, data: data, sel: sel})
-	}
-
-	signedAny := func() bool {
-		for _, n := range tc.nodes {
-			n.mu.Lock()
-			_, ok := n.signed[slot]
-			n.mu.Unlock()
-
-			if ok {
-				return true
+			for _, b := range p.Blocks {
+				require.NotEqual(t, honest, b.Quorum)
 			}
-		}
 
-		return false
+			// Routinely, the remaining listed quorum right after it.
+			rest, err := n.vc.partialOf(ctx, data, sel, func(set uint16) bool { return set == honest })
+			require.NoError(t, err)
+
+			for _, sig := range [][]byte{first, rest} {
+				status, body := n.vc.submit(data, sig)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+		})
 	}
 
-	require.Never(t, signedAny, 500*time.Millisecond, 10*time.Millisecond, "no quorum completes from the first partials")
-
-	// The supplementary partials: the remaining listed quorum.
-	for _, p := range vcs {
-		sig, err := p.vc.partialOf(ctx, p.data, p.sel, func(set uint16) bool { return set == honest })
-		require.NoError(t, err)
-
-		status, body := p.vc.submit(p.data, sig)
-		require.Equal(t, http.StatusOK, status, body)
-	}
+	wg.Wait()
 
 	signed := tc.requireSigned(t, slot)
 	require.Equal(t, honest, signed.Quorum)
+}
+
+// TestAttesterBadFirstBlock covers a VC whose first quorum block is corrupt: the quorum of that block does not
+// combine, and since every VC sends every listed quorum at once, another quorum completes without any request.
+func TestAttesterBadFirstBlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	slot := uint64(1*slotsPerEpoch + 7)
+	const faulty = 1
+
+	tc := startCluster(t, ctx, nil, nil)
+	tc.currentSlot.Store(slot - slotsPerEpoch)
+
+	for _, n := range tc.nodes {
+		status, body := n.vc.postShares(n.vc.shares(slot))
+		require.Equal(t, http.StatusOK, status, body)
+	}
+
+	tc.propose(ctx, slot, byte(slot))
+
+	var (
+		wg  sync.WaitGroup
+		bad uint16
+	)
+
+	for _, n := range tc.nodes {
+		data, sel := n.vc.attestationData(ctx, slot)
+
+		sigs, err := n.vc.partials(ctx, data, sel)
+		require.NoError(t, err)
+
+		if n.idx == faulty {
+			p, err := pqdv.DecodePartial(sigs[0])
+			require.NoError(t, err)
+
+			p.Blocks[0].Shares[0] ^= 0xff
+			bad = p.Blocks[0].Quorum
+
+			sigs[0], err = pqdv.EncodePartial(p)
+			require.NoError(t, err)
+		}
+
+		wg.Go(func() {
+			for _, sig := range sigs {
+				status, body := n.vc.submit(data, sig)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	signed := tc.requireSigned(t, slot)
+	require.NotEqual(t, bad, signed.Quorum, "the quorum of the corrupt block does not combine")
 }
 
 // requireSharesOnlyOnCommits waits for the sniffed instances and checks that shares were only on COMMITs, all of

@@ -152,7 +152,8 @@ type Signed struct {
 }
 
 // Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil if it did not
-// combine) and the quorums containing this node in preference order.
+// combine) and the quorums containing this node in preference order. The VC signs every listed quorum and submits
+// all of them at once, the overflow of the first partial in supplementary partials (see PartialCapacity).
 type Selection struct {
 	PubKey core.PubKey
 	Index  eth2p0.ValidatorIndex

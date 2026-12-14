@@ -122,8 +122,11 @@ func (p Partial) Block(quorum uint16) ([]byte, bool) {
 // PartialCapacity returns the most quorum blocks that fit a partial for m chains: (1894 - 16) / (2 + 18m), so 3 for
 // m <= 34, 2 for m <= 52 and 1 above. At V = 72 chains with positions summing to 147, m (the chains below position
 // 3) is 23 to 69 and about 40.6 on average: a partial carries 2 quorums, 3 in about 0.4% of signings (m <= 34) and
-// 1 in about 6 of 10^7 (m >= 53). At 3-of-4 an operator is in 3 quorums, so the VC packs the 2 most likely to
-// complete, in the order of the Eth-DV-Selections header.
+// 1 in about 6 of 10^7 (m >= 53). At 3-of-4 an operator is in 3 quorums. The VC signs every listed quorum and sends
+// all of them at once, in the order of the Eth-DV-Selections header: as many blocks as fit in the first partial, the
+// rest right after it in supplementary partials (one more at m > 34), never waiting for a request. A first partial
+// with the 2 preferred quorums can miss the only completing one: after a COMMIT quorum {0,1,2} whose operator 0 then
+// withholds, operators 1, 2 and 3 prefer different pairs and all omit {1,2,3}.
 func PartialCapacity(chains int) int {
 	return (core.PQPartialSize - partialHeader) / (2 + ShareSize*chains)
 }

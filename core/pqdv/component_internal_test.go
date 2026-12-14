@@ -1046,3 +1046,90 @@ func TestCombineWhenRhoArrives(t *testing.T) {
 		require.Fail(t, "no combine once rho formed")
 	}
 }
+
+// TestSupplementaryDeadline covers recovery from first partials that complete no quorum (operator 0 withholds, and
+// operators 1, 2 and 3 first send two blocks with operator 0 each) against the duty's one absolute deadline: the
+// supplementary blocks of the all-honest quorum combine just before it, and are refused at it, with nothing
+// published.
+func TestSupplementaryDeadline(t *testing.T) {
+	ctx := t.Context()
+	slot := uint64(20)
+	duty := core.NewAttesterDuty(slot)
+	deadline := time.Unix(1_000_000, 0)
+	shares := testShares([ShareSize]byte{9})
+	honest := uint16(0b1110)
+
+	partial := func(op int, quorums ...uint16) core.ParSignedDataSet {
+		p := Partial{Operator: op, Leaf: dvlayout.AttestationBase + 1, Chains: 1}
+		for _, q := range quorums {
+			p.Blocks = append(p.Blocks, QuorumBlock{Quorum: q, Shares: make([]byte, ShareSize)})
+		}
+
+		b, err := EncodePartial(p)
+		require.NoError(t, err)
+
+		return core.ParSignedDataSet{testPubkey: {SignedData: core.PQPartial{Partial: b}, ShareIdx: op + 1}}
+	}
+
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before the deadline", true: "at the deadline"}[late], func(t *testing.T) {
+			clock := &testClock{now: deadline.Add(-SignBudget - time.Second)}
+
+			conf := newTestComponent(t, 0, 0).conf
+			conf.Now = clock.Now
+			conf.Deadline = func(core.Duty) time.Time { return deadline }
+
+			c, err := New(conf)
+			require.NoError(t, err)
+
+			var published []Signed
+
+			c.Subscribe(func(_ context.Context, s Signed) { published = append(published, s) })
+
+			commits := make(map[int64][]*pbv1.QBFTPQRound1)
+			for op := range 3 {
+				commits[int64(op)] = []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[op]}}
+			}
+
+			c.Decided(ctx, duty, [32]byte{1}, testValue(t, slot, testPubkey), 1, commits)
+
+			// The first partials: each operator's two quorums with operator 0.
+			for op := 1; op <= 3; op++ {
+				var first []uint16
+
+				for _, q := range Quorums(testN, testT, op) {
+					if q != honest {
+						first = append(first, q)
+					}
+				}
+
+				require.NoError(t, c.HandlePeerPartials(ctx, duty, partial(op, first...)))
+			}
+
+			require.Empty(t, published, "no quorum completes from the first partials")
+
+			if late {
+				clock.Set(deadline)
+			} else {
+				clock.Set(deadline.Add(-time.Millisecond))
+			}
+
+			for op := 1; op <= 3; op++ {
+				err := c.HandlePeerPartials(ctx, duty, partial(op, honest))
+				if late {
+					require.ErrorContains(t, err, "past the duty's deadline")
+				} else {
+					require.NoError(t, err)
+				}
+			}
+
+			if late {
+				require.Empty(t, published)
+				return
+			}
+
+			require.Len(t, published, 1)
+			require.Equal(t, honest, published[0].Quorum)
+		})
+	}
+}
