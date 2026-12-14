@@ -88,7 +88,7 @@ The ceremony follows charon's DKG conventions:
    at 256 MiB.
 3. **Lock signatures.** `dkg/bcast` (`/charon/dkg/bcast/2.0.0`, message ID `/charon/dkg/tlxmss/lock_sig`) broadcasts
    `TlxmssLockSig{lock_hash, signature, peer_index}`: the k1 (ENR key) signature of each operator over the v2 lock hash.
-   A different lock hash fails the run (`lock_mismatch`, `cluster-lock.json.mismatch`); otherwise the signatures go
+   A different lock hash fails the run (`lock_mismatch`, and a diagnostic `cluster-lock-mismatch-report.json` that is not a lock and cannot be imported); otherwise the signatures go
    into the lock's `node_signatures` in operator order, and loading a lock verifies them.
 
 ## Transport security

@@ -257,6 +257,45 @@ func TestLockHash(t *testing.T) {
 	require.NotEqual(t, a.LockHash, c.LockHash)
 }
 
+// TestImportMode: import names the mode it expects, DKG by default; a stripped or unsigned lock, the diagnostic file
+// of a failed ceremony, a dealer mode and no mode are all refused.
+func TestImportMode(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
+
+	vals := []LockValidator{{
+		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
+	}}
+
+	dir := t.TempDir()
+	good := signedLock(t, lock.Definition, keys, vals)
+	path := filepath.Join(dir, lockFileName)
+	require.NoError(t, writeLock(path, good))
+
+	_, err := ReadLock(path, ImportDKG)
+	require.NoError(t, err)
+	_, err = ReadLock(path, ImportDealer)
+	require.ErrorContains(t, err, "dealer")
+	_, err = ReadLock(path, 0)
+	require.ErrorContains(t, err, "explicit mode")
+
+	// The same lock with its signatures stripped: its hash still matches, but it is not a completed DKG.
+	stripped := good
+	stripped.NodeSigs = nil
+	strippedPath := filepath.Join(dir, "stripped.json")
+	require.NoError(t, writeLock(strippedPath, stripped))
+	_, err = ReadLock(strippedPath, ImportDKG)
+	require.ErrorContains(t, err, "node signature of each operator")
+
+	// A failed ceremony writes a diagnostic file, never a lock, whatever its unsigned lock holds.
+	unsigned, err := newLock(lock.Definition, vals)
+	require.NoError(t, err)
+	report := filepath.Join(dir, mismatchFileName)
+	require.NoError(t, writeMismatch(report, unsigned, []string{"peer"}))
+	_, err = ReadLock(report, ImportDKG)
+	require.Error(t, err)
+}
+
 func TestLockSignatures(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
 

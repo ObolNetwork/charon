@@ -38,14 +38,16 @@ import (
 )
 
 const (
-	pqDirName     = "pq"
-	lockFileName  = "cluster-lock.json"
-	keystoreName  = "keystore.json"
-	passwordName  = "keystore.txt" //nolint:gosec // A file name, not a credential.
-	cacheName     = "cache.ssz"
-	connectWait   = 24 * time.Hour
-	lockWait      = 10 * time.Minute
-	statsInterval = time.Second
+	pqDirName    = "pq"
+	lockFileName = "cluster-lock.json"
+	// mismatchFileName is the diagnostic file of a ceremony whose lock differs from a peer's: never a lock.
+	mismatchFileName = "cluster-lock-mismatch-report.json"
+	keystoreName     = "keystore.json"
+	passwordName     = "keystore.txt" //nolint:gosec // A file name, not a credential.
+	cacheName        = "cache.ssz"
+	connectWait      = 24 * time.Hour
+	lockWait         = 10 * time.Minute
+	statsInterval    = time.Second
 )
 
 // Run runs the PQ key ceremonies of all validators of a cluster definition (or lock) with the other operators.
@@ -317,7 +319,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 			names = append(names, tr.name(i))
 		}
 
-		_ = writeLock(lockPath+".mismatch", lock)
+		_ = writeMismatch(filepath.Join(pqDir, mismatchFileName), lock, names)
 
 		return fail(reasonLock, errors.New("PQ cluster lock differs from peers", z.Any("peers", names)))
 	}

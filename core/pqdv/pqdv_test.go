@@ -197,7 +197,7 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 		require.NoError(t, err)
 
 		// The pin comes from the operator-signed lock, verified on read.
-		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"))
+		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"), pq.ImportDKG)
 		require.NoError(t, err)
 
 		pin, err := lock.Validators[0].Pin()

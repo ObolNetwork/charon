@@ -283,10 +283,59 @@ func readLock(path string) (Lock, error) {
 	return lock, verifyLock(lock)
 }
 
-// ReadLock reads a PQ cluster lock and verifies its lock hash and every operator's signature over it. Import a key
-// only with the pin of a lock read this way (LockValidator.Pin).
-func ReadLock(path string) (Lock, error) {
-	return readLock(path)
+// ImportMode is how the importer expects a PQ cluster lock to have been made. There is no inference from the lock
+// itself: a lock stripped of its signatures must not pass for one made another way.
+type ImportMode int
+
+const (
+	// ImportDKG expects a lock of a completed DKG, signed by every operator over its lock hash. It is the default of
+	// every caller.
+	ImportDKG ImportMode = iota + 1
+	// ImportDealer expects a dealer-made lock. It is refused: a dealer lock needs an authenticated origin (a dealer
+	// identity and authorization bound to the lock hash), which this lock format does not carry yet.
+	ImportDealer
+)
+
+// ReadLock reads a PQ cluster lock made as mode expects and verifies it. Under ImportDKG it needs the lock hash and a
+// valid signature of every operator over it, so a failed ceremony's unsigned lock, or a signed lock with its
+// signatures removed, is refused. ImportDealer is refused. Import a key only with the pin of a lock read this way
+// (LockValidator.Pin).
+func ReadLock(path string, mode ImportMode) (Lock, error) {
+	switch mode {
+	case ImportDKG:
+		return readLock(path)
+	case ImportDealer:
+		return Lock{}, errors.New("dealer-made PQ locks are not supported: their origin is not authenticated")
+	default:
+		return Lock{}, errors.New("PQ lock import needs an explicit mode", z.Int("mode", int(mode)))
+	}
+}
+
+// mismatchReport is the diagnostic file of a ceremony whose lock differs from a peer's. It holds the unsigned lock
+// under a field, so it never parses as a lock and cannot be imported.
+type mismatchReport struct {
+	Note     string   `json:"note"`
+	Peers    []string `json:"mismatched_peers"`
+	Unsigned Lock     `json:"unsigned_lock"`
+}
+
+// writeMismatch writes the diagnostic file of a lock mismatch.
+func writeMismatch(path string, lock Lock, peers []string) error {
+	b, err := json.MarshalIndent(mismatchReport{
+		Note:     "diagnostic only: the ceremony failed and this lock is unsigned; it cannot be imported",
+		Peers:    peers,
+		Unsigned: lock,
+	}, "", " ")
+	if err != nil {
+		return errors.Wrap(err, "marshal mismatch report")
+	}
+
+	//nolint:gosec // The report is public.
+	if err := os.WriteFile(path, b, 0o444); err != nil {
+		return errors.Wrap(err, "write mismatch report", z.Str("path", path))
+	}
+
+	return nil
 }
 
 // Pin returns the fields of the validator's key that the lock commits to, for pqdv.OpenCombiner and pqdv.OpenSigner.
