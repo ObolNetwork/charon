@@ -29,7 +29,14 @@ func TestTlxmssDKG2of3(t *testing.T) {
 		conf.Threads = 2
 	})
 
-	requireKeysSign(t, dirs, requireSameLocks(t, dirs, 2), 2, [][]int{{0, 1}, {1, 2}}, []uint32{0, 1})
+	pqLock := requireSameLocks(t, dirs, 2)
+	for _, val := range pqLock.Validators {
+		root, err := hex.DecodeString(strings.TrimPrefix(val.VRFRoot, "0x"))
+		require.NoError(t, err)
+		require.Len(t, root, vrfRootSize)
+	}
+
+	requireKeysSign(t, dirs, pqLock, 2, [][]int{{0, 1}, {1, 2}}, []uint32{0, 1})
 }
 
 // TestTlxmssDKG3of4FromLock runs from an existing cluster lock file, with one validator less than the lock has.

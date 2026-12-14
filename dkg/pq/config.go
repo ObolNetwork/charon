@@ -235,7 +235,7 @@ func validateFlags(conf Config) error {
 		}
 
 		if _, err := newLayout(conf); err != nil {
-			return errors.Wrap(err, "--pq-layout and --pq-role: gasper-v0 takes no role, orbit-v0 the role core or orbit")
+			return err
 		}
 	}
 

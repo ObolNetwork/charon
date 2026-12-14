@@ -801,14 +801,14 @@ func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 
 		// The full leanXMSS signature verifies, and fails for another message.
 		// It is a plain 1,894-byte leanXMSS signature of the padded root, starting with its leaf.
-		require.Len(t, s.Signature, 1894)
+		require.Equal(t, 1894, pqdv.SignatureSize)
 		require.Equal(t, s.Leaf, binary.LittleEndian.Uint32(s.Signature[:4]))
 		require.True(t, pqdv.Verify(tc.xmss, pqdv.PadRoot(s.Root), s.Signature[:]))
 		require.False(t, pqdv.Verify(tc.xmss, [pqdv.RootSize]byte{}, s.Signature[:]))
 
-		unpadded := pqdv.PadRoot(s.Root)
-		unpadded[pqdv.RootSize-1] = 1
-		require.False(t, pqdv.Verify(tc.xmss, unpadded, s.Signature[:]))
+		badPad := pqdv.PadRoot(s.Root)
+		badPad[pqdv.RootSize-1] = 1
+		require.False(t, pqdv.Verify(tc.xmss, badPad, s.Signature[:]))
 
 		leaf, err := tc.layout.AttestationLeaf(slot / slotsPerEpoch)
 		require.NoError(t, err)
