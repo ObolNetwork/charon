@@ -527,6 +527,12 @@ func (tc *testCluster) fencePath(i int) string {
 
 // config returns the component config of node i.
 func (tc *testCluster) config(i int, combiner pqdv.Key, fencePath string) pqdv.Config {
+	// The first start of a node provisions its fence file, a restart resumes it.
+	mode := pqdv.FenceProvision
+	if _, err := os.Stat(fencePath); err == nil {
+		mode = pqdv.FenceResume
+	}
+
 	return pqdv.Config{
 		Operators:     operators,
 		Threshold:     threshold,
@@ -543,6 +549,7 @@ func (tc *testCluster) config(i int, combiner pqdv.Key, fencePath string) pqdv.C
 		Deadline:    func(core.Duty) time.Time { return tc.deadline },
 		CurrentSlot: func() uint64 { return tc.currentSlot.Load() },
 		FencePath:   fencePath,
+		FenceMode:   mode,
 	}
 }
 

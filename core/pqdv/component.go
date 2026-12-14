@@ -80,6 +80,10 @@ type Config struct {
 	// empty path or a missing directory, so PQ signing never runs without the fence. Keep it in the node's data
 	// directory, never shared between nodes or processes.
 	FencePath string
+	// FenceMode is how the fence file is opened (see fence.go): FenceProvision on a node's first start, FenceResume on
+	// every later one, FenceRecover after a wipe, restore or rollback. There is no default: a missing file is never
+	// taken as a first start.
+	FenceMode FenceMode
 }
 
 // AttestationDeadline is the usefulness deadline of an attestation after its slot start at 12 s slots: the last
@@ -259,7 +263,7 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("pq participation fence directory does not exist", z.Str("path", conf.FencePath))
 	}
 
-	bootMark, hasBootMark, err := readFence(conf.FencePath)
+	bootMark, hasBootMark, err := openFence(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch)
 	if err != nil {
 		return nil, err
 	}

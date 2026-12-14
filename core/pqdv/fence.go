@@ -19,48 +19,119 @@ import (
 // about when an instance can first send, which Propose and Participate do not bound (they start QBFT at once). The
 // clock-derived fence (Component.restarted) stays as a second layer for instances already running at boot.
 //
-// A missing file is a fresh mark (no slot): the first start of a node, and also a wiped or replaced data directory,
-// which the clock-derived fence alone then covers. A file that does not parse refuses the start.
+// The file exists from the first start on: provisioning writes it with no slot. A missing file is never taken as a
+// first start, because a wiped, replaced or rolled-back data directory looks the same. The caller states the case
+// (FenceMode): FenceResume needs the file, FenceProvision makes it and refuses an existing one, and FenceRecover,
+// after a wipe or a restore, raises the mark to the current slot plus RecoverEpochs epochs, durably, before the
+// component runs, so this node takes part in no PQ instance before that earliest participation time. A file that does
+// not parse refuses the start in every mode.
+
+// FenceMode is how the component opens its participation fence file. There is no default: the zero value is refused.
+type FenceMode int
+
+const (
+	// FenceProvision is the first start of a node: it writes a fresh fence file and refuses an existing one.
+	FenceProvision FenceMode = iota + 1
+	// FenceResume is every later start: the fence file must exist.
+	FenceResume
+	// FenceRecover is a start after a wipe, a restore or a rollback of the data directory: the mark becomes at least
+	// the current slot plus RecoverEpochs epochs (written before New returns), and the node observes every PQ instance
+	// up to it.
+	FenceRecover
+)
+
+// RecoverEpochs is the earliest participation time of FenceRecover, in epochs after the current slot: as the signer's
+// attestation fence, the startup epoch + 2.
+const RecoverEpochs = 2
 
 // fenceVersion is the version of the fence file format.
 const fenceVersion = 1
 
-// fenceFile is the JSON content of the fence file.
+// fenceFile is the JSON content of the fence file. Slot is empty in a fresh file.
 type fenceFile struct {
 	Version int    `json:"version"`
 	Slot    string `json:"participated_slot"`
 }
 
-// readFence returns the participation mark of the fence file, and false if the file does not exist.
-func readFence(path string) (uint64, bool, error) {
+// readFence returns the participation mark of the fence file, whether it has one, and whether the file exists.
+func readFence(path string) (uint64, bool, bool, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, false, nil
+		return 0, false, false, nil
 	} else if err != nil {
-		return 0, false, errors.Wrap(err, "read pq participation fence", z.Str("path", path))
+		return 0, false, false, errors.Wrap(err, "read pq participation fence", z.Str("path", path))
 	}
 
 	var f fenceFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return 0, false, errors.Wrap(err, "parse pq participation fence", z.Str("path", path))
+		return 0, false, false, errors.Wrap(err, "parse pq participation fence", z.Str("path", path))
 	}
 
 	if f.Version != fenceVersion {
-		return 0, false, errors.New("unsupported pq participation fence version", z.Int("version", f.Version), z.Str("path", path))
+		return 0, false, false, errors.New("unsupported pq participation fence version", z.Int("version", f.Version), z.Str("path", path))
+	}
+
+	if f.Slot == "" {
+		return 0, false, true, nil
 	}
 
 	slot, err := strconv.ParseUint(f.Slot, 10, 64)
 	if err != nil {
-		return 0, false, errors.Wrap(err, "parse pq participation fence slot", z.Str("path", path))
+		return 0, false, false, errors.Wrap(err, "parse pq participation fence slot", z.Str("path", path))
 	}
 
-	return slot, true, nil
+	return slot, true, true, nil
+}
+
+// openFence opens the fence file in mode and returns the boot mark and whether there is one.
+func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (uint64, bool, error) {
+	mark, hasMark, exists, err := readFence(path)
+	if err != nil {
+		return 0, false, err
+	}
+
+	switch mode {
+	case FenceProvision:
+		if exists {
+			return 0, false, errors.New("pq participation fence exists; provision is for the first start only (resume, or recover after a restore)", z.Str("path", path))
+		}
+
+		return 0, false, writeFenceFile(path, fenceFile{Version: fenceVersion})
+	case FenceResume:
+		if !exists {
+			return 0, false, errors.New("pq participation fence missing: a first start provisions it, a wiped or restored data directory recovers it", z.Str("path", path))
+		}
+
+		return mark, hasMark, nil
+	case FenceRecover:
+		if currentSlot == nil || slotsPerEpoch == 0 {
+			return 0, false, errors.New("pq participation fence recovery needs the current slot")
+		}
+
+		earliest := currentSlot() + RecoverEpochs*slotsPerEpoch
+		if hasMark && mark >= earliest {
+			return mark, true, nil
+		}
+
+		if err := writeFence(path, earliest); err != nil {
+			return 0, false, err
+		}
+
+		return earliest, true, nil
+	default:
+		return 0, false, errors.New("pq participation fence needs an explicit mode", z.Int("mode", int(mode)))
+	}
 }
 
 // writeFence durably replaces the fence file with the mark: a synced temporary file renamed over it, then a synced
 // directory, so a crash leaves the old or the new mark, never a torn one.
 func writeFence(path string, slot uint64) error {
-	b, err := json.Marshal(fenceFile{Version: fenceVersion, Slot: strconv.FormatUint(slot, 10)})
+	return writeFenceFile(path, fenceFile{Version: fenceVersion, Slot: strconv.FormatUint(slot, 10)})
+}
+
+// writeFenceFile durably replaces the fence file with f.
+func writeFenceFile(path string, f fenceFile) error {
+	b, err := json.Marshal(f)
 	if err != nil {
 		return errors.Wrap(err, "marshal pq participation fence")
 	}

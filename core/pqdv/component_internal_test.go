@@ -142,8 +142,11 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		RhoWait:       time.Second,
 		Deadline:      func(core.Duty) time.Time { return testDeadline },
 		FencePath:     filepath.Join(t.TempDir(), "pq-fence.json"),
+		FenceMode:     FenceProvision,
 	})
 	require.NoError(t, err)
+
+	c.conf.FenceMode = FenceResume // A later New of this config is a restart.
 
 	return c
 }
@@ -350,14 +353,16 @@ func TestParticipationFence(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, first.Observer(core.NewAttesterDuty(20)), "no mark yet")
 
-	_, err = os.Stat(conf.FencePath)
-	require.ErrorIs(t, err, os.ErrNotExist, "nothing is written before a vote")
+	_, hasMark, exists, err := readFence(conf.FencePath)
+	require.NoError(t, err)
+	require.True(t, exists, "provisioned")
+	require.False(t, hasMark, "no mark before a vote")
 
 	require.NoError(t, first.Participating(ctx, core.NewAttesterDuty(20)))
 	require.NoError(t, first.Participating(ctx, core.NewAttesterDuty(18)), "a lower slot keeps the mark")
 	require.NoError(t, first.Participating(ctx, core.Duty{Slot: 50, Type: core.DutyProposer}), "BLS duties are not recorded")
 
-	mark, ok, err := readFence(conf.FencePath)
+	mark, ok, _, err := readFence(conf.FencePath)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, uint64(20), mark)
@@ -415,8 +420,22 @@ func TestParticipationFenceFailsClosed(t *testing.T) {
 
 	require.NoError(t, os.Remove(conf.FencePath))
 
-	c, err := New(conf)
+	// A missing file is not a first start: a resume refuses it, and no mode refuses too.
+	_, err = New(conf)
+	require.ErrorContains(t, err, "fence missing")
+
+	bad = conf
+	bad.FenceMode = 0
+	_, err = New(bad)
+	require.ErrorContains(t, err, "explicit mode")
+
+	prov := conf
+	prov.FenceMode = FenceProvision
+	c, err := New(prov)
 	require.NoError(t, err)
+
+	_, err = New(prov)
+	require.ErrorContains(t, err, "provision is for the first start only")
 
 	// The directory disappears: the vote is refused.
 	c.conf.FencePath = filepath.Join(t.TempDir(), "gone", "pq-fence.json")
@@ -1132,4 +1151,44 @@ func TestSupplementaryDeadline(t *testing.T) {
 			require.Equal(t, honest, published[0].Quorum)
 		})
 	}
+}
+
+// TestParticipationFenceRecover: after a wipe or a rollback of the data directory, FenceRecover sets the earliest
+// participation time: the mark becomes at least the current slot plus RecoverEpochs epochs, durably, and the node
+// observes every PQ instance up to it, whatever the older mark said.
+func TestParticipationFenceRecover(t *testing.T) {
+	conf := newTestComponent(t, 0, 0).conf
+	conf.CurrentSlot = func() uint64 { return 100 }
+	earliest := 100 + RecoverEpochs*conf.SlotsPerEpoch
+
+	// A wiped directory: the file is gone.
+	require.NoError(t, os.Remove(conf.FencePath))
+
+	conf.FenceMode = FenceRecover
+	c, err := New(conf)
+	require.NoError(t, err)
+	require.True(t, c.Observer(core.NewAttesterDuty(earliest)))
+	require.False(t, c.Observer(core.NewAttesterDuty(earliest+1)))
+
+	mark, ok, _, err := readFence(conf.FencePath)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, earliest, mark)
+
+	// A rolled-back file with an older mark is raised too; a later mark is kept.
+	require.NoError(t, writeFence(conf.FencePath, 5))
+	c, err = New(conf)
+	require.NoError(t, err)
+	require.True(t, c.Observer(core.NewAttesterDuty(earliest)))
+
+	require.NoError(t, writeFence(conf.FencePath, earliest+50))
+	c, err = New(conf)
+	require.NoError(t, err)
+	require.True(t, c.Observer(core.NewAttesterDuty(earliest+50)))
+
+	// Recovery needs the clock.
+	conf.CurrentSlot = nil
+	conf.EarliestStart = func(core.Duty) time.Time { return time.Now() }
+	_, err = New(conf)
+	require.ErrorContains(t, err, "needs the current slot")
 }

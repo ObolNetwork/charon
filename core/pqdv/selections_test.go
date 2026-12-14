@@ -132,6 +132,7 @@ func TestSelectionsFollowResponseRoot(t *testing.T) {
 				RhoWait:       time.Second,
 				Deadline:      func(core.Duty) time.Time { return time.Now().Add(time.Hour) },
 				FencePath:     filepath.Join(t.TempDir(), "pq-fence.json"),
+				FenceMode:     pqdv.FenceProvision,
 			})
 			require.NoError(t, err)
 
