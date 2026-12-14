@@ -89,14 +89,18 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	var keystore struct {
 		Layout string `json:"layout"`
 		Cache  struct {
-			SHA256 string `json:"sha256"`
-			Size   uint64 `json:"size"`
+			SHA256       string `json:"sha256"`
+			Size         uint64 `json:"size"`
+			HashTreeRoot string `json:"hash_tree_root"`
 		} `json:"cache"`
 	}
 	require.NoError(t, json.Unmarshal(b, &keystore))
 	require.Equal(t, dvlayout.GasperV0, keystore.Layout)
 	require.Equal(t, strings.TrimPrefix(val.CacheSHA256, "0x"), strings.TrimPrefix(keystore.Cache.SHA256, "0x"))
 	require.NotZero(t, keystore.Cache.Size)
+	// The lock's cache root, which each node derived from its own verified cache, is the keystore's.
+	require.Len(t, keystore.Cache.HashTreeRoot, 64)
+	require.Equal(t, strings.TrimPrefix(val.CacheRoot, "0x"), keystore.Cache.HashTreeRoot)
 
 	layout, err := dvlayout.NewGasperV0(100, 8).WithClassLeaves(1)
 	require.NoError(t, err)

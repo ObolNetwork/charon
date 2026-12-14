@@ -39,6 +39,10 @@ var (
 	_ [C.TLXMSS_ROUND2_MAX - ShareSize*maxChains]struct{}
 	_ [32 - C.TLXMSS_CONTEXT_SIZE]struct{}
 	_ [C.TLXMSS_CONTEXT_SIZE - 32]struct{}
+	_ [proofFixed - C.TLXMSS_PROOF_FIXED]struct{}
+	_ [C.TLXMSS_PROOF_FIXED - proofFixed]struct{}
+	_ [proofMax - C.TLXMSS_PROOF_MAX]struct{}
+	_ [C.TLXMSS_PROOF_MAX - proofMax]struct{}
 )
 
 // Signer is a handle on one operator's threshold leanXMSS key share with its public cache and leaf records, from the
@@ -51,6 +55,8 @@ type Signer struct {
 	operators int
 	publicKey [PublicKeySize]byte
 	ranges    []dvlayout.Range
+	cacheRoot [32]byte
+	proved    bool
 }
 
 // cpin returns the C pin and the ranges it points to, which the caller keeps alive across the call.
@@ -69,6 +75,10 @@ func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
 		p.cache_sha256[i] = C.uint8_t(pin.CacheSHA256[i])
 	}
 
+	for i := range pin.CacheRoot {
+		p.cache_root[i] = C.uint8_t(pin.CacheRoot[i])
+	}
+
 	p.threshold = C.uint32_t(pin.Threshold)
 	p.operators = C.uint32_t(pin.Operators)
 	p.range_count = C.size_t(len(ranges))
@@ -80,6 +90,19 @@ func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
 // records is the directory of the operator's leaf records (its leaf guard), opened in mode (see OpenMode). The
 // password is copied to C memory for the call and that copy is wiped after it; the caller wipes its own slice.
 func OpenSigner(keystore string, password []byte, cache, records string, mode OpenMode, pin Pin) (*Signer, error) {
+	return openSigner(keystore, password, &cache, records, mode, pin)
+}
+
+// OpenProvedSigner loads a keystore without its public cache (a signer-only open): the signer takes each leaf's
+// commitment with an SSZ proof against pin.CacheRoot (AddProof) and releases no round-2 output at a leaf before it
+// holds a verified one (ErrNoCommitment). The keystore must carry cache.hash_tree_root equal to the pinned root; one
+// without it does not support proofs and is refused.
+func OpenProvedSigner(keystore string, password []byte, records string, mode OpenMode, pin Pin) (*Signer, error) {
+	return openSigner(keystore, password, nil, records, mode, pin)
+}
+
+// openSigner opens a signer with the cache, or without it (a signer-only open) for a nil cache.
+func openSigner(keystore string, password []byte, cache *string, records string, mode OpenMode, pin Pin) (*Signer, error) {
 	if len(pin.Ranges) == 0 {
 		return nil, errors.New("pin without ranges")
 	}
@@ -97,7 +120,11 @@ func OpenSigner(keystore string, password []byte, cache, records string, mode Op
 		return nil, errors.New("invalid signer open mode")
 	}
 
-	cs := []*C.char{C.CString(keystore), C.CString(cache), C.CString(records)}
+	cs := []*C.char{C.CString(keystore), C.CString(records)}
+	if cache != nil {
+		cs = append(cs, C.CString(*cache))
+	}
+
 	defer func() {
 		for _, c := range cs {
 			C.free(unsafe.Pointer(c))
@@ -129,7 +156,13 @@ func OpenSigner(keystore string, password []byte, cache, records string, mode Op
 	pinner.Pin(&pinned[0])
 	p.ranges = unsafe.SliceData(pinned)
 
-	code := C.tlxmss_signer_open_pinned(cs[0], cpass, C.size_t(len(password)), cs[1], cs[2], cmode, &p, &h, cbuf(buf), errLen)
+	var code C.int
+	if cache != nil {
+		code = C.tlxmss_signer_open_pinned(cs[0], cpass, C.size_t(len(password)), cs[2], cs[1], cmode, &p, &h, cbuf(buf), errLen)
+	} else {
+		code = C.tlxmss_signer_open_proved(cs[0], cpass, C.size_t(len(password)), cs[1], cmode, &p, &h, cbuf(buf), errLen)
+	}
+
 	if code != C.TLXMSS_OK {
 		return nil, ffiError(code, buf)
 	}
@@ -156,10 +189,38 @@ func OpenSigner(keystore string, password []byte, cache, records string, mode Op
 		s.ranges = append(s.ranges, dvlayout.Range{First: uint32(r.first), Last: uint32(r.last)})
 	}
 
-	s.id, s.threshold, s.operators = int(id), int(t), int(n)
+	var proved C.uint32_t
+	if code := C.tlxmss_signer_cache_root(h, (*C.uint8_t)(&s.cacheRoot[0]), &proved, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_signer_free(h)
+		return nil, ffiError(code, buf)
+	}
+
+	s.id, s.threshold, s.operators, s.proved = int(id), int(t), int(n), proved == 1
 
 	return s, nil
 }
+
+// AddProof gives a signer without the cache the commitment proof of leaf, as the selections POST returns it. The
+// signer verifies it against the pinned cache root. It refuses (ErrRefused) a proof it did not ask for (it asks by
+// computing a round-1 share or meeting a round 2 without a commitment), one for a leaf its guard closes, and any proof
+// on a signer that reads the cache; it fails a proof that does not verify. Neither changes a record or a kept
+// commitment.
+func (s *Signer) AddProof(leaf uint32, proof CommitmentProof) error {
+	b := proof.Bytes()
+	buf := make([]byte, errLen)
+
+	if code := C.tlxmss_signer_add_proof(s.h, C.uint32_t(leaf), (*C.uint8_t)(unsafe.SliceData(b)), C.size_t(len(b)), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return ffiError(code, buf)
+	}
+
+	return nil
+}
+
+// CacheRoot returns the cache's SSZ hash_tree_root: computed by the open, or the pinned one without the cache.
+func (s *Signer) CacheRoot() [32]byte { return s.cacheRoot }
+
+// Proved returns true for a signer without the cache.
+func (s *Signer) Proved() bool { return s.proved }
 
 // Close frees the handle.
 func (s *Signer) Close() {
@@ -430,6 +491,36 @@ func (c *Combiner) PublicKey() [PublicKeySize]byte { return c.publicKey }
 // Ranges returns the leaf ranges of the key.
 func (c *Combiner) Ranges() []dvlayout.Range { return c.ranges }
 
+// CacheRoot returns the cache's SSZ hash_tree_root, which the open computed and checked against the pin.
+func (c *Combiner) CacheRoot() ([32]byte, error) {
+	var (
+		root [32]byte
+		buf  = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_combiner_cache_root(c.h, (*C.uint8_t)(&root[0]), cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return root, ffiError(code, buf)
+	}
+
+	return root, nil
+}
+
+// CommitmentProof returns the commitment c_e of leaf with its SSZ proof against the cache root, from the tree that
+// the combiner retains (two key reads, no scan).
+func (c *Combiner) CommitmentProof(leaf uint32) (CommitmentProof, error) {
+	var (
+		b   [C.TLXMSS_PROOF_MAX]byte
+		n   C.size_t
+		buf = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_combiner_commitment_proof(c.h, C.uint32_t(leaf), (*C.uint8_t)(&b[0]), C.size_t(len(b)), &n, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return CommitmentProof{}, ffiError(code, buf)
+	}
+
+	return ParseCommitmentProof(b[:n])
+}
+
 // CheckRho checks rho against the commitment c_e of the leaf.
 func (c *Combiner) CheckRho(leaf uint32, rho [ShareSize]byte) error {
 	buf := make([]byte, errLen)
@@ -545,6 +636,8 @@ func ffiError(code C.int, buf []byte) error {
 		return errors.New("tlxmss erasure: " + msg)
 	case C.TLXMSS_PANIC:
 		return errors.New("tlxmss panic: " + msg)
+	case C.TLXMSS_NO_COMMITMENT:
+		return errors.Wrap(ErrNoCommitment, msg)
 	default:
 		return errors.New("tlxmss unknown error: " + msg)
 	}

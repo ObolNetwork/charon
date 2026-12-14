@@ -63,6 +63,10 @@ var ErrUnsupported = errors.NewSentinel("charon built without PQ support: rebuil
 // or a quorum without this operator.
 var ErrRefused = errors.NewSentinel("tlxmss refused")
 
+// ErrNoCommitment is wrapped by the error of a round 2 on a signer without the cache that holds no verified commitment
+// for the leaf yet: supply the leaf's proof (Signer.AddProof), then retry.
+var ErrNoCommitment = errors.NewSentinel("tlxmss no verified commitment")
+
 // OpenMode is how OpenSigner opens the leaf records of a key share. There is no default.
 type OpenMode int
 
@@ -174,9 +178,11 @@ func DefaultRounds(typ core.DutyType) int {
 type Pin struct {
 	PublicKey   [PublicKeySize]byte
 	CacheSHA256 [32]byte
-	Threshold   int
-	Operators   int
-	Ranges      []dvlayout.Range
+	// CacheRoot is the SSZ hash_tree_root of the cache, which every node signed in the lock.
+	CacheRoot [32]byte
+	Threshold int
+	Operators int
+	Ranges    []dvlayout.Range
 	// Layout, Role and AnchorEpoch are the leaf layout of the key; tlxmss does not know layouts, charon checks them.
 	Layout      string
 	Role        dvlayout.Role

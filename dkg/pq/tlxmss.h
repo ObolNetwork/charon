@@ -49,6 +49,8 @@ extern "C" {
 #define TLXMSS_BUFFER 5  /* the output buffer is too small */
 #define TLXMSS_PANIC 6   /* a panic in the library, as an I/O error on the records */
 #define TLXMSS_ERASURE 7 /* temporary ceremony secrets could not be wiped (see the DKG section) */
+#define TLXMSS_NO_COMMITMENT 8 /* a signer without a cache holds no verified commitment of the leaf: supply its proof
+                                * with tlxmss_signer_add_proof, then retry the same call */
 
 /* How tlxmss_signer_open and tlxmss_signer_open_pinned open the leaf records. There is no default: 0 is TLXMSS_INVALID.
  *   PROVISION: the first open after the ceremony. Makes the records directory if needed and a fresh record for every
@@ -82,6 +84,9 @@ extern "C" {
 #define TLXMSS_VRF_ROOT_SIZE 36
 #define TLXMSS_SIGNATURE_SIZE 1894
 #define TLXMSS_ROUND2_MAX 1296 /* 18 bytes for each of at most 72 chains */
+#define TLXMSS_CACHE_ROOT_SIZE 32  /* the SSZ hash_tree_root of a cache */
+#define TLXMSS_PROOF_FIXED 50      /* a commitment proof: the commitment (18) and the root of the key's rows (32) */
+#define TLXMSS_PROOF_MAX 1074      /* then 32 bytes per level of ceil(log2 L) for L leaves: at most 32 levels */
 
 typedef struct TlxmssSigner TlxmssSigner;
 
@@ -93,11 +98,14 @@ typedef struct TlxmssRange {
 } TlxmssRange;
 
 /* The fields of a key that the operator-signed cluster lock pins: the group public key, the SHA-256 of the public
- * cache, the shape and the leaf ranges (canonical or not). A keystore's own cache.sha256 only shows that the keystore
- * and the cache came together; the pin shows they are the ones the operators agreed at the ceremony. */
+ * cache, its SSZ hash_tree_root, the shape and the leaf ranges (canonical or not). A keystore's own cache.sha256 only
+ * shows that the keystore and the cache came together; the pin shows they are the ones the operators agreed at the
+ * ceremony. An open that reads the cache refuses one that does not give `cache_root`; a keystore whose
+ * cache.hash_tree_root differs from it is refused by every pinned open. */
 typedef struct TlxmssPin {
     uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE];
     uint8_t cache_sha256[32];
+    uint8_t cache_root[TLXMSS_CACHE_ROOT_SIZE];
     uint32_t threshold;
     uint32_t operators;
     const TlxmssRange *ranges;
@@ -128,6 +136,49 @@ int tlxmss_signer_open(const char *keystore, const uint8_t *password, size_t pas
 int tlxmss_signer_open_pinned(const char *keystore, const uint8_t *password, size_t password_len, const char *cache,
                               const char *records, uint32_t mode, const TlxmssPin *expected, TlxmssSigner **out,
                               char *err, size_t err_len);
+
+/*
+ * A signer without the cache (signer-only open).
+ *
+ * tlxmss_signer_open_proved loads a keystore without its public cache. `expected` is required: its `cache_root` is the
+ * cache's hash_tree_root from the operator-signed lock, and the keystore must carry the same cache.hash_tree_root; a
+ * keystore without that field does not support proofs (TLXMSS_LOAD: open it with its cache instead). It runs the
+ * keystore checks of the ERC's Loading but the cache's; that the cache of that root is right is what the ceremony's
+ * full check showed.
+ *
+ * The signer then needs a verified commitment c_e for a leaf before it releases any round-2 part there:
+ *   - tlxmss_round1_share needs none, and marks the leaf as one whose proof it asks for;
+ *   - tlxmss_round2_shares (and tlxmss_combine_round1) without one is TLXMSS_NO_COMMITMENT, before any record is
+ *     written; it also marks the leaf as asked for;
+ *   - tlxmss_signer_add_proof takes the proof of an asked-for leaf, verifies it against the pinned root and keeps c_e
+ *     fixed: a later proof must give the same value. An unasked-for proof is TLXMSS_REFUSED and changes nothing; so is
+ *     one for a leaf the guard closes. A proof that does not verify is TLXMSS_FAILED.
+ * At most 4096 commitments and 4096 asked-for leaves are kept, the oldest forgotten first; a forgotten commitment is
+ * verified again from a new proof against the same root. A signer without a cache cannot combine round 2
+ * (TLXMSS_REFUSED); a combiner does that.
+ *
+ * The leaf records bind a versioned digest of the signer inputs: the commitment-proof scheme and the cache root, the
+ * cache SHA-256 and size, the leaf ranges and layout, and the randomizer search version. It is the same for a signer
+ * that reads the cache and one that takes proofs, so either may reopen the other's records; a change of any input,
+ * the search version included, is a foreign record (TLXMSS_LOAD), so no retry runs under a changed search.
+ *
+ * A proof (TLXMSS_PROOF_FIXED + 32 * ceil(log2 L) bytes for L leaves: 530 for 16,952, 658 for 312,336) is the
+ * commitment, the root of the key's rows and the sibling roots bottom-up of the key at list position k (its position
+ * across the concatenated ranges) in the SSZ list of keys; with the zero subtrees to 2^32, L mixed in and the header
+ * root it gives the cache's hash_tree_root (src/cache.rs, doc/formats.md).
+ */
+int tlxmss_signer_open_proved(const char *keystore, const uint8_t *password, size_t password_len, const char *records,
+                              uint32_t mode, const TlxmssPin *expected, TlxmssSigner **out, char *err, size_t err_len);
+
+/* The cache's hash_tree_root to `root` (computed by the open, or pinned for a signer-only open), and `*proved` 1 for a
+ * signer without a cache, else 0. */
+int tlxmss_signer_cache_root(const TlxmssSigner *signer, uint8_t root[TLXMSS_CACHE_ROOT_SIZE], uint32_t *proved,
+                             char *err, size_t err_len);
+
+/* Gives a signer without a cache the commitment proof of `leaf` (see above). A signer that reads the cache takes no
+ * proof (TLXMSS_REFUSED). */
+int tlxmss_signer_add_proof(const TlxmssSigner *signer, uint32_t leaf, const uint8_t *proof, size_t proof_len,
+                            char *err, size_t err_len);
 
 /* Raises the floor (the recovery cursor) of the guard partition that starts at `first` to `cursor`, durably (a
  * fresh-start floor); it never lowers a floor. The partition is named by its first leaf, never found by containment,
@@ -220,6 +271,17 @@ int tlxmss_combiner_ranges(const TlxmssCombiner *combiner, TlxmssRange *ranges, 
  * no key. */
 int tlxmss_combiner_check_rho(const TlxmssCombiner *combiner, uint32_t leaf, const uint8_t rho[TLXMSS_VALUE_SIZE],
                               char *err, size_t err_len);
+
+/* The cache's hash_tree_root, as the open computed it and checked it against the pin. */
+int tlxmss_combiner_cache_root(const TlxmssCombiner *combiner, uint8_t root[TLXMSS_CACHE_ROOT_SIZE], char *err,
+                               size_t err_len);
+
+/* The commitment proof of `leaf` against the cache root into `proof` of `proof_cap` bytes (TLXMSS_PROOF_MAX always
+ * suffices); `*proof_len` gets its length, also with TLXMSS_BUFFER. TLXMSS_REFUSED for a leaf with no key. It reads
+ * two keys' rows and the retained tree, never the whole cache, and is TLXMSS_FAILED if the file changed after the
+ * open. */
+int tlxmss_combiner_commitment_proof(const TlxmssCombiner *combiner, uint32_t leaf, uint8_t *proof, size_t proof_cap,
+                                     size_t *proof_len, char *err, size_t err_len);
 
 /* As tlxmss_combine_round1. */
 int tlxmss_combiner_combine_round1(const TlxmssCombiner *combiner, uint32_t leaf, const uint32_t *quorum,
@@ -357,10 +419,12 @@ int tlxmss_dkg_export(const char *dir, const uint8_t *password, size_t password_
                       const char *keystore, const char *cache, uint8_t *public_key, char *err, size_t err_len);
 
 /* As tlxmss_dkg_export, with `layout` (a C string, or null for none) as the keystore's `layout`: the name and version
- * of the leaf layout the key was made for, such as "gasper-v0". */
+ * of the leaf layout the key was made for, such as "gasper-v0". The cache's SSZ hash_tree_root, which the keystore
+ * carries as cache.hash_tree_root, goes to `cache_root` if it is not null: computed in the pass that wrote the cache
+ * and its SHA-256. */
 int tlxmss_dkg_export_layout(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf,
                              uint32_t kdf_param, const char *layout, const char *keystore, const char *cache,
-                             uint8_t *public_key, char *err, size_t err_len);
+                             uint8_t *public_key, uint8_t *cache_root, char *err, size_t err_len);
 
 /* Wipes the staging directory after tlxmss_dkg_free: each file of the key share is overwritten with zeros, synced and
  * removed, and the directory is left empty and synced. TLXMSS_OK once all is wiped, or if the directory does not

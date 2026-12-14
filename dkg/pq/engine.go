@@ -100,8 +100,9 @@ type engine interface {
 	NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error)
 	// Export writes the keystore and the public cache of a finished ceremony directory and returns the public key.
 	Export(params exportParams) ([pqdv.PublicKeySize]byte, error)
-	// CheckKeystore loads a keystore with its cache, as a signer would, and returns its public key.
-	CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, error)
+	// CheckKeystore loads a keystore with its cache, as a signer would, running the full cache check, and returns its
+	// public key and the cache's SSZ hash_tree_root, computed from the bytes that check verified.
+	CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, [32]byte, error)
 	// CleanupStaging wipes the staging dir of a ceremony after it is closed (and exported): the only step that removes
 	// its plaintext. It returns an error naming what may still hold secrets.
 	CleanupStaging(dir string) error

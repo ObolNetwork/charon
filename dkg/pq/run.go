@@ -622,7 +622,9 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, errors.New("exported public key differs from the ceremony")
 	}
 
-	reloaded, err := eng.CheckKeystore(keystore, password, cache)
+	// The reload runs the full cache check, so this node derives the cache root from its own verified bytes, never from
+	// a peer; the lock exchange then requires every node's root to agree.
+	reloaded, cacheRoot, err := eng.CheckKeystore(keystore, password, cache)
 	if err != nil {
 		return LockValidator{}, errors.Wrap(err, "reload keystore")
 	}
@@ -646,6 +648,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		Layout:      conf.Layout,
 		Role:        conf.Role,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),
+		CacheRoot:   "0x" + hex.EncodeToString(cacheRoot[:]),
 	}
 
 	if conf.Layout != "" {

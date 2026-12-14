@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -213,7 +214,7 @@ func TestLockHash(t *testing.T) {
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFRoot: "0x02", VRFSlots: 16,
-		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03", CacheRoot: "0x05",
 	}}
 
 	a := signedLock(t, lock.Definition, keys, vals)
@@ -255,6 +256,21 @@ func TestLockHash(t *testing.T) {
 	c, err := newLock(lock.Definition, vals)
 	require.NoError(t, err)
 	require.NotEqual(t, a.LockHash, c.LockHash)
+
+	// The cache root is inside the signed hash: another root is another lock, and the signatures of the first do not
+	// verify over it.
+	vals[0].XMSSPubKey = "0x01"
+	vals[0].CacheRoot = "0x06"
+	d, err := newLock(lock.Definition, vals)
+	require.NoError(t, err)
+	require.NotEqual(t, a.LockHash, d.LockHash)
+
+	forged := a
+	forged.Validators = slices.Clone(a.Validators)
+	forged.Validators[0].CacheRoot = "0x06"
+	require.ErrorContains(t, verifyLock(forged), "hash mismatch")
+	forged.LockHash = d.LockHash
+	require.Error(t, verifyLock(forged))
 }
 
 // TestImportMode: import names the mode it expects, DKG by default; a stripped or unsigned lock, the diagnostic file
@@ -264,7 +280,7 @@ func TestImportMode(t *testing.T) {
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
-		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03", CacheRoot: "0x05",
 	}}
 
 	dir := t.TempDir()
@@ -301,7 +317,7 @@ func TestLockSignatures(t *testing.T) {
 
 	vals := []LockValidator{{
 		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
-		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03",
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03", CacheRoot: "0x05",
 	}}
 
 	good := signedLock(t, lock.Definition, keys, vals)
@@ -594,13 +610,13 @@ func (fakeEngine) CleanupStaging(dir string) error {
 	return nil
 }
 
-func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([pqdv.PublicKeySize]byte, error) {
+func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([pqdv.PublicKeySize]byte, [32]byte, error) {
 	b, err := os.ReadFile(cache)
 	if err != nil {
-		return [pqdv.PublicKeySize]byte{}, errors.Wrap(err, "read cache")
+		return [pqdv.PublicKeySize]byte{}, [32]byte{}, errors.Wrap(err, "read cache")
 	}
 
-	return fakePubkey(mustValidator(string(b)) + 1), nil
+	return fakePubkey(mustValidator(string(b)) + 1), sha256.Sum256(append([]byte("root/"), b...)), nil
 }
 
 // fakePubkey is the public key of the fake engine for a session.

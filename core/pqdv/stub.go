@@ -15,6 +15,11 @@ func OpenSigner(_ string, _ []byte, _, _ string, _ OpenMode, _ Pin) (*Signer, er
 	return nil, ErrUnsupported
 }
 
+// OpenProvedSigner returns ErrUnsupported without the `pq` build tag.
+func OpenProvedSigner(_ string, _ []byte, _ string, _ OpenMode, _ Pin) (*Signer, error) {
+	return nil, ErrUnsupported
+}
+
 // Combiner is unavailable without the `pq` build tag.
 type Combiner struct{}
 

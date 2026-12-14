@@ -60,6 +60,10 @@ type LockValidator struct {
 	Role        dvlayout.Role `json:"role,omitempty"`
 	AnchorEpoch uint64        `json:"anchor_epoch,omitempty"`
 	CacheSHA256 string        `json:"cache_sha256"`
+	// CacheRoot is the SSZ hash_tree_root of the cache (the threshold keystore ERC's proposed cache.hash_tree_root),
+	// derived by each node from its own fully verified cache and signed by every node in the lock hash. A VC that
+	// never opens the cache verifies each leaf's commitment by proof against it.
+	CacheRoot string `json:"cache_root"`
 }
 
 // LeafRange is an inclusive range of leaves (one-time keys) of a validator key.
@@ -354,6 +358,11 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		return pqdv.Pin{}, errors.New("invalid cache_sha256 in lock")
 	}
 
+	root, err := hex.DecodeString(strings.TrimPrefix(v.CacheRoot, "0x"))
+	if err != nil || len(root) != 32 {
+		return pqdv.Pin{}, errors.New("invalid cache_root in lock")
+	}
+
 	if len(v.Leaves) == 0 {
 		return pqdv.Pin{}, errors.New("lock validator without leaves")
 	}
@@ -361,6 +370,7 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 	return pqdv.Pin{
 		PublicKey:   [pqdv.PublicKeySize]byte(pubkey),
 		CacheSHA256: [32]byte(sum),
+		CacheRoot:   [32]byte(root),
 		Threshold:   v.Threshold,
 		Operators:   v.Operators,
 		Ranges:      slices.Clone(v.Leaves),

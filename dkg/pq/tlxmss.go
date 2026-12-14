@@ -308,7 +308,7 @@ func (tlxmssEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error
 	}
 
 	code := C.tlxmss_dkg_export_layout(strs[0], password, passwordLen, kdf, kdfParam, layout, strs[1], strs[2],
-		(*C.uint8_t)(&pubkey[0]), cbuf(buf), errLen)
+		(*C.uint8_t)(&pubkey[0]), nil, cbuf(buf), errLen)
 	if code != C.TLXMSS_OK {
 		return pubkey, ffiError(code, buf)
 	}
@@ -316,20 +316,20 @@ func (tlxmssEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error
 	return pubkey, nil
 }
 
-func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, error) {
+func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, [32]byte, error) {
 	records, err := os.MkdirTemp("", "pq-records-")
 	if err != nil {
-		return [pqdv.PublicKeySize]byte{}, errors.Wrap(err, "create records dir")
+		return [pqdv.PublicKeySize]byte{}, [32]byte{}, errors.Wrap(err, "create records dir")
 	}
 	defer os.RemoveAll(records)
 
 	s, err := openSigner(keystore, password, cache, filepath.Join(records, "r"), openProvision)
 	if err != nil {
-		return [pqdv.PublicKeySize]byte{}, err
+		return [pqdv.PublicKeySize]byte{}, [32]byte{}, err
 	}
 	defer s.Close()
 
-	return s.PublicKey, nil
+	return s.PublicKey, s.CacheRoot, nil
 }
 
 func (tlxmssEngine) Sizes(ranges []dvlayout.Range, batchSize int) (ceremonySizes, error) {

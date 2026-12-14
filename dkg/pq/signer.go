@@ -33,6 +33,8 @@ type signer struct {
 	Operators int
 	Leaves    int
 	PublicKey [pqdv.PublicKeySize]byte
+	// CacheRoot is the SSZ hash_tree_root of the cache, which the open computed from the bytes it verified.
+	CacheRoot [32]byte
 }
 
 // openSigner loads a keystore with its public cache; records is the directory of the operator's leaf records. The
@@ -77,6 +79,12 @@ func openSigner(keystore string, password []byte, cache, records string, mode op
 	}
 
 	s.ID, s.Threshold, s.Operators, s.Leaves = int(id), int(t), int(n), int(leaves)
+
+	var proved C.uint32_t
+	if code := C.tlxmss_signer_cache_root(h, (*C.uint8_t)(&s.CacheRoot[0]), &proved, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		C.tlxmss_signer_free(h)
+		return nil, ffiError(code, buf)
+	}
 
 	return s, nil
 }

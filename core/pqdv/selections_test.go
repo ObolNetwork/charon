@@ -55,6 +55,10 @@ func (anyKey) CombineRound2(uint32, [pqdv.RootSize]byte, []int, [pqdv.ShareSize]
 	return [pqdv.SignatureSize]byte{}, nil
 }
 
+func (anyKey) CommitmentProof(uint32) (pqdv.CommitmentProof, error) {
+	return pqdv.CommitmentProof{}, nil
+}
+
 // opening is a round-2 opening a VC's signer performs: a validator's leaf for a root.
 type opening struct {
 	validator eth2p0.ValidatorIndex
