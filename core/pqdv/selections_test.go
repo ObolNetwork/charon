@@ -3,12 +3,15 @@
 package pqdv_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -249,9 +252,25 @@ func fetchAttestationData(t *testing.T, url string, slot uint64, comm eth2p0.Com
 
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 
-	var sels []testHeaderSelection
+	var header struct {
+		SigningRoot string                `json:"signing_root"`
+		Selections  []testHeaderSelection `json:"selections"`
+	}
 
-	require.NoError(t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &sels))
+	require.NoError(t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &header))
 
-	return body.Data, sels
+	// As a VC must: the header names the signing root of this body, padded to 36 bytes, or it is refused.
+	root, err := body.Data.HashTreeRoot()
+	require.NoError(t, err)
+
+	padded := pqdv.PadRoot(root)
+	require.Equal(t, "0x"+hex.EncodeToString(padded[:]), header.SigningRoot)
+	require.True(t, slices.IsSortedFunc(header.Selections, func(a, b testHeaderSelection) int {
+		x, _ := strconv.ParseUint(a.ValidatorIndex, 10, 64)
+		y, _ := strconv.ParseUint(b.ValidatorIndex, 10, 64)
+
+		return cmp.Compare(x, y)
+	}))
+
+	return body.Data, header.Selections
 }

@@ -4,6 +4,7 @@ package pqdv
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -42,8 +43,8 @@ type Config struct {
 	Threshold int
 	// Index is the 0-based operator index of this node (share index - 1).
 	Index int
-	// Layout is the cluster's leaf layout: gasper-v0, or orbit-v0 for a core validator (epoch-indexed attestations).
-	// An orbit validator's planned attestations are not supported yet.
+	// Layout is the cluster's leaf layout: gasper-v0, or orbit-v0 of either role (epoch-indexed attestations, signed
+	// only in the epochs a validator is selected). The counted orbit attestation class is not signed here.
 	Layout dvlayout.Layout
 	// SlotsPerEpoch of the network.
 	SlotsPerEpoch uint64
@@ -1252,8 +1253,17 @@ type selectionJSON struct {
 	Quorums        []string `json:"quorums"`
 }
 
+// selectionsJSON is the Eth-DV-Selections header: the signing root of the served body, as signed (36 bytes), and the
+// selections of the validators whose decided entry has that root, by ascending validator index.
+type selectionsJSON struct {
+	SigningRoot string          `json:"signing_root"`
+	Selections  []selectionJSON `json:"selections"`
+}
+
 // SelectionHeader returns the Eth-DV-Selections header of an attestation_data response of a slot whose body is data:
-// the JSON array of the selections of the DVs whose decided signing root is the signing root of data. The selections
+// a JSON object with the signing root of data (padded to 36 bytes, as signed) and the selections of the DVs whose
+// decided signing root is that root, by ascending validator index. A VC recomputes the root from the body and refuses
+// the whole header if it differs. The selections
 // and the body come from one decision, and a selection is attached by the actual root of the body the VC signs, never
 // by slot alone: a DV whose decided entry differs from data (another head, another committee) gets no selection from
 // this response, so its VC never opens its leaf for data other than the decided one. A body of another slot, or with a
@@ -1266,12 +1276,19 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p
 		return "", err
 	}
 
-	sels, err = c.selectionsFor(ctx, slot, data, sels)
+	root, err := c.conf.SigningRoot(ctx, data)
 	if err != nil {
-		return "", err
+		return "", errors.Wrap(err, "signing root of attestation data")
 	}
 
-	resp := make([]selectionJSON, 0, len(sels))
+	sels = c.selectionsFor(ctx, slot, data, root, sels)
+	slices.SortFunc(sels, func(a, b Selection) int { return cmp.Compare(a.Index, b.Index) })
+
+	padded := PadRoot(root)
+	resp := selectionsJSON{
+		SigningRoot: "0x" + hex.EncodeToString(padded[:]),
+		Selections:  make([]selectionJSON, 0, len(sels)),
+	}
 
 	for _, sel := range sels {
 		e := selectionJSON{
@@ -1288,7 +1305,7 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p
 			e.Quorums = append(e.Quorums, strconv.FormatUint(uint64(q), 10))
 		}
 
-		resp = append(resp, e)
+		resp.Selections = append(resp.Selections, e)
 	}
 
 	b, err := json.Marshal(resp)
@@ -1299,21 +1316,12 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p
 	return string(b), nil
 }
 
-// selectionsFor returns the selections whose decided root is the signing root of data, none if data is not of the slot
-// or its target epoch is not the slot's epoch.
-func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.AttestationData, sels []Selection) ([]Selection, error) {
+// selectionsFor returns the selections whose decided root is root, the signing root of data, none if data is not of
+// the slot or its target epoch is not the slot's epoch.
+func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.AttestationData, root [32]byte, sels []Selection) []Selection {
 	if uint64(data.Slot) != slot || data.Source == nil || data.Target == nil || uint64(data.Target.Epoch) != c.epoch(slot) {
 		log.Warn(ctx, "PQ attestation data not of the requested slot and its epoch, no selections", nil, z.U64("slot", slot), z.U64("data_slot", uint64(data.Slot)))
-		return nil, nil
-	}
-
-	if len(sels) == 0 {
-		return nil, nil
-	}
-
-	root, err := c.conf.SigningRoot(ctx, data)
-	if err != nil {
-		return nil, errors.Wrap(err, "signing root of attestation data")
+		return nil
 	}
 
 	var resp []Selection
@@ -1324,7 +1332,7 @@ func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.
 		}
 	}
 
-	return resp, nil
+	return resp
 }
 
 // Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait, and not

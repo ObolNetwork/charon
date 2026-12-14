@@ -692,9 +692,14 @@ func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.Atte
 
 	require.NoError(vc.t, json.NewDecoder(resp.Body).Decode(&body))
 
-	var sels []headerSelection
+	var header struct {
+		SigningRoot string            `json:"signing_root"`
+		Selections  []headerSelection `json:"selections"`
+	}
 
-	require.NoError(vc.t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &sels))
+	require.NoError(vc.t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &header))
+
+	sels := header.Selections
 	require.Len(vc.t, sels, 1)
 	require.Equal(vc.t, strconv.Itoa(valIdx), sels[0].ValidatorIndex)
 

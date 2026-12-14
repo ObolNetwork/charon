@@ -24,8 +24,9 @@ const maxPQSelectionsBody = 16 << 20
 type PQHandler interface {
 	// SubmitShares stores the round-1 shares of a distributed_validator_selections request.
 	SubmitShares(ctx context.Context, body []byte) error
-	// SelectionHeader returns the Eth-DV-Selections header of an attestation_data response for a slot: the
-	// selections of the validators whose decided signing root is that of data, the response body.
+	// SelectionHeader returns the Eth-DV-Selections header of an attestation_data response for a slot: an object
+	// with the signing root of data, the response body, and the selections of the validators whose decided signing
+	// root is that root.
 	SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error)
 	// SubmitAttestations handles submitted attestations with PQ partial signatures.
 	SubmitAttestations(ctx context.Context, body []byte) error
