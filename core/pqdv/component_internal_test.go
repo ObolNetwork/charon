@@ -949,3 +949,100 @@ func TestWireSizes(t *testing.T) {
 	require.Len(t, b, 566)
 	require.Less(t, 8192*(len(b)+1), 16<<20, "the body limit of core/validatorapi")
 }
+
+// TestRound0LocalShareAfterDecision covers the first local round-0 share of a DV arriving after a decision that had no
+// local or COMMIT shares for it: the slot had resolved with no selection, and the just-in-time post must open a fresh
+// wait, so the fetch asks the peers and a refetch of the selections waits for rho. The control posts before the
+// decision.
+func TestRound0LocalShareAfterDecision(t *testing.T) {
+	for _, after := range []bool{true, false} {
+		t.Run(map[bool]string{true: "after decision", false: "before decision"}[after], func(t *testing.T) {
+			ctx, slot := t.Context(), uint64(20)
+			c := newTestComponent(t, 0, 0)
+			shares := testShares([ShareSize]byte{9})
+
+			c.RegisterRound0(func(ctx context.Context, peer int, _ *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(5 * time.Millisecond):
+					return &pbv1.QBFTPQRound0Response{Decided: true, Shares: []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[peer]}}}, nil
+				}
+			})
+
+			decide := func() {
+				c.Decided(ctx, core.NewAttesterDuty(slot), [32]byte{1}, testValue(t, slot, testPubkey), 5, nil)
+			}
+
+			if after {
+				decide()
+
+				sels, err := c.Selections(ctx, slot)
+				require.NoError(t, err)
+				require.Empty(t, sels, "no shares anywhere: no selection")
+			}
+
+			require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0])))
+
+			if !after {
+				decide()
+			}
+
+			sels, err := c.Selections(ctx, slot)
+			require.NoError(t, err)
+			require.Len(t, sels, 1)
+			require.NotNil(t, sels[0].Rho, "the late round-0 shares resolve")
+			require.Equal(t, [ShareSize]byte{9}, *sels[0].Rho)
+		})
+	}
+}
+
+// TestCombineWhenRhoArrives covers a quorum of partials that is complete before rho: the decision-time combine sees
+// every partial and returns without rho, so the round-0 rho must trigger the combine itself.
+func TestCombineWhenRhoArrives(t *testing.T) {
+	ctx, slot := t.Context(), uint64(20)
+	duty := core.NewAttesterDuty(slot)
+	c := newTestComponent(t, 0, 0)
+	shares := testShares([ShareSize]byte{9})
+
+	release := make(chan struct{})
+
+	c.RegisterRound0(func(ctx context.Context, peer int, _ *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return &pbv1.QBFTPQRound0Response{Decided: true, Shares: []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[peer]}}}, nil
+		}
+	})
+
+	signed := make(chan Signed, 1)
+	c.Subscribe(func(_ context.Context, s Signed) { signed <- s })
+
+	require.NoError(t, c.SubmitShares(ctx, entry(slot, shares[0])))
+	c.Decided(ctx, duty, [32]byte{1}, testValue(t, slot, testPubkey), 5, nil)
+
+	// Three peers' partials of quorum {1, 2, 3} before rho.
+	for op := 1; op <= 3; op++ {
+		p, err := EncodePartial(Partial{Operator: op, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b1110, Shares: make([]byte, ShareSize)}}})
+		require.NoError(t, err)
+
+		set := core.ParSignedDataSet{testPubkey: core.ParSignedData{SignedData: core.PQPartial{Root: [32]byte{}, Partial: p}, ShareIdx: op + 1}}
+		require.NoError(t, c.HandlePeerPartials(ctx, duty, set))
+	}
+
+	select {
+	case <-signed:
+		require.Fail(t, "signed without rho")
+	default:
+	}
+
+	close(release)
+
+	select {
+	case s := <-signed:
+		require.Equal(t, uint16(0b1110), s.Quorum)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "no combine once rho formed")
+	}
+}

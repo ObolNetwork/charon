@@ -865,6 +865,12 @@ func (c *Component) startRound0Unsafe(slot uint64, s *slotState) {
 		return
 	}
 
+	// A DV became pending after the slot resolved (a just-in-time round-0 post after the decision): start a fresh wait
+	// generation, so the selections wait for its rho and the fetch does not end on the closed one.
+	if isClosed(s.resolved) {
+		s.resolved = make(chan struct{})
+	}
+
 	if s.fetching {
 		// A just-in-time round-0 post of this node's VC: combine with the peers' shares held so far.
 		go c.combineRound0(context.Background(), slot, s)
@@ -877,10 +883,17 @@ func (c *Component) startRound0Unsafe(slot uint64, s *slotState) {
 }
 
 func closeOnce(ch chan struct{}) {
+	if !isClosed(ch) {
+		close(ch)
+	}
+}
+
+func isClosed(ch chan struct{}) bool {
 	select {
 	case <-ch:
+		return true
 	default:
-		close(ch)
+		return false
 	}
 }
 
@@ -895,6 +908,11 @@ const round0Retry = 100 * time.Millisecond
 func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
 	ctx, cancel := context.WithDeadline(context.Background(), c.cutoff(core.NewAttesterDuty(slot)))
 
+	// The wait generation this fetch serves; a DV that becomes pending after it closes starts a new one.
+	c.mu.Lock()
+	resolved := s.resolved
+	c.mu.Unlock()
+
 	var wg sync.WaitGroup
 
 	defer func() {
@@ -902,9 +920,17 @@ func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
 		wg.Wait()
 
 		c.mu.Lock()
+		defer c.mu.Unlock()
+
 		s.fetching = false
-		closeOnce(s.resolved)
-		c.mu.Unlock()
+		closeOnce(resolved)
+
+		// A newer generation opened while this fetch was ending: serve it.
+		if s.resolved != resolved && !isClosed(s.resolved) && ctx.Err() != context.DeadlineExceeded {
+			s.fetching = true
+
+			go c.fetchRound0Loop(slot, s)
+		}
 	}()
 
 	if c.combineRound0(ctx, slot, s) {
@@ -914,13 +940,13 @@ func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
 	if c.fetchRound0 != nil {
 		for peer := range c.conf.Operators {
 			if peer != c.conf.Index {
-				wg.Go(func() { c.pollRound0(ctx, slot, s, peer) })
+				wg.Go(func() { c.pollRound0(ctx, slot, s, peer, resolved) })
 			}
 		}
 	}
 
 	select {
-	case <-s.resolved:
+	case <-resolved:
 	case <-ctx.Done():
 		c.mu.Lock()
 		pending := len(pendingUnsafe(s))
@@ -932,7 +958,7 @@ func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
 
 // pollRound0 asks a peer for the round-0 shares of the pending DVs it has not given yet, combining after each answer,
 // until none is pending, the slot resolves or the cutoff passes.
-func (c *Component) pollRound0(ctx context.Context, slot uint64, s *slotState, peer int) {
+func (c *Component) pollRound0(ctx context.Context, slot uint64, s *slotState, peer int, resolved chan struct{}) {
 	duty := core.NewAttesterDuty(slot)
 
 	for {
@@ -967,7 +993,7 @@ func (c *Component) pollRound0(ctx context.Context, slot uint64, s *slotState, p
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.resolved:
+		case <-resolved:
 			return
 		case <-time.After(round0Retry):
 		}
@@ -1042,7 +1068,8 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+
+	var withRho []core.PubKey
 
 	for pubkey, f := range formed {
 		sel := s.selections[pubkey]
@@ -1053,16 +1080,24 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 		sel.Rho, sel.Decided, sel.Round0 = f.Rho, f.Decided, true
 		sel.Quorums = c.preference(f.Decided, s.committers)
 		s.selections[pubkey] = sel
+		withRho = append(withRho, pubkey)
 
 		log.Debug(ctx, "PQ rho from round 0", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))
 	}
 
-	if len(pendingUnsafe(s)) == 0 {
+	done := len(pendingUnsafe(s)) == 0
+	if done {
 		closeOnce(s.resolved)
-		return true
 	}
 
-	return false
+	c.mu.Unlock()
+
+	// Peers' partials may have arrived before rho: the decision-time combine saw them and returned without rho.
+	for _, pubkey := range withRho {
+		c.tryCombine(context.WithoutCancel(ctx), core.NewAttesterDuty(slot), pubkey)
+	}
+
+	return done
 }
 
 // HandleRound0 answers a peer's round-0 request (peer is its 0-based operator index): this node's VC round-0 shares
