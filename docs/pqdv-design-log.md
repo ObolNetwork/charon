@@ -23,11 +23,15 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
    class sized for expected draws has about even odds of running out over a key's lifetime when the candidate pool is
    near the cap. It also breaks under promotion and demotion. We pay for unused epochs instead (a devnet key is about
    17k leaves). Counters stay in the code, off by default.
-8. **Signers keep commitments from the authenticated import in memory.** Rereading them from a file lets an in-place
-   edit admit a second ρ for a leaf.
-   - Proposed: a VC needs only the commitments (18 B per leaf, about 5.6 MB for a 3-year key), checked against a hash
-     in its keystore, not the full 3,906 B-per-leaf cache. Charon owns and verifies the cache.
-   - Under the one-fault, trusted VC-charon pair model, a wrong commitment at one VC costs liveness, not safety.
+8. **Signers keep commitments fixed from an authenticated source, and VCs don't need the cache.** Rereading
+   commitments from a file lets an in-place edit admit a second ρ for a leaf. The signer itself only uses the 18 B
+   commitment per leaf; the 3,906 B rows are for combining, which is charon's job.
+   - Chosen for VCs: charon returns each commitment with an SSZ proof against the cache's `hash_tree_root`, in the
+     result of the epoch-ahead selections POST. The ceremony validates the full cache and every node signs that root
+     in the lock. A VC verifies the proof, never holds the 1.2 GB cache, and adds a few hashes per duty.
+   - Rejected: VCs trusting charon's commitments unverified. Trust in charon's decided data doesn't give it authority
+     to choose which chain positions a share opens.
+   - Signers with more control, such as TEE signers, may extract and seal all commitments at provisioning instead.
 9. **Import states its expected origin.** DKG is the default and refuses any lock not signed by every node. Dealer mode
    is never inferred from missing signatures, since a stripped or failed-ceremony lock would then pass as a dealer lock.
 10. **Cache replication should use charon's authenticated peers, not a torrent library or fountain codes (proposed).**
