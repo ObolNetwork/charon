@@ -639,7 +639,8 @@ func testPartial(t *testing.T, op int) []byte {
 
 // TestRound0SilentPeer covers a silent and a slow round-0 peer: the node forms rho from its own round-0 shares and the
 // two prompt peers', without waiting for the third, and cancels its request. The cutoff is an hour away and nothing
-// else bounds the request.
+// else bounds the request. The prompt peers answer only once the late peer has been asked: the node asks each peer
+// from its own goroutine and asks none once rho is formed, so without that the late peer may never be asked.
 func TestRound0SilentPeer(t *testing.T) {
 	for _, silent := range []bool{true, false} {
 		t.Run(map[bool]string{true: "silent", false: "slow"}[silent], func(t *testing.T) {
@@ -668,12 +669,24 @@ func testRound0SilentPeer(t *testing.T, silent bool) {
 
 	const late = 3
 
-	cancelled := make(chan struct{})
+	var (
+		cancelled = make(chan struct{})
+		asked     = make(chan struct{})
+		askedOnce sync.Once
+	)
 
 	nodes[0].RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
 		if peer != late {
+			select {
+			case <-asked:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+
 			return nodes[peer].HandleRound0(ctx, 0, req), nil
 		}
+
+		askedOnce.Do(func() { close(asked) })
 
 		if silent {
 			<-ctx.Done()
