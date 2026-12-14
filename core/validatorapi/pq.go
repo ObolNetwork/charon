@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/url"
 
+	eth2client "github.com/attestantio/go-eth2-client"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/core/pqdv"
@@ -21,8 +24,9 @@ const maxPQSelectionsBody = 16 << 20
 type PQHandler interface {
 	// SubmitShares stores the round-1 shares of a distributed_validator_selections request.
 	SubmitShares(ctx context.Context, body []byte) error
-	// SelectionHeader returns the Eth-DV-Selections header of a slot's attestations.
-	SelectionHeader(ctx context.Context, slot uint64) (string, error)
+	// SelectionHeader returns the Eth-DV-Selections header of an attestation_data response for a slot: the
+	// selections of the validators whose decided signing root is that of data, the response body.
+	SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error)
 	// SubmitAttestations handles submitted attestations with PQ partial signatures.
 	SubmitAttestations(ctx context.Context, body []byte) error
 }
@@ -76,31 +80,36 @@ func pqSubmitShares(h PQHandler) handlerFunc {
 	}
 }
 
-// pqAttestationData appends the Eth-DV-Selections header to the attestation_data response; the body is unchanged.
-func pqAttestationData(h PQHandler, next handlerFunc) handlerFunc {
-	return func(ctx context.Context, params map[string]string, header http.Header, query url.Values, typ contentType, body []byte) (any, http.Header, error) {
-		res, headers, err := next(ctx, params, header, query, typ, body)
-		if err != nil {
-			return nil, nil, err
-		}
-
+// pqAttestationData returns the attestation_data handler of the PQ listener: the body is the duty data as without PQ,
+// and the Eth-DV-Selections header is derived from that same body. It lists only the validators whose decided signing
+// root is the root of this body, so a VC never gets a selection for data it was not served: another committee's data
+// may differ in its head (the duty DB keeps one per committee), and opening a validator's leaf for another root would
+// spend the leaf.
+func pqAttestationData(h PQHandler, p eth2client.AttestationDataProvider) handlerFunc {
+	return func(ctx context.Context, _ map[string]string, _ http.Header, query url.Values, _ contentType, _ []byte) (any, http.Header, error) {
 		slot, err := uintQuery(query, "slot")
 		if err != nil {
 			return nil, nil, err
 		}
 
-		sel, err := h.SelectionHeader(ctx, slot)
+		data, err := fetchAttestationData(ctx, p, query)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if headers == nil {
-			headers = make(http.Header)
+		if data == nil {
+			return nil, nil, errors.New("no attestation data")
 		}
 
+		sel, err := h.SelectionHeader(ctx, slot, *data)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		headers := make(http.Header)
 		headers.Set(pqdv.HeaderSelections, sel)
 
-		return res, headers, nil
+		return attestationDataResponse{Data: data}, headers, nil
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/core/pqdv"
@@ -25,7 +26,9 @@ type fakePQ struct {
 
 func (*fakePQ) SubmitShares(context.Context, []byte) error { return nil }
 
-func (*fakePQ) SelectionHeader(context.Context, uint64) (string, error) { return "[]", nil }
+func (*fakePQ) SelectionHeader(context.Context, uint64, eth2p0.AttestationData) (string, error) {
+	return "[]", nil
+}
 
 func (f *fakePQ) SubmitAttestations(_ context.Context, body []byte) error {
 	f.submitted++

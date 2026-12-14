@@ -421,7 +421,7 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 		for i, e := range endpoints {
 			switch e.Name {
 			case "attestation_data":
-				endpoints[i].Handler = pqAttestationData(o.pq, e.Handler)
+				endpoints[i].Handler = pqAttestationData(o.pq, h)
 			case "submit_attestations_v2":
 				endpoints[i].Handler = pqSubmitAttestations(o.pq)
 			default:
@@ -729,40 +729,49 @@ func getValidator(p eth2client.ValidatorsProvider) handlerFunc {
 // attestationData returns a handler function for the attestation data endpoint.
 func attestationData(p eth2client.AttestationDataProvider) handlerFunc {
 	return func(ctx context.Context, _ map[string]string, _ http.Header, query url.Values, _ contentType, _ []byte) (any, http.Header, error) {
-		slot, err := uintQuery(query, "slot")
+		data, err := fetchAttestationData(ctx, p, query)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		// The committee_index parameter is deprecated: post-electra it may always be 0 and
-		// post-gloas spec-compliant validator clients should omit it entirely, so default to 0.
-		var commIdx uint64
-
-		if query.Has("committee_index") {
-			commIdx, err = uintQuery(query, "committee_index")
-			if err != nil {
-				return nil, nil, err
-			}
-		}
-
-		opts := &eth2api.AttestationDataOpts{
-			Slot:           eth2p0.Slot(slot),
-			CommitteeIndex: eth2p0.CommitteeIndex(commIdx),
-		}
-
-		eth2Resp, err := p.AttestationData(ctx, opts)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		data := eth2Resp.Data
-
-		return struct {
-			Data *eth2p0.AttestationData `json:"data"`
-		}{
-			Data: data,
-		}, nil, nil
+		return attestationDataResponse{Data: data}, nil, nil
 	}
+}
+
+// attestationDataResponse is the body of the attestation_data response.
+type attestationDataResponse struct {
+	Data *eth2p0.AttestationData `json:"data"`
+}
+
+// fetchAttestationData returns the attestation data of the slot and committee index of an attestation_data query.
+func fetchAttestationData(ctx context.Context, p eth2client.AttestationDataProvider, query url.Values) (*eth2p0.AttestationData, error) {
+	slot, err := uintQuery(query, "slot")
+	if err != nil {
+		return nil, err
+	}
+
+	// The committee_index parameter is deprecated: post-electra it may always be 0 and
+	// post-gloas spec-compliant validator clients should omit it entirely, so default to 0.
+	var commIdx uint64
+
+	if query.Has("committee_index") {
+		commIdx, err = uintQuery(query, "committee_index")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	opts := &eth2api.AttestationDataOpts{
+		Slot:           eth2p0.Slot(slot),
+		CommitteeIndex: eth2p0.CommitteeIndex(commIdx),
+	}
+
+	eth2Resp, err := p.AttestationData(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return eth2Resp.Data, nil
 }
 
 // submitAttestations returns a handler function for the attestation submitter v2 endpoint.

@@ -154,9 +154,11 @@ type Signed struct {
 // Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil if it did not
 // combine) and the quorums containing this node in preference order.
 type Selection struct {
-	PubKey  core.PubKey
-	Index   eth2p0.ValidatorIndex
-	Leaf    uint32
+	PubKey core.PubKey
+	Index  eth2p0.ValidatorIndex
+	Leaf   uint32
+	// Root is the decided signing root of the validator's entry: the selection serves only data of this root.
+	Root    [32]byte
 	Rho     *[ShareSize]byte
 	Quorums []uint16
 	// Decided is the quorum whose shares gave rho, 0 if none.
@@ -635,7 +637,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	if decided {
 		// A just-in-time round-0 post for a decided duty without rho: retry rho now.
 		if _, ok := s.selections[pubkey]; !ok {
-			s.selections[pubkey] = Selection{PubKey: pubkey, Index: c.conf.Keys[pubkey].Index, Leaf: want, Quorums: c.preference(0, s.committers)}
+			s.selections[pubkey] = Selection{PubKey: pubkey, Index: c.conf.Keys[pubkey].Index, Leaf: want, Root: s.roots[pubkey], Quorums: c.preference(0, s.committers)}
 		}
 
 		c.startRound0Unsafe(slot, s)
@@ -681,7 +683,8 @@ func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int6
 }
 
 // members returns the attestation data of the DVs of this cluster in a QBFT value of the duty whose entries validate:
-// attestation data of the duty's slot for the DV's validator index, at a leaf the DV's key holds. Other entries and an
+// attestation data and duty of the duty's slot, with the target epoch of that slot, for the DV's validator index, at a
+// leaf the DV's key holds. Other entries and an
 // invalid value give no member: nothing is released for them.
 func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]eth2p0.AttestationData {
 	pb, ok := value.(*pbv1.UnsignedDataSet)
@@ -711,8 +714,9 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 		}
 
 		att, ok := data.(core.AttestationData)
-		if !ok || uint64(att.Data.Slot) != duty.Slot || att.Duty.ValidatorIndex != key.Index ||
-			att.Data.Source == nil || att.Data.Target == nil || !dvlayout.Contains(key.Key.Ranges(), leaf) {
+		if !ok || uint64(att.Data.Slot) != duty.Slot || uint64(att.Duty.Slot) != duty.Slot || att.Duty.ValidatorIndex != key.Index ||
+			att.Data.Source == nil || att.Data.Target == nil || uint64(att.Data.Target.Epoch) != c.epoch(duty.Slot) ||
+			!dvlayout.Contains(key.Key.Ranges(), leaf) {
 			log.Warn(ctx, "Invalid PQ duty value entry, nothing released for it", nil, z.Any("duty", duty), z.Any("pubkey", pubkey))
 			continue
 		}
@@ -805,7 +809,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 			continue
 		}
 
-		sel := Selection{PubKey: pubkey, Index: key.Index, Leaf: leaf}
+		sel := Selection{PubKey: pubkey, Index: key.Index, Leaf: leaf, Root: roots[pubkey]}
 
 		rho, set, err := c.combineRho(key.Key, leaf, pubkey, bySource)
 		if err != nil {
@@ -1212,11 +1216,21 @@ type selectionJSON struct {
 	Quorums        []string `json:"quorums"`
 }
 
-// SelectionHeader returns the Eth-DV-Selections header of a slot: the JSON array of the selections of the DVs that
-// attest in the slot. An entry is about 126 bytes at 3-of-4 (a 7-digit index, an 8-digit leaf, 18-byte rho, three
-// quorums), so a 4 KiB header holds 32 validators of a slot and an 8 KiB one 64. It waits up to RhoWait for the decision.
-func (c *Component) SelectionHeader(ctx context.Context, slot uint64) (string, error) {
+// SelectionHeader returns the Eth-DV-Selections header of an attestation_data response of a slot whose body is data:
+// the JSON array of the selections of the DVs whose decided signing root is the signing root of data. The selections
+// and the body come from one decision, and a selection is attached by the actual root of the body the VC signs, never
+// by slot alone: a DV whose decided entry differs from data (another head, another committee) gets no selection from
+// this response, so its VC never opens its leaf for data other than the decided one. A body of another slot, or with a
+// target epoch other than the slot's, gets none. An entry is about 126 bytes at 3-of-4 (a 7-digit index, an 8-digit
+// leaf, 18-byte rho, three quorums), so a 4 KiB header holds 32 validators of a slot and an 8 KiB one 64. It waits up
+// to RhoWait for the decision.
+func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error) {
 	sels, err := c.Selections(ctx, slot)
+	if err != nil {
+		return "", err
+	}
+
+	sels, err = c.selectionsFor(ctx, slot, data, sels)
 	if err != nil {
 		return "", err
 	}
@@ -1247,6 +1261,34 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64) (string, e
 	}
 
 	return string(b), nil
+}
+
+// selectionsFor returns the selections whose decided root is the signing root of data, none if data is not of the slot
+// or its target epoch is not the slot's epoch.
+func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.AttestationData, sels []Selection) ([]Selection, error) {
+	if uint64(data.Slot) != slot || data.Source == nil || data.Target == nil || uint64(data.Target.Epoch) != c.epoch(slot) {
+		log.Warn(ctx, "PQ attestation data not of the requested slot and its epoch, no selections", nil, z.U64("slot", slot), z.U64("data_slot", uint64(data.Slot)))
+		return nil, nil
+	}
+
+	if len(sels) == 0 {
+		return nil, nil
+	}
+
+	root, err := c.conf.SigningRoot(ctx, data)
+	if err != nil {
+		return nil, errors.Wrap(err, "signing root of attestation data")
+	}
+
+	var resp []Selection
+
+	for _, sel := range sels {
+		if sel.Root == root {
+			resp = append(resp, sel)
+		}
+	}
+
+	return resp, nil
 }
 
 // Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait, and not
