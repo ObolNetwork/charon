@@ -182,29 +182,78 @@ func (s *Signer) PublicKey() [PublicKeySize]byte { return s.publicKey }
 // Ranges returns the leaf ranges of the key.
 func (s *Signer) Ranges() []dvlayout.Range { return s.ranges }
 
-// RaiseFloor closes, durably, the leaves below floor in the range of floor (a fresh-start floor); it never lowers one.
-func (s *Signer) RaiseFloor(floor uint32) error {
+// RaiseFloor raises, durably, the floor (the recovery cursor) of the leaf-guard partition that starts at first to
+// cursor: the leaves of that partition below cursor are closed, as for a fresh start; it never lowers one. The partition
+// is named by its first leaf (Partitions), never found by containment, and cursor runs from first to the partition's
+// exclusive end Last+1, which exhausts it. On a pending partition it installs the recovery fence; the other partitions
+// are unaffected.
+func (s *Signer) RaiseFloor(first, cursor uint32) error {
 	buf := make([]byte, errLen)
-	if code := C.tlxmss_signer_raise_floor(s.h, C.uint32_t(floor), cbuf(buf), errLen); code != C.TLXMSS_OK {
+	if code := C.tlxmss_signer_raise_floor(s.h, C.uint32_t(first), C.uint32_t(cursor), cbuf(buf), errLen); code != C.TLXMSS_OK {
 		return ffiError(code, buf)
 	}
 
 	return nil
 }
 
-// GuardState returns the leaf guard state of the range of leaf: pending while it awaits its recovery fence (an
-// OpenRecover open before RaiseFloor), and base, the lowest leaf that is not closed.
-func (s *Signer) GuardState(leaf uint32) (bool, uint32, error) {
+// GuardStatus is the state of a leaf-guard partition.
+type GuardStatus int
+
+const (
+	// GuardEnabled is a partition that signs.
+	GuardEnabled GuardStatus = C.TLXMSS_GUARD_ENABLED
+	// GuardPending is a partition that awaits its recovery fence (an OpenRecover open before RaiseFloor).
+	GuardPending GuardStatus = C.TLXMSS_GUARD_PENDING
+	// GuardExhausted is a partition whose floor is its exclusive end.
+	GuardExhausted GuardStatus = C.TLXMSS_GUARD_EXHAUSTED
+)
+
+// GuardState is the leaf-guard state of a partition: its leaves, its status, its floor (the recovery cursor, up to
+// Last+1) and its base (the bottom of the retry window, at least the floor).
+type GuardState struct {
+	Partition dvlayout.Range
+	Status    GuardStatus
+	Floor     uint32
+	Base      uint32
+}
+
+// GuardState returns the leaf-guard state of the partition of leaf.
+func (s *Signer) GuardState(leaf uint32) (GuardState, error) {
 	var (
-		pending, base C.uint32_t
-		buf           = make([]byte, errLen)
+		state C.TlxmssGuardState
+		buf   = make([]byte, errLen)
 	)
 
-	if code := C.tlxmss_signer_guard_state(s.h, C.uint32_t(leaf), &pending, &base, cbuf(buf), errLen); code != C.TLXMSS_OK {
-		return false, 0, ffiError(code, buf)
+	if code := C.tlxmss_signer_guard_state(s.h, C.uint32_t(leaf), &state, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return GuardState{}, ffiError(code, buf)
 	}
 
-	return pending != 0, uint32(base), nil
+	return GuardState{
+		Partition: dvlayout.Range{First: uint32(state.first), Last: uint32(state.last)},
+		Status:    GuardStatus(state.state),
+		Floor:     uint32(state.floor),
+		Base:      uint32(state.base),
+	}, nil
+}
+
+// Partitions returns the partitions of the leaf guard: the key's ranges split at the layout regions, one record each.
+func (s *Signer) Partitions() ([]dvlayout.Range, error) {
+	var (
+		parts = make([]C.TlxmssRange, (dvlayout.NumClasses+3)*dvlayout.MaxRanges) // each range splits at most at 7 boundaries
+		count C.size_t
+		buf   = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_signer_partitions(s.h, &parts[0], C.size_t(len(parts)), &count, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return nil, ffiError(code, buf)
+	}
+
+	resp := make([]dvlayout.Range, 0, int(count))
+	for _, p := range parts[:count] {
+		resp = append(resp, dvlayout.Range{First: uint32(p.first), Last: uint32(p.last)})
+	}
+
+	return resp, nil
 }
 
 // Round1Share returns this operator's round-1 share of rho at leaf for the quorum, masked under the context.

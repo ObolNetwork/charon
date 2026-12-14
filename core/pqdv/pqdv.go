@@ -20,7 +20,7 @@
 //     charon exchanges them via parsigex, combines the first complete quorum with the public cache, verifies the
 //     leanXMSS signature and hands it to its subscribers (a PQ beacon node does not exist yet).
 //
-// Leaves follow the gasper-v0 layout, or orbit-v0 for a core validator (eth2util/dvlayout): the attestation of epoch e
+// Leaves follow the gasper-v0 or orbit-v0 layout, of either orbit-v0 role (eth2util/dvlayout): the attestation of epoch e
 // signs at 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 36 bytes (PadRoot).
 package pqdv
 
@@ -67,13 +67,16 @@ var ErrRefused = errors.NewSentinel("tlxmss refused")
 type OpenMode int
 
 const (
-	// OpenProvision is the first open after the ceremony: it makes a fresh record for every range and refuses a
-	// records directory that holds any record.
+	// OpenProvision is the first open after the ceremony: it makes a fresh record for every guard partition (the key's
+	// ranges split at the layout regions) and refuses a records directory that holds any record.
 	OpenProvision OpenMode = iota + 1
-	// OpenResume is every later open: it needs the record of every range, bound to this share, and makes nothing.
+	// OpenResume is every later open: it needs the record of every partition, bound to this share and to the cache it
+	// was kept under, and makes nothing. A partition still pending its recovery fence refuses its own leaves; the
+	// others sign.
 	OpenResume
-	// OpenRecover is the open after lost or possibly stale records (a wipe, a restore, a new host): every range refuses
-	// both rounds until Signer.RaiseFloor installs its fence (for attestations, the leaf of the startup epoch + 2).
+	// OpenRecover is the open after lost or possibly stale records (a wipe, a restore, a new host): every partition
+	// that is not exhausted refuses both rounds until Signer.RaiseFloor installs its fence (for attestations, the leaf
+	// of the startup epoch + 2; for a counter class its recovery cursor, which may be its exclusive end).
 	OpenRecover
 )
 
@@ -180,8 +183,10 @@ type Pin struct {
 	AnchorEpoch uint64
 }
 
-// CheckLayout returns an error unless the pin's layout is l (its name, role and anchor epoch), and every pinned range
-// lies within one region of it: the one-off leaves, the attestation region, or the region of one class of l.
+// CheckLayout returns an error unless the pin's layout is l (its name, role and anchor epoch), and the pinned ranges fit
+// its regions (Layout.CheckRanges): partitioned by region, as the tlxmss leaf guard partitions them, each lies in the
+// one-off leaves, the attestation region or one class of l. Adjacent full classes that the canonical form merges into
+// one range are two partitions.
 func (p Pin) CheckLayout(l dvlayout.Layout) error {
 	if p.Layout != l.ID() || p.Role != l.Role {
 		return errors.New("pinned key layout differs", z.Str("pinned", p.Layout), z.Str("pinned_role", string(p.Role)),
@@ -192,10 +197,8 @@ func (p Pin) CheckLayout(l dvlayout.Layout) error {
 		return errors.New("pinned key anchor epoch differs", z.U64("pinned", p.AnchorEpoch), z.U64("expected", l.AnchorEpoch))
 	}
 
-	for _, r := range p.Ranges {
-		if !l.WithinRegion(r) {
-			return errors.New("pinned key range crosses a layout region", z.Str("layout", l.ID()), z.U64("first", uint64(r.First)), z.U64("last", uint64(r.Last)))
-		}
+	if err := l.CheckRanges(p.Ranges); err != nil {
+		return errors.Wrap(err, "pinned key ranges do not fit the layout", z.Str("layout", l.ID()))
 	}
 
 	return nil

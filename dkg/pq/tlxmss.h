@@ -53,15 +53,20 @@ extern "C" {
 /* How tlxmss_signer_open and tlxmss_signer_open_pinned open the leaf records. There is no default: 0 is TLXMSS_INVALID.
  *   PROVISION: the first open after the ceremony. Makes the records directory if needed and a fresh record for every
  *              range; refuses (TLXMSS_LOAD) a directory that holds any record.
- *   RESUME:    every later open. Needs the record of every range, bound to this share; refuses (TLXMSS_LOAD) a missing
- *              directory or record, a damaged or truncated record, a record of another public key, operator index or
- *              range, and a record that still awaits its recovery fence. It never makes anything.
+ *   RESUME:    every later open. Needs the record of every partition, bound to this share and to the cache it was
+ *              kept under; refuses (TLXMSS_LOAD) a missing directory or record, a damaged or truncated record, and a
+ *              record of another public key, cache, randomizer search version, operator index or partition. A partition
+ *              that awaits its recovery fence stays pending and refuses its own leaves (TLXMSS_REFUSED); the other
+ *              partitions sign. An exhausted partition stays exhausted. It never makes anything.
  *   RECOVER:   the records are lost or may be stale (a wipe, a restore from backup, a move to a new host). Keeps the
- *              records of this share that exist, makes the missing ones, and marks every range pending, durably, before
- *              it returns. A pending range refuses round 1 and round 2 (TLXMSS_REFUSED) until tlxmss_signer_raise_floor
- *              installs its fence: for the attestation range the leaf of the startup epoch + 2, for a counter range the
- *              leaf of its accepted recovery cursor. A RESUME of a pending record is refused, so a recovery that stops
- *              before its fences is recovered again. A damaged or foreign record is refused here too: move it aside.
+ *              records of this share that exist, makes the missing ones, and marks every partition that is not
+ *              exhausted pending, durably, before it returns. A pending partition refuses round 1 and round 2
+ *              (TLXMSS_REFUSED) until tlxmss_signer_raise_floor installs its fence: for the attestation partition the
+ *              leaf of the startup epoch + 2, for a counter partition its accepted recovery cursor, which may be its
+ *              exclusive end (the partition is then exhausted). A damaged or foreign record is refused here too: move
+ *              it aside.
+ * The partitions of the records are the ranges of the key split at the regions of the layouts (the one-offs, the
+ * attestation region, each counter class: tlxmss_signer_partitions), whatever the canonical ranges merge.
  * A byte-identical restore of old records cannot be told from current ones by the files alone: any restore of the
  * records goes through RECOVER. */
 #define TLXMSS_OPEN_PROVISION 1
@@ -107,13 +112,15 @@ int tlxmss_signer_open(const char *keystore, const uint8_t *password, size_t pas
 /* As tlxmss_signer_open, after checking the clear fields of the keystore against `expected` (not null): TLXMSS_LOAD if
  * any differs.
  *
- * The leaf records in `records` are a leaf guard per range of the key (src/guard.rs): a base, a window of 64 leaves
+ * The leaf records in `records` are a leaf guard per partition of the key (src/guard.rs): a base, a window of 64 leaves
  * above it with the root of each used leaf, and the last (leaf, root), constant size, written and synced (file and
  * directory) before tlxmss_round2_shares releases anything. Leaves of a range may complete out of order within the
  * window; a leaf below the window, or a used leaf with another root, is TLXMSS_REFUSED; an identical re-sign is
  * allowed. tlxmss_round1_share consults the same guard without I/O: it refuses a leaf below the window and a pending
- * range. The header of each record carries the group public key, the operator index and the range, checked on every
- * open.
+ * or exhausted partition. The header of each record carries the group public key, the SHA-256 of the cache that the
+ * open checked (the pinned one, for a pinned open), the version of the randomizer search, the operator index and the
+ * partition, checked on every open. The commitments of the cache are kept in memory from the scan that checked its SHA-256; a later write
+ * to the file never changes one.
  *
  * The signer owns the single-writer rule: it takes an exclusive lock on `records`/leafguard.lock before it reads or
  * writes a record and holds it until tlxmss_signer_free, so a second handle on the directory, in this or another
@@ -122,15 +129,36 @@ int tlxmss_signer_open_pinned(const char *keystore, const uint8_t *password, siz
                               const char *records, uint32_t mode, const TlxmssPin *expected, TlxmssSigner **out,
                               char *err, size_t err_len);
 
-/* Raises the base of the leaf guard of the range of `floor` to `floor`, durably (a fresh-start floor); it never lowers
- * a base. On a range that awaits its recovery fence (TLXMSS_OPEN_RECOVER) it installs the fence in the same durable
- * write: the range takes both rounds again, from `floor`. TLXMSS_REFUSED for a leaf with no key. */
-int tlxmss_signer_raise_floor(const TlxmssSigner *signer, uint32_t floor, char *err, size_t err_len);
+/* Raises the floor (the recovery cursor) of the guard partition that starts at `first` to `cursor`, durably (a
+ * fresh-start floor); it never lowers a floor. The partition is named by its first leaf, never found by containment,
+ * and `cursor` runs from `first` to the partition's exclusive end `last + 1`: at the end the partition is exhausted
+ * and refuses every leaf. On a partition that awaits its recovery fence (TLXMSS_OPEN_RECOVER) it installs the fence in
+ * the same durable write: that partition takes both rounds again, from `cursor`; the others are unaffected.
+ * TLXMSS_REFUSED for a `first` that starts no partition or a cursor outside it. */
+int tlxmss_signer_raise_floor(const TlxmssSigner *signer, uint32_t first, uint32_t cursor, char *err, size_t err_len);
 
-/* The guard state of the range of `leaf`: `*pending` 1 while it awaits its recovery fence, else 0; `*base` the lowest
- * leaf that is not closed. TLXMSS_REFUSED for a leaf with no key. */
-int tlxmss_signer_guard_state(const TlxmssSigner *signer, uint32_t leaf, uint32_t *pending, uint32_t *base, char *err,
+#define TLXMSS_GUARD_ENABLED 0   /* the partition signs */
+#define TLXMSS_GUARD_PENDING 1   /* it awaits its recovery fence */
+#define TLXMSS_GUARD_EXHAUSTED 2 /* its floor is its exclusive end */
+
+/* The guard state of a partition. The floor (the recovery cursor) and the base (the bottom of the retry window of 64
+ * leaves) are kept apart: the window moves with the leaves signed, the floor only with a fence. */
+typedef struct TlxmssGuardState {
+    uint32_t first;
+    uint32_t last;
+    uint32_t state; /* TLXMSS_GUARD_* */
+    uint32_t floor; /* every leaf below it is closed; up to last + 1 */
+    uint32_t base;  /* the lowest leaf that is not closed, at least floor */
+} TlxmssGuardState;
+
+/* The guard state of the partition of `leaf`. TLXMSS_REFUSED for a leaf with no key. */
+int tlxmss_signer_guard_state(const TlxmssSigner *signer, uint32_t leaf, TlxmssGuardState *state, char *err,
                               size_t err_len);
+
+/* The partitions of the leaf guard, ascending: `*len` gets their count and `partitions` of `cap` entries gets them;
+ * TLXMSS_BUFFER if `cap` is too small, with `*len` set. */
+int tlxmss_signer_partitions(const TlxmssSigner *signer, TlxmssRange *partitions, size_t cap, size_t *len, char *err,
+                             size_t err_len);
 
 /* Waits for the calls in flight, then drops the key share and releases the records (see "Handle lifetimes"). */
 void tlxmss_signer_free(TlxmssSigner *signer);
@@ -280,6 +308,20 @@ typedef struct TlxmssDkgStats {
 
 /* TLXMSS_OK if the DKG supports t-of-n (2-of-3, 3-of-4, 3-of-5, ...), else TLXMSS_INVALID with the reason. */
 int tlxmss_dkg_check_shape(uint32_t n, uint32_t t, char *err, size_t err_len);
+
+/* The sizes of a ceremony of some leaves, for a preflight before it starts. */
+typedef struct TlxmssDkgSizes {
+    uint64_t leaves;
+    uint64_t staged_tree_bytes;  /* the tree in the staging directory: 3,906 B per leaf + 18 B per stored node; the key
+                                    share and the other staged files add a few kilobytes */
+    uint64_t cache_bytes;        /* the public cache that the export writes to the output directory */
+    uint64_t chain_batches;      /* ceil(72 leaves / batch_size) */
+    uint64_t commitment_batches; /* ceil(leaves / batch_size) */
+} TlxmssDkgSizes;
+
+/* The sizes of a ceremony of `ranges` (as tlxmss_dkg_new_ranges takes them) at `batch_size` (0 for the default). */
+int tlxmss_dkg_sizes(const TlxmssRange *ranges, size_t range_count, uint32_t batch_size, TlxmssDkgSizes *sizes,
+                     char *err, size_t err_len);
 
 /* `ranges` holds `range_count` ranges: sorted, disjoint (adjacent ones merge), at most 16, at most 2^31 leaves in all.
  * The cost of the ceremony is per leaf, wherever the leaves are. `settings` may be null. `staging_dir` must hold no

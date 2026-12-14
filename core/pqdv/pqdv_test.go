@@ -1540,25 +1540,57 @@ func TestSignerOpenModes(t *testing.T) {
 	_, err = open(t.TempDir(), pqdv.OpenResume)
 	require.Error(t, err)
 
-	// RECOVER: both rounds refused until the fence.
-	s, err = open(t.TempDir(), pqdv.OpenRecover)
+	// RECOVER: both rounds refused until the fence of each partition.
+	recovered := t.TempDir()
+	s, err = open(recovered, pqdv.OpenRecover)
+	require.NoError(t, err)
+
+	state, err := s.GuardState(leaf)
+	require.NoError(t, err)
+	require.Equal(t, pqdv.GuardPending, state.Status)
+	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused)
+
+	// The fence names its partition: the attestation partition, from the leaf of the startup epoch + 2.
+	require.NoError(t, s.RaiseFloor(state.Partition.First, leaf))
+
+	state, err = s.GuardState(leaf)
+	require.NoError(t, err)
+	require.Equal(t, pqdv.GuardEnabled, state.Status)
+	require.Equal(t, leaf, state.Base)
+	require.Equal(t, leaf, state.Floor)
+	require.NoError(t, round1(s, leaf))
+	require.ErrorIs(t, round1(s, leaf-1), pqdv.ErrRefused, "below the fence")
+
+	// A cursor at the exclusive end exhausts the one-off partition; a cursor past it is refused.
+	parts, err := s.Partitions()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), parts[0].First)
+	require.ErrorIs(t, s.RaiseFloor(0, parts[0].Last+2), pqdv.ErrRefused)
+	require.NoError(t, s.RaiseFloor(0, parts[0].Last+1))
+
+	state, err = s.GuardState(1)
+	require.NoError(t, err)
+	require.Equal(t, pqdv.GuardExhausted, state.Status)
+	require.ErrorIs(t, round1(s, 1), pqdv.ErrRefused)
+	s.Close()
+
+	// RESUME with the class partitions still pending opens the signer: the fenced attestation partition signs, the
+	// exhausted and the pending partitions refuse their own leaves.
+	s, err = open(recovered, pqdv.OpenResume)
 	require.NoError(t, err)
 
 	defer s.Close()
 
-	pending, _, err := s.GuardState(leaf)
-	require.NoError(t, err)
-	require.True(t, pending)
-	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused)
-
-	require.NoError(t, s.RaiseFloor(leaf))
-
-	pending, base, err := s.GuardState(leaf)
-	require.NoError(t, err)
-	require.False(t, pending)
-	require.Equal(t, leaf, base)
 	require.NoError(t, round1(s, leaf))
-	require.ErrorIs(t, round1(s, leaf-1), pqdv.ErrRefused, "below the fence")
+	require.ErrorIs(t, round1(s, 1), pqdv.ErrRefused)
+
+	proposer, err := layout.RareLeaf(dvlayout.ClassProposer, 0)
+	require.NoError(t, err)
+	require.ErrorIs(t, round1(s, proposer), pqdv.ErrRefused)
+
+	state, err = s.GuardState(proposer)
+	require.NoError(t, err)
+	require.Equal(t, pqdv.GuardPending, state.Status)
 }
 
 // TestPinnedImport covers the pin from the signed lock: a replaced cache with a keystore rewritten to match it, and
@@ -1628,5 +1660,5 @@ func TestPinnedImport(t *testing.T) {
 	// A gasper-v0 key's one-offs and aggregate class cross the regions of orbit-v0.
 	orbitPin := f.pin
 	orbitPin.Layout, orbitPin.Role = dvlayout.OrbitV0, dvlayout.RoleCore
-	require.ErrorContains(t, orbitPin.CheckLayout(core), "crosses")
+	require.ErrorContains(t, orbitPin.CheckLayout(core), "do not fit the layout")
 }
