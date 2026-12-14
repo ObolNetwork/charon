@@ -93,7 +93,7 @@ The unencrypted key shares are staged under --pq-staging-dir (tmpfs by default),
 	flags.Uint64Var(&config.StartEpoch, "pq-start-epoch", 0, "First epoch of the key's attestation window; 0 uses the epoch of the definition timestamp (at least the anchor epoch).")
 	flags.Uint64Var(&config.LifetimeEpochs, "pq-lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Epochs of the key's attestation window; 246544 is about three years.")
 	flags.BoolVar(&devnet, "pq-devnet-lifetime", false, "Use the devnet key lifetime of 12600 epochs (about 8 weeks) instead of --pq-lifetime-epochs.")
-	flags.Uint32Var(&config.ClassLeaves, "pq-class-leaves", 0, "Leaves of each class of the leaf layout, a power of two up to 65536; 0 uses 16384. The classes dominate a devnet key: a smaller value shrinks it.")
+	flags.Uint32Var(&config.ClassLeaves, "pq-class-leaves", 0, "Leaves of each class of the leaf layout, a power of two up to 65536; 0 scales with --pq-lifetime-epochs: 16384 for three years, 1024 for --pq-devnet-lifetime (from 256 to 65536). A devnet of few validators has more rare duties per validator: raise it there.")
 	flags.IntVar(&config.BatchesInFlight, "pq-batches-in-flight", 96, "tlxmss batches in flight per ceremony; more hide more round-trip latency at the cost of memory.")
 	flags.Uint32Var(&config.VRFSlots, "pq-vrf-slots", 0, "VRF slots per validator key; 0 for none.")
 	flags.IntVar(&config.Threshold, "pq-threshold", 0, "Threshold of the PQ keys; 0 uses the definition threshold. The DKG supports 2-of-3, 3-of-4, 3-of-5 and other t-of-(2t-1) shapes, not 5-of-7 or 5-of-6.")

@@ -98,7 +98,7 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	require.Equal(t, strings.TrimPrefix(val.CacheSHA256, "0x"), strings.TrimPrefix(keystore.Cache.SHA256, "0x"))
 	require.NotZero(t, keystore.Cache.Size)
 
-	layout, err := dvlayout.NewGasperV0(100).WithClassLeaves(1)
+	layout, err := dvlayout.NewGasperV0(100, 8).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	want, err := layout.KeyRanges(102, 8)

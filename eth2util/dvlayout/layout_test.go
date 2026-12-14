@@ -10,7 +10,10 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-const anchor = 500_000
+const (
+	anchor = 500_000
+	life   = dvlayout.MainnetLifetimeEpochs
+)
 
 var gasperClasses = []dvlayout.RareClass{dvlayout.ClassProposer, dvlayout.ClassPreferences, dvlayout.ClassPTC, dvlayout.ClassAggregate}
 
@@ -24,7 +27,7 @@ func duty(kind dvlayout.DutyKind, slot uint64) dvlayout.Duty {
 
 // TestKeyRanges pins the vectors of the tlxmss layout tests (src/layout.rs).
 func TestKeyRanges(t *testing.T) {
-	l := dvlayout.NewGasperV0(anchor)
+	l := dvlayout.NewGasperV0(anchor, life)
 	require.Equal(t, "gasper-v0", l.ID())
 
 	ranges, err := l.KeyRanges(anchor+1000, 64)
@@ -105,48 +108,82 @@ func TestNew(t *testing.T) {
 		{dvlayout.OrbitV0, "other", false},
 		{"dv-v1", "", false},
 	} {
-		_, err := dvlayout.New(tc.name, tc.role, anchor)
+		_, err := dvlayout.New(tc.name, tc.role, anchor, life)
 		require.Equal(t, tc.ok, err == nil, "%s %s", tc.name, tc.role)
 	}
 }
 
-// TestLeafCounts gives the leaves of a 3-year and of an 8-week (devnet) key of each layout at the default class size.
+// TestDefaultClassLeaves pins the vectors of the tlxmss default class leaves (src/layout.rs).
+func TestDefaultClassLeaves(t *testing.T) {
+	for _, tc := range []struct {
+		lifetime uint64
+		leaves   uint32
+	}{
+		{0, 256},
+		{1, 256},
+		{3_852, 256},
+		{3_853, 512},
+		{dvlayout.DevnetLifetimeEpochs, 1_024},
+		{life / 2, 8_192},
+		{life, 16_384},
+		{life + 1, 32_768},
+		{2 * life, 32_768},
+		{4*life - 1, 65_536},
+		{4 * life, 65_536},
+		{^uint64(0), 65_536},
+	} {
+		require.Equal(t, tc.leaves, dvlayout.DefaultClassLeaves(tc.lifetime), "lifetime %d", tc.lifetime)
+	}
+
+	l := dvlayout.NewGasperV0(anchor, dvlayout.DevnetLifetimeEpochs)
+	require.EqualValues(t, 1_024, l.ClassLeaves)
+	require.EqualValues(t, 1_024, l.OrbitAttestationLeaves)
+
+	// 0 keeps the leaves of the lifetime.
+	kept, err := l.WithClassLeaves(0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1_024, kept.ClassLeaves)
+}
+
+// TestLeafCounts gives the leaves of a 3-year and of an 8-week (devnet) key of each layout at the default class size
+// of its lifetime.
 func TestLeafCounts(t *testing.T) {
 	require.EqualValues(t, 3*36525*225/100+1, dvlayout.MainnetLifetimeEpochs)
 	require.EqualValues(t, 8*7*225, dvlayout.DevnetLifetimeEpochs)
 
-	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
-	require.NoError(t, err)
-	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor)
-	require.NoError(t, err)
+	const devnet = dvlayout.DevnetLifetimeEpochs
 
 	for _, tc := range []struct {
-		layout   dvlayout.Layout
+		name     string
+		role     dvlayout.Role
 		lifetime uint64
 		leaves   uint64
 	}{
-		{dvlayout.NewGasperV0(anchor), dvlayout.MainnetLifetimeEpochs, 312_336},
-		{dvlayout.NewGasperV0(anchor), dvlayout.DevnetLifetimeEpochs, 78_392},
-		{core, dvlayout.MainnetLifetimeEpochs, 16 + 246_544 + 3*16_384},
-		{core, dvlayout.DevnetLifetimeEpochs, 16 + 12_600 + 3*16_384},
-		{orbit, dvlayout.MainnetLifetimeEpochs, 16 + 4*16_384},
-		{orbit, dvlayout.DevnetLifetimeEpochs, 16 + 4*16_384},
+		{dvlayout.GasperV0, "", life, 312_336},
+		{dvlayout.GasperV0, "", devnet, 16_952},
+		{dvlayout.OrbitV0, dvlayout.RoleCore, life, 16 + 246_544 + 3*16_384},
+		{dvlayout.OrbitV0, dvlayout.RoleCore, devnet, 16 + 12_600 + 3*1_024},
+		{dvlayout.OrbitV0, dvlayout.RoleOrbit, life, 16 + 4*16_384},
+		{dvlayout.OrbitV0, dvlayout.RoleOrbit, devnet, 16 + 4*1_024},
 	} {
-		ranges, err := tc.layout.KeyRanges(anchor, tc.lifetime)
+		l, err := dvlayout.New(tc.name, tc.role, anchor, tc.lifetime)
 		require.NoError(t, err)
-		require.Equal(t, tc.leaves, dvlayout.Count(ranges), "%s %s %d", tc.layout.Name, tc.layout.Role, tc.lifetime)
+
+		ranges, err := l.KeyRanges(anchor, tc.lifetime)
+		require.NoError(t, err)
+		require.Equal(t, tc.leaves, dvlayout.Count(ranges), "%s %s %d", tc.name, tc.role, tc.lifetime)
 	}
 }
 
 func TestOneOffs(t *testing.T) {
-	g := dvlayout.NewGasperV0(anchor)
+	g := dvlayout.NewGasperV0(anchor, life)
 	leaf, err := g.OneOffLeaf(254)
 	require.NoError(t, err)
 	require.EqualValues(t, 255, leaf)
 	_, err = g.OneOffLeaf(255)
 	require.Error(t, err)
 
-	o, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
+	o, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
 	require.NoError(t, err)
 	leaf, err = o.OneOffLeaf(0)
 	require.NoError(t, err)
@@ -160,7 +197,7 @@ func TestOneOffs(t *testing.T) {
 
 // TestPlanGasper: a plan is canonical for a set of planned duties and refuses a just-in-time one.
 func TestPlanGasper(t *testing.T) {
-	l, err := dvlayout.NewGasperV0(anchor).WithClasses(4, gasperClasses...)
+	l, err := dvlayout.NewGasperV0(anchor, life).WithClasses(4, gasperClasses...)
 	require.NoError(t, err)
 
 	duties := []dvlayout.Duty{
@@ -203,7 +240,7 @@ func TestPlanGasper(t *testing.T) {
 
 // TestAllocate: just-in-time duties take leaves in signing order and refuse a planned one.
 func TestAllocate(t *testing.T) {
-	l, err := dvlayout.NewGasperV0(anchor).WithClasses(4, gasperClasses...)
+	l, err := dvlayout.NewGasperV0(anchor, life).WithClasses(4, gasperClasses...)
 	require.NoError(t, err)
 
 	f := dvlayout.ClassPreferences.Base()
@@ -231,7 +268,7 @@ func TestAllocate(t *testing.T) {
 // and no aggregate class; it may add the orbit attestation class for a move to the orbit. Its allocator plans
 // proposer and PTC duties and allocates preferences, and refuses aggregates and orbit attestations.
 func TestOrbitCore(t *testing.T) {
-	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
+	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
 	require.NoError(t, err)
 	require.Equal(t, "orbit-v0", l.ID())
 
@@ -293,7 +330,7 @@ func TestOrbitCore(t *testing.T) {
 // leaves of the planned attestation class, one per planned epoch, canonically, up to OrbitAttestationLeaves. Here an
 // 8-week devnet key.
 func TestOrbitOrbit(t *testing.T) {
-	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor)
+	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor, life)
 	require.NoError(t, err)
 	l, err = l.WithOrbitAttestationLeaves(1000)
 	require.NoError(t, err)
@@ -373,10 +410,10 @@ func r(first, last uint32) dvlayout.Range {
 }
 
 func TestWithinRegion(t *testing.T) {
-	g := dvlayout.NewGasperV0(anchor)
-	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
+	g := dvlayout.NewGasperV0(anchor, life)
+	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
 	require.NoError(t, err)
-	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor)
+	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchor, life)
 	require.NoError(t, err)
 
 	agg, att := dvlayout.ClassAggregate.Base(), dvlayout.ClassAttestation.Base()

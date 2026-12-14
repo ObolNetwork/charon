@@ -125,7 +125,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		keys[pubkey] = ValidatorKey{Key: xorKey{rho: [ShareSize]byte{9}}, Index: testIndices[pubkey]}
 	}
 
-	layout, err := dvlayout.NewGasperV0(0).WithClassLeaves(1)
+	layout, err := dvlayout.NewGasperV0(0, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	c, err := New(Config{

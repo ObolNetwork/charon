@@ -56,7 +56,8 @@ type Config struct {
 	// LifetimeEpochs is the number of epochs of the key's attestation window: dvlayout.MainnetLifetimeEpochs (about 3
 	// years) or dvlayout.DevnetLifetimeEpochs (about 8 weeks) are the usual ones.
 	LifetimeEpochs uint64
-	// ClassLeaves is the number of leaves of each rare-duty class, a power of two; 0 is the layout default.
+	// ClassLeaves is the number of leaves of each rare-duty class, a power of two; 0 is the default of the lifetime
+	// (dvlayout.DefaultClassLeaves: 16,384 for 3 years, 1,024 for the devnet lifetime).
 	ClassLeaves uint32
 	// BatchesInFlight bounds the tlxmss batches in flight of a ceremony.
 	BatchesInFlight int
@@ -126,9 +127,10 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 	return layout.KeyRanges(start, conf.LifetimeEpochs)
 }
 
-// newLayout returns the layout of the flags: its name, role and anchor epoch, and its class leaves.
+// newLayout returns the layout of the flags: its name, role and anchor epoch, and its class leaves (by default those
+// of the lifetime).
 func newLayout(conf Config) (dvlayout.Layout, error) {
-	layout, err := dvlayout.New(conf.Layout, conf.Role, conf.AnchorEpoch)
+	layout, err := dvlayout.New(conf.Layout, conf.Role, conf.AnchorEpoch, conf.LifetimeEpochs)
 	if err != nil {
 		return dvlayout.Layout{}, err
 	}

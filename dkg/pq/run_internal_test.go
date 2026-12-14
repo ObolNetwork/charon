@@ -117,17 +117,21 @@ func TestKeyRanges(t *testing.T) {
 	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+3<<16, 1<<30+3<<16)}, ranges)
 
 	// orbit-v0: 15 one-offs and no aggregate class; an orbit validator has a planned attestation class and no
-	// epoch-indexed leaves.
+	// epoch-indexed leaves. Its orbit attestations keep the default of the lifetime, the least (256) for 4 epochs.
 	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleCore, LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
 	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16)}, ranges)
 
 	ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: dvlayout.RoleOrbit, LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+4<<16, 1<<30+4<<16+1<<14-1)}, ranges)
+	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+4<<16, 1<<30+4<<16+255)}, ranges)
 
-	// The devnet lifetime of a gasper-v0 key at the default class leaves.
+	// The devnet lifetime of a gasper-v0 key at the default class leaves of that lifetime (1,024), and at 2^14.
 	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: dvlayout.DevnetLifetimeEpochs}, def)
+	require.NoError(t, err)
+	require.EqualValues(t, 256+12_600+4*1_024, dvlayout.Count(ranges))
+
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: dvlayout.DevnetLifetimeEpochs, ClassLeaves: 1 << 14}, def)
 	require.NoError(t, err)
 	require.EqualValues(t, 78_392, dvlayout.Count(ranges))
 

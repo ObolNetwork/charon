@@ -56,8 +56,11 @@ const (
 	RareBase uint32 = 1 << 30
 	// ClassRegion is the size of the region of each rare-duty class.
 	ClassRegion uint32 = 1 << 16
-	// DefaultClassLeaves is the default count of leaves of each rare-duty class that a key covers.
-	DefaultClassLeaves uint32 = 1 << 14
+	// MainnetClassLeaves is the default count of leaves of each rare-duty class of a key of MainnetLifetimeEpochs; the
+	// default of other lifetimes scales from it (DefaultClassLeaves).
+	MainnetClassLeaves uint32 = 1 << 14
+	// MinClassLeaves is the least default count of leaves of a class, for short lifetimes.
+	MinClassLeaves uint32 = 1 << 8
 	// MainnetLifetimeEpochs is a key lifetime of about 3 years, in epochs of 6.4 minutes.
 	MainnetLifetimeEpochs uint64 = 246_544
 	// DevnetLifetimeEpochs is a key lifetime of about 8 weeks for devnets, in epochs of 6.4 minutes.
@@ -65,6 +68,32 @@ const (
 	// MaxRanges is the most leaf ranges a tlxmss key covers.
 	MaxRanges = 16
 )
+
+// DefaultClassLeaves returns the default count of leaves of each rare-duty class (the orbit attestations among them) of
+// a key of lifetimeEpochs: MainnetClassLeaves scaled by the lifetime, ceil(lifetime × 2^14 / 246,544), rounded up to a
+// power of two, from MinClassLeaves to ClassRegion. That is 2^14 for 3 years and 1,024 for DevnetLifetimeEpochs. The
+// expected rare duties of a validator are linear in the lifetime, so this keeps the same margin at the same validator
+// count.
+func DefaultClassLeaves(lifetimeEpochs uint64) uint32 {
+	hi, lo := bits.Mul64(lifetimeEpochs, uint64(MainnetClassLeaves))
+	if hi >= MainnetLifetimeEpochs {
+		return ClassRegion // The quotient overflows 64 bits.
+	}
+
+	quo, rem := bits.Div64(hi, lo, MainnetLifetimeEpochs)
+	if rem != 0 {
+		quo++
+	}
+
+	switch {
+	case quo <= uint64(MinClassLeaves):
+		return MinClassLeaves
+	case quo >= uint64(ClassRegion):
+		return ClassRegion
+	default:
+		return 1 << bits.Len32(uint32(quo)-1)
+	}
+}
 
 // Role is the attesting role of a validator under pq-orbit (orbit-v0); empty for gasper-v0.
 type Role string
@@ -187,8 +216,8 @@ type Layout struct {
 }
 
 // New returns the layout of name (GasperV0, or OrbitV0 with a role) from the anchor epoch, with its default classes
-// and DefaultClassLeaves leaves for each.
-func New(name string, role Role, anchorEpoch uint64) (Layout, error) {
+// and, for each, the default leaves of a key of lifetimeEpochs (DefaultClassLeaves).
+func New(name string, role Role, anchorEpoch, lifetimeEpochs uint64) (Layout, error) {
 	switch name {
 	case GasperV0:
 		if role != "" {
@@ -202,12 +231,13 @@ func New(name string, role Role, anchorEpoch uint64) (Layout, error) {
 		return Layout{}, errors.New("unknown leaf layout, expected gasper-v0 or orbit-v0", z.Str("layout", name))
 	}
 
+	leaves := DefaultClassLeaves(lifetimeEpochs)
 	l := Layout{
 		Name:                   name,
 		Role:                   role,
 		AnchorEpoch:            anchorEpoch,
-		ClassLeaves:            DefaultClassLeaves,
-		OrbitAttestationLeaves: DefaultClassLeaves,
+		ClassLeaves:            leaves,
+		OrbitAttestationLeaves: leaves,
 	}
 	for _, class := range AllClasses {
 		l.Classes[class] = l.defaultClass(class)
@@ -216,9 +246,10 @@ func New(name string, role Role, anchorEpoch uint64) (Layout, error) {
 	return l, nil
 }
 
-// NewGasperV0 returns the gasper-v0 layout with its four classes and DefaultClassLeaves leaves for each.
-func NewGasperV0(anchorEpoch uint64) Layout {
-	l, _ := New(GasperV0, "", anchorEpoch)
+// NewGasperV0 returns the gasper-v0 layout with its four classes and the default leaves of a key of lifetimeEpochs for
+// each.
+func NewGasperV0(anchorEpoch, lifetimeEpochs uint64) Layout {
+	l, _ := New(GasperV0, "", anchorEpoch, lifetimeEpochs)
 	return l
 }
 
@@ -267,11 +298,11 @@ func (l Layout) WithClasses(classLeaves uint32, classes ...RareClass) (Layout, e
 	return l, nil
 }
 
-// WithClassLeaves returns the layout with its classes and classLeaves leaves (a power of two up to ClassRegion; 0 is
-// DefaultClassLeaves) for each but the orbit attestations.
+// WithClassLeaves returns the layout with its classes and classLeaves leaves (a power of two up to ClassRegion; 0 keeps
+// the leaves of the layout, by default those of its lifetime) for each but the orbit attestations.
 func (l Layout) WithClassLeaves(classLeaves uint32) (Layout, error) {
 	if classLeaves == 0 {
-		classLeaves = DefaultClassLeaves
+		classLeaves = l.ClassLeaves
 	}
 
 	var classes []RareClass

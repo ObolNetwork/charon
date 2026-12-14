@@ -25,7 +25,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 `tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version. It is
 the header of leanXMSS at leanVM bindings-v0.23.0 (`leanXMSS:n18:h32:w4v72T147`): 36-byte public keys and messages,
 18-byte shares and ρ, 1,894-byte signatures, and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
-which the lock's `scheme` names too. The formats change without migration until a key runs on a public devnet.
+which the lock's `scheme` names too. The keystore follows the threshold keystore ERC (a nested `cache` of `sha256`
+and `size`, and `vrf` of `root` and `slots`), and a key of a leaf layout names it in `layout` (`gasper-v0` or
+`orbit-v0`). The formats change without migration until a key runs on a public devnet.
 
 ## Leaves
 
@@ -38,7 +40,10 @@ or `--pq-layout orbit-v0 --pq-role core|orbit` (`pq-orbit`) it covers the leaves
 - the attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch`
   (default: the epoch of the definition timestamp, which the definition hash covers), except for an orbit validator;
 - `--pq-class-leaves` leaves of each class from `2^30 + k·2^16`: proposer (0), proposer preferences (1), PTC (2), and
-  aggregate (3) in `gasper-v0` only, or the planned orbit attestations (4) of an orbit validator in `orbit-v0`.
+  aggregate (3) in `gasper-v0` only, or the planned orbit attestations (4) of an orbit validator in `orbit-v0`. The
+  default scales with the lifetime, as in tlxmss `src/layout.rs`: the next power of two of
+  `ceil(lifetime_epochs × 2^14 / 246,544)`, at least 256 and at most 2^16. That is 16,384 for 3 years and 1,024 for the
+  devnet lifetime, the same margin at the same validator count.
 
 `--pq-anchor-epoch` is the PQ fork epoch of the network. `--pq-lifetime-epochs` defaults to 246,544 epochs (about 3
 years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the ranges (`leaves`), the `layout`, the
@@ -47,20 +52,20 @@ years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the
 ### Ceremony size
 
 The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.23.0 (`N = 18`, `V = 72`) an operator
-sends about 1.28 MB per leaf at 3-of-4 (1,280,614 B measured) and 1.02 MB at 2-of-3. At the default 16,384 leaves per
-class:
+sends about 1.28 MB per leaf at 3-of-4 (1,280,614 B measured) and 1.02 MB at 2-of-3, so a ceremony sends about
+leaves × 1.28 MB per operator at 3-of-4. At the default class leaves of each lifetime:
 
 | Key | Leaves | Sent per operator at 3-of-4 |
 | --- | ---: | ---: |
 | `gasper-v0`, 3 years | 256 + 246,544 + 4 × 16,384 = 312,336 | about 400 GB |
-| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 16,384 = 78,392 | about 100 GB |
+| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 1,024 = 16,952 | about 21.7 GB |
 | `orbit-v0` core, 3 years | 16 + 246,544 + 3 × 16,384 = 295,712 | about 379 GB |
-| `orbit-v0` orbit, any lifetime | 16 + 4 × 16,384 = 65,552 | about 84 GB |
+| `orbit-v0` core, devnet | 16 + 12,600 + 3 × 1,024 = 15,688 | about 20.1 GB |
+| `orbit-v0` orbit, 3 years | 16 + 4 × 16,384 = 65,552 | about 84 GB |
+| `orbit-v0` orbit, devnet | 16 + 4 × 1,024 = 4,112 | about 5.3 GB |
 
-A devnet key is four times smaller than a 3-year one, and its classes dominate it: its one-offs and attestations
-alone are 12,856 leaves, about 16.5 GB. A smaller `--pq-class-leaves` shrinks it, at 1,024 to 16,952 leaves (about
-21.7 GB), but a devnet of few validators has more rare duties per validator, so size the classes for its validator
-count.
+A devnet of few validators has more rare duties per validator than the default assumes, so size its classes for its
+validator count: `--pq-class-leaves 16384` gives a devnet `gasper-v0` key of 78,392 leaves, about 100 GB.
 
 `--pq-batches-in-flight` (default 96) bounds the tlxmss batches in flight per ceremony; more batches hide more
 round-trip latency.

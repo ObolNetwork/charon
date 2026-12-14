@@ -335,7 +335,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 	bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
 	require.NoError(t, err)
 
-	layout, err := dvlayout.NewGasperV0(anchorEpoch).WithClassLeaves(1)
+	layout, err := dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	tc := &testCluster{
@@ -1497,7 +1497,7 @@ func TestSignerOpenModes(t *testing.T) {
 	files, xmss := keys(t, lock.Definition, p2pKeys)
 	f := files[0]
 
-	layout, err := dvlayout.NewGasperV0(anchorEpoch).WithClassLeaves(1)
+	layout, err := dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
 	require.NoError(t, err)
 
 	const epoch = anchorEpoch + 2
@@ -1618,10 +1618,10 @@ func TestPinnedImport(t *testing.T) {
 	}
 
 	// A pinned layout must match the cluster's: its name, role and anchor epoch.
-	require.NoError(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch)))
-	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch+1)), "anchor epoch")
+	require.NoError(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs)))
+	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch+1, dvlayout.DevnetLifetimeEpochs)), "anchor epoch")
 
-	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch)
+	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch, dvlayout.DevnetLifetimeEpochs)
 	require.NoError(t, err)
 	require.ErrorContains(t, f.pin.CheckLayout(core), "layout differs")
 

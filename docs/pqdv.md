@@ -59,6 +59,10 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    - a planned attestation class (class 4) for orbit validators, whose set is known two epochs ahead;
    - no aggregation class.
 
+   Each class covers a default count of leaves that scales with the key's lifetime: 16,384 for 3 years, 1,024 for the
+   devnet lifetime of 12,600 epochs. A devnet `gasper-v0` key is then 16,952 leaves, and its ceremony sends about
+   leaves × 1.28 MB = 21.7 GB per operator at 3-of-4 ([sizes](../dkg/pq/README.md#ceremony-size)).
+
    Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
    just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
 2. **Signature parameters.** Done for leanVM bindings-v0.23.0 (144-bit leanXMSS, `leanXMSS:n18:h32:w4v72T147`, keystore
