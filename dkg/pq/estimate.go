@@ -15,8 +15,13 @@ const (
 	defaultComputeMsPerLeaf = 2.5
 	// defaultBatchesInFlight is the tlxmss default concurrency (2 x available parallelism) of an 8-vCPU machine.
 	defaultBatchesInFlight = 16
-	// roundTripsPerBatch are the sequential communication rounds of one MPC batch.
+	// roundTripsPerBatch are the sequential communication rounds of one MPC batch. Uncalibrated: the tlxmss bench
+	// counts 199 rounds per chain batch and 101 per commitment batch, and a round need not cost a full RTT.
 	roundTripsPerBatch = 110
+	// defaultBatchSize is the tlxmss batch size: the chains of a chain batch and the keys of a commitment batch.
+	defaultBatchSize = 128
+	// chainsPerLeaf is V, the hash chains of a leanXMSS key at leanVM bindings-v0.23.0.
+	chainsPerLeaf = 72
 )
 
 // bytesPerLeaf are the bytes that one operator sends per leaf in a tlxmss ceremony (to all peers together), by shape,
@@ -40,6 +45,8 @@ type EstimateParams struct {
 	ComputeMsPerLeaf float64
 	// BatchesInFlight is the tlxmss concurrency; 0 takes the default.
 	BatchesInFlight int
+	// BatchSize is the tlxmss batch size; 0 takes the default (128).
+	BatchSize int
 	// MaxHours is the time budget of the go/no-go; 0 disables it.
 	MaxHours float64
 }
@@ -77,7 +84,8 @@ type Estimate struct {
 //
 // Per validator, the operator sends leaves x bytes-per-leaf, split evenly over its n-1 peers on links that run at the
 // same time, so the slowest link (the lower of its two directions) gates the upload. The latency term is 110 round
-// trips per batch, with leaves/2 + leaves/128 batches, of which batches-in-flight run at once, each round at the RTT of
+// trips per batch, with ceil(72 leaves / b) chain batches and ceil(leaves / b) commitment batches at batch size b, of
+// which batches-in-flight run at once, each round at the RTT of
 // the slowest peer. Compute and latency overlap only partly, so the duration is max(upload, sqrt(compute^2 + latency^2)).
 // Validators run one after another.
 func estimate(p EstimateParams, links []LinkMeasure) (Estimate, error) {
@@ -124,7 +132,12 @@ func estimate(p EstimateParams, links []LinkMeasure) (Estimate, error) {
 		rtt = math.Max(rtt, l.RTTMedianSecs)
 	}
 
-	batches := leaves/2 + leaves/128
+	batchSize := uint64(p.BatchSize)
+	if batchSize == 0 {
+		batchSize = defaultBatchSize
+	}
+
+	batches := float64(ceilDiv(chainsPerLeaf*uint64(p.Leaves), batchSize) + ceilDiv(uint64(p.Leaves), batchSize))
 	latencySecs := roundTripsPerBatch * batches / float64(inFlight) * rtt
 	computeSecs := leaves * compute / 1000
 	overlapped := math.Hypot(computeSecs, latencySecs)
@@ -157,6 +170,11 @@ func estimate(p EstimateParams, links []LinkMeasure) (Estimate, error) {
 	resp.Go = p.MaxHours <= 0 || resp.TotalSecs <= p.MaxHours*3600
 
 	return resp, nil
+}
+
+// ceilDiv returns ceil(a / b) for b > 0.
+func ceilDiv(a, b uint64) uint64 {
+	return (a + b - 1) / b
 }
 
 // quantile returns the q-quantile (nearest rank) of sorted values.

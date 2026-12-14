@@ -24,6 +24,7 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 // Supported is true when charon is built with the `pq` build tag and the tlxmss library.
@@ -329,6 +330,34 @@ func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string
 	defer s.Close()
 
 	return s.PublicKey, nil
+}
+
+func (tlxmssEngine) Sizes(ranges []dvlayout.Range, batchSize int) (ceremonySizes, error) {
+	if len(ranges) == 0 {
+		return ceremonySizes{}, errors.New("no leaf ranges")
+	}
+
+	cr := make([]C.TlxmssRange, 0, len(ranges))
+	for _, r := range ranges {
+		cr = append(cr, C.TlxmssRange{first: C.uint32_t(r.First), last: C.uint32_t(r.Last)})
+	}
+
+	var (
+		sizes C.TlxmssDkgSizes
+		buf   = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_dkg_sizes(&cr[0], C.size_t(len(cr)), C.uint32_t(batchSize), &sizes, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return ceremonySizes{}, ffiError(code, buf)
+	}
+
+	return ceremonySizes{
+		Leaves:            uint64(sizes.leaves),
+		StagedTreeBytes:   uint64(sizes.staged_tree_bytes),
+		CacheBytes:        uint64(sizes.cache_bytes),
+		ChainBatches:      uint64(sizes.chain_batches),
+		CommitmentBatches: uint64(sizes.commitment_batches),
+	}, nil
 }
 
 func (tlxmssEngine) CleanupStaging(dir string) error {

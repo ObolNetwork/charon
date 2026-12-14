@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -179,6 +180,20 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	report.Staging = &staging
 	defer finishStaging(ctx, &staging)
+
+	// Before any ceremony, and so before any MPC: the staged tree and the outputs must fit.
+	sizes, err := eng.Sizes(conf.ranges, conf.TestConfig.BatchSize)
+	if err != nil {
+		return fail(reasonConfig, err)
+	}
+
+	if err := os.MkdirAll(pqDir, 0o700); err != nil {
+		return fail(reasonConfig, errors.Wrap(err, "create pq dir"))
+	}
+
+	if err := preflightSpace(ctx, staging.Dir, pqDir, sizes, numVals); err != nil {
+		return fail(reasonConfig, err)
+	}
 	defer func() {
 		if err != nil {
 			log.Warn(ctx, "PQ DKG failed: the output dir holds only encrypted keystores, public caches and keystore "+
@@ -616,12 +631,10 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, errors.New("reloaded public key differs from the ceremony")
 	}
 
-	cacheBytes, err := os.ReadFile(cache)
+	cacheSum, err := fileSHA256(cache)
 	if err != nil {
-		return LockValidator{}, errors.Wrap(err, "read cache")
+		return LockValidator{}, err
 	}
-
-	cacheSum := sha256.Sum256(cacheBytes)
 
 	val := LockValidator{
 		Scheme:      scheme,
@@ -896,4 +909,20 @@ func setupP2P(ctx context.Context, key *k1.PrivateKey, conf Config, peers []p2p.
 	_ = peerinfo.New(p2pNode, peerIDs, version.Version, defHash, gitHash, nil, false, "", noProposerConfigHash)
 
 	return p2pNode, func() { _ = p2pNode.Close() }, nil
+}
+
+// fileSHA256 returns the SHA-256 of a file, streamed: a cache is 3,906 bytes a leaf, over a gigabyte for a 3-year key.
+func fileSHA256(path string) ([32]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [32]byte{}, errors.Wrap(err, "open cache", z.Str("path", path))
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return [32]byte{}, errors.Wrap(err, "hash cache", z.Str("path", path))
+	}
+
+	return [32]byte(h.Sum(nil)), nil
 }

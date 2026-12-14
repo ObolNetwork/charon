@@ -24,3 +24,14 @@ func ramBacked(path string) bool {
 
 	return typ == tmpfsMagic || typ == ramfsMagic
 }
+
+// freeBytes returns the bytes available to an unprivileged writer in the file system of path.
+func freeBytes(path string) (uint64, bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, false
+	}
+
+	//nolint:gosec,unconvert // Bsize is positive; its type differs between architectures.
+	return uint64(st.Bavail) * uint64(st.Bsize), true
+}

@@ -41,10 +41,12 @@ func TestEstimate(t *testing.T) {
 
 	leaves := float64(1 << 18)
 	upload := leaves * 1_015_593
-	batches := leaves/2 + leaves/128
+	// ceil(72 L / 128) chain batches and ceil(L / 128) commitment batches.
+	batches := float64(72*(1<<18)/128 + (1<<18)/128)
 	latency := 110 * batches / 16 * 0.002
 	compute := leaves * 2.5 / 1000
 
+	require.InDelta(t, batches, est.Batches, 1e-9)
 	require.Equal(t, uint64(1_015_593), est.BytesPerLeaf)
 	require.Equal(t, uint64(upload), est.UploadBytes)
 	require.InDelta(t, upload/2/(100*mbps), est.UploadSecs, 1e-6)

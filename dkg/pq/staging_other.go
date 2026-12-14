@@ -8,3 +8,8 @@ package pq
 func ramBacked(string) bool {
 	return false
 }
+
+// freeBytes is unknown on this platform: the preflight only logs.
+func freeBytes(string) (uint64, bool) {
+	return 0, false
+}

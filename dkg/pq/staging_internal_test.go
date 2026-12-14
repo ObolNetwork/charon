@@ -68,3 +68,22 @@ func TestStagingRAMBacked(t *testing.T) {
 	require.Equal(t, defaultStagingBase, stagingBase(""))
 	require.True(t, ramBacked(defaultStagingBase))
 }
+
+// TestPreflightSpace: the staging dir must hold the staged tree plus headroom, the output dir every validator's cache.
+func TestPreflightSpace(t *testing.T) {
+	dir := t.TempDir()
+
+	free, ok := freeBytes(dir)
+	if !ok {
+		t.Skip("free space unknown on this platform")
+	}
+
+	small := ceremonySizes{StagedTreeBytes: 1 << 20, CacheBytes: 1 << 20}
+	require.NoError(t, preflightSpace(t.Context(), dir, dir, small, 2))
+
+	tooBig := ceremonySizes{StagedTreeBytes: free, CacheBytes: 1}
+	require.ErrorContains(t, preflightSpace(t.Context(), dir, dir, tooBig, 1), "staging")
+
+	outputs := ceremonySizes{StagedTreeBytes: 1, CacheBytes: free / 2}
+	require.ErrorContains(t, preflightSpace(t.Context(), dir, dir, outputs, 3), "output")
+}

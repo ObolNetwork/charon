@@ -85,6 +85,41 @@ func newStaging(ctx context.Context, configured, dataDir string) (ReportStaging,
 	return staging, nil
 }
 
+// stagingHeadroom is the space the preflight keeps free beyond the staged tree: the key share, the VRF seed and the
+// MPC keys (a few kilobytes) and file system rounding.
+const stagingHeadroom = 1 << 20
+
+// outputHeadroom is the space the preflight keeps free per validator beyond its cache: the keystore and its password.
+const outputHeadroom = 64 << 10
+
+// preflightSpace checks, before any ceremony starts, that the staging dir holds the largest staged tree (validators are
+// staged one after another and each staging dir is wiped after its export) and that the output dir holds every
+// validator's cache. An unknown free space only logs.
+func preflightSpace(ctx context.Context, stagingDir, outputDir string, sizes ceremonySizes, validators int) error {
+	check := func(dir, what string, need uint64) error {
+		free, ok := freeBytes(dir)
+		if !ok {
+			log.Warn(ctx, "Free space unknown, not checked before the PQ DKG", nil, z.Str("dir", dir), z.U64("need_bytes", need))
+			return nil
+		}
+
+		if free < need {
+			return errors.New("not enough free space for the PQ DKG "+what+"; free some or use a larger directory",
+				z.Str("dir", dir), z.U64("free_bytes", free), z.U64("need_bytes", need))
+		}
+
+		log.Info(ctx, "PQ DKG "+what+" space checked", z.Str("dir", dir), z.U64("free_bytes", free), z.U64("need_bytes", need))
+
+		return nil
+	}
+
+	if err := check(stagingDir, "staging", sizes.StagedTreeBytes+stagingHeadroom); err != nil {
+		return err
+	}
+
+	return check(outputDir, "output", uint64(validators)*(sizes.CacheBytes+outputHeadroom))
+}
+
 // finishStaging wipes the staging directory and logs the outcome, which it also records in staging.
 func finishStaging(ctx context.Context, staging *ReportStaging) {
 	if staging.Dir == "" {

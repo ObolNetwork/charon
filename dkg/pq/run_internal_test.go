@@ -559,6 +559,19 @@ func (fakeEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) 
 	return pubkey, nil
 }
 
+// Sizes models the tlxmss sizes: 3,906 bytes a leaf, no nodes, 128-chain batches.
+func (fakeEngine) Sizes(ranges []dvlayout.Range, _ int) (ceremonySizes, error) {
+	leaves := dvlayout.Count(ranges)
+
+	return ceremonySizes{
+		Leaves:            leaves,
+		StagedTreeBytes:   3906 * leaves,
+		CacheBytes:        3906 * leaves,
+		ChainBatches:      (72*leaves + 127) / 128,
+		CommitmentBatches: (leaves + 127) / 128,
+	}, nil
+}
+
 // CleanupStaging wipes the staging dir as tlxmss does: the files go, the directory stays.
 func (fakeEngine) CleanupStaging(dir string) error {
 	entries, err := os.ReadDir(dir)

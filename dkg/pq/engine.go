@@ -82,8 +82,21 @@ type exportParams struct {
 	FastKDF bool
 }
 
+// ceremonySizes are the sizes of a ceremony of some leaves, for the preflight before it starts.
+type ceremonySizes struct {
+	Leaves uint64
+	// StagedTreeBytes is the tree the ceremony writes to its staging dir, from the actual spans of the ranges.
+	StagedTreeBytes uint64
+	// CacheBytes is the public cache the export writes to the output dir.
+	CacheBytes        uint64
+	ChainBatches      uint64
+	CommitmentBatches uint64
+}
+
 // engine creates ceremonies and exports their keys.
 type engine interface {
+	// Sizes returns the sizes of a ceremony of the ranges at the batch size (0 for the default).
+	Sizes(ranges []dvlayout.Range, batchSize int) (ceremonySizes, error)
 	NewCeremony(params ceremonyParams, send sendFunc) (ceremony, error)
 	// Export writes the keystore and the public cache of a finished ceremony directory and returns the public key.
 	Export(params exportParams) ([pqdv.PublicKeySize]byte, error)
