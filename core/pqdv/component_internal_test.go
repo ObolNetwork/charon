@@ -1079,7 +1079,7 @@ func TestDutyCutoff(t *testing.T) {
 }
 
 // TestWireSizes pins the bytes of an Eth-DV-Selections header entry and of a distributed_validator_selections request
-// entry at 3-of-4 (a 7-digit validator index, an attestation leaf of 8 digits, 18-byte rho and shares, three quorums
+// entry at 3-of-4 (a 7-digit validator index, an attestation leaf of 8 digits, 20-byte rho and shares, three quorums
 // of the operator, K = 3), and the validators whose selections fit a header of 4 and 8 KiB.
 func TestWireSizes(t *testing.T) {
 	rho := "0x" + strings.Repeat("ab", ShareSize)
@@ -1092,12 +1092,12 @@ func TestWireSizes(t *testing.T) {
 
 	b, err := json.Marshal(sel)
 	require.NoError(t, err)
-	require.Len(t, b, 126)
+	require.Len(t, b, 130)
 
-	// A header of n entries is n × 126 bytes, n - 1 commas and the brackets.
+	// A header of n entries is n × 130 bytes, n - 1 commas and the brackets.
 	fit := func(limit int) int { return (limit - 1) / (len(b) + 1) }
-	require.Equal(t, 32, fit(4096))
-	require.Equal(t, 64, fit(8192))
+	require.Equal(t, 31, fit(4096))
+	require.Equal(t, 62, fit(8192))
 
 	quorums := len(Quorums(testN, testT, 0))
 	shares := make([]string, DefaultAttesterRounds+1)
@@ -1105,7 +1105,7 @@ func TestWireSizes(t *testing.T) {
 		shares[r] = "0x" + strings.Repeat("00", ShareSize*quorums)
 	}
 
-	require.Equal(t, 216, ShareSize*quorums*(DefaultAttesterRounds+1))
+	require.Equal(t, 240, ShareSize*quorums*(DefaultAttesterRounds+1))
 
 	b, err = json.Marshal(SharesEntry{
 		ValidatorIndex:   "1234567",
@@ -1115,7 +1115,7 @@ func TestWireSizes(t *testing.T) {
 		RandomnessShares: shares,
 	})
 	require.NoError(t, err)
-	require.Len(t, b, 566)
+	require.Len(t, b, 614)
 	require.Less(t, 8192*(len(b)+1), 16<<20, "the body limit of core/validatorapi")
 }
 

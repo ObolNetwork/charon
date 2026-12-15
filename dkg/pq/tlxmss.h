@@ -18,13 +18,13 @@
  * caller owns the buffer and wipes it after the call; the library reads it during the call only and keeps no copy
  * past the call, other than in buffers it zeroes on drop. It need not be NUL-terminated.
  *
- * The flow of a signing at `leaf` of the 36-byte `root` (a consensus signing root padded with 4 zero bytes, as the
+ * The flow of a signing at `leaf` of the 40-byte `root` (a consensus signing root padded with 8 zero bytes, as the
  * pq specs sign it) with a quorum J of t operators:
  *   round 1: each member of J sends tlxmss_round1_share(leaf, J, context); release it only once `root` is fixed at
  *            `leaf`, under a context that names the step of the agreement that releases it;
  *   rho     = tlxmss_combine_round1(leaf, J, the parts in the order of J), checked against the commitment c_e;
  *   round 2: each member of J sends tlxmss_round2_shares(leaf, root, J, rho), which first records root at leaf;
- *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 1,894 bytes, verified.
+ *   sig     = tlxmss_combine_round2(leaf, root, J, rho, the parts in the order of J), 2,264 bytes, verified.
  *
  * Combining needs no secret. A host that only combines, such as a DV client next to the validator clients that hold the
  * shares, opens a TlxmssCombiner (tlxmss_combiner_open_pinned) from the public cache and the clear fields of a keystore (or
@@ -75,18 +75,18 @@ extern "C" {
 #define TLXMSS_OPEN_RESUME 2
 #define TLXMSS_OPEN_RECOVER 3
 
-/* The sizes of leanXMSS at leanVM bindings-v0.23.0 (N = 18, V = 72) and of the PRAWNS parts. A test of the crate checks
+/* The sizes of leanXMSS at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80) and of the PRAWNS parts. A test of the crate checks
  * them against the Rust constants. */
-#define TLXMSS_PUBLIC_KEY_SIZE 36 /* root || P */
-#define TLXMSS_MESSAGE_SIZE 36    /* the signed root */
-#define TLXMSS_VALUE_SIZE 18      /* N: a round-1 share, rho, and each chain value of a round-2 share */
+#define TLXMSS_PUBLIC_KEY_SIZE 40 /* root || P */
+#define TLXMSS_MESSAGE_SIZE 40    /* the signed root */
+#define TLXMSS_VALUE_SIZE 20      /* N: a round-1 share, rho, and each chain value of a round-2 share */
 #define TLXMSS_CONTEXT_SIZE 32    /* the context of a round-1 share */
-#define TLXMSS_VRF_ROOT_SIZE 36
-#define TLXMSS_SIGNATURE_SIZE 1894
-#define TLXMSS_ROUND2_MAX 1296 /* 18 bytes for each of at most 72 chains */
+#define TLXMSS_VRF_ROOT_SIZE 40
+#define TLXMSS_SIGNATURE_SIZE 2264
+#define TLXMSS_ROUND2_MAX 1600 /* 20 bytes for each of at most 80 chains */
 #define TLXMSS_CACHE_ROOT_SIZE 32  /* the SSZ hash_tree_root of a cache */
-#define TLXMSS_PROOF_FIXED 50      /* a commitment proof: the commitment (18) and the root of the key's rows (32) */
-#define TLXMSS_PROOF_MAX 1074      /* then 32 bytes per level of ceil(log2 L) for L leaves: at most 32 levels */
+#define TLXMSS_PROOF_FIXED 52      /* a commitment proof: the commitment (20) and the root of the key's rows (32) */
+#define TLXMSS_PROOF_MAX 1076      /* then 32 bytes per level of ceil(log2 L) for L leaves: at most 32 levels */
 
 typedef struct TlxmssSigner TlxmssSigner;
 
@@ -162,7 +162,7 @@ int tlxmss_signer_open_pinned(const char *keystore, const uint8_t *password, siz
  * that reads the cache and one that takes proofs, so either may reopen the other's records; a change of any input,
  * the search version included, is a foreign record (TLXMSS_LOAD), so no retry runs under a changed search.
  *
- * A proof (TLXMSS_PROOF_FIXED + 32 * ceil(log2 L) bytes for L leaves: 530 for 16,952, 658 for 312,336) is the
+ * A proof (TLXMSS_PROOF_FIXED + 32 * ceil(log2 L) bytes for L leaves: 532 for 16,952, 660 for 312,336) is the
  * commitment, the root of the key's rows and the sibling roots bottom-up of the key at list position k (its position
  * across the concatenated ranges) in the SSZ list of keys; with the zero subtrees to 2^32, L mixed in and the header
  * root it gives the cache's hash_tree_root (src/cache.rs, doc/formats.md).
@@ -374,10 +374,10 @@ int tlxmss_dkg_check_shape(uint32_t n, uint32_t t, char *err, size_t err_len);
 /* The sizes of a ceremony of some leaves, for a preflight before it starts. */
 typedef struct TlxmssDkgSizes {
     uint64_t leaves;
-    uint64_t staged_tree_bytes;  /* the tree in the staging directory: 3,906 B per leaf + 18 B per stored node; the key
+    uint64_t staged_tree_bytes;  /* the tree in the staging directory: 4,820 B per leaf + 20 B per stored node; the key
                                     share and the other staged files add a few kilobytes */
     uint64_t cache_bytes;        /* the public cache that the export writes to the output directory */
-    uint64_t chain_batches;      /* ceil(72 leaves / batch_size) */
+    uint64_t chain_batches;      /* ceil(80 leaves / batch_size) */
     uint64_t commitment_batches; /* ceil(leaves / batch_size) */
 } TlxmssDkgSizes;
 
@@ -413,7 +413,7 @@ int tlxmss_dkg_stats(const TlxmssDkg *dkg, TlxmssDkgStats *stats, char *err, siz
 void tlxmss_dkg_free(TlxmssDkg *dkg);
 
 /* Writes the keystore (scheme "leanxmss-threshold-prawns-v0") and the public cache of the key share in the staging directory `dir`, as
- * `tlxmss export`. The 36-byte public key goes to `public_key` if it is not null. The folders of `keystore` and `cache`
+ * `tlxmss export`. The 40-byte public key goes to `public_key` if it is not null. The folders of `keystore` and `cache`
  * must be apart from `dir` (TLXMSS_INVALID otherwise). The password is a byte buffer, as for tlxmss_signer_open. */
 int tlxmss_dkg_export(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf, uint32_t kdf_param,
                       const char *keystore, const char *cache, uint8_t *public_key, char *err, size_t err_len);

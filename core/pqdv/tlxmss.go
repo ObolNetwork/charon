@@ -237,7 +237,7 @@ func (s *Signer) Threshold() int { return s.threshold }
 // Operators returns n.
 func (s *Signer) Operators() int { return s.operators }
 
-// PublicKey returns the 36-byte group public key.
+// PublicKey returns the 40-byte group public key.
 func (s *Signer) PublicKey() [PublicKeySize]byte { return s.publicKey }
 
 // Ranges returns the leaf ranges of the key.
@@ -356,7 +356,7 @@ func (s *Signer) CombineRound1(leaf uint32, quorum []int, shares [][ShareSize]by
 	return rho, nil
 }
 
-// Round2Shares returns this operator's round-2 output for root (the padded signing root) at leaf in the quorum, 18
+// Round2Shares returns this operator's round-2 output for root (the padded signing root) at leaf in the quorum, 20
 // bytes per opened chain. It
 // first records (leaf, root) durably and refuses another root at a used leaf (ErrRefused).
 func (s *Signer) Round2Shares(leaf uint32, root [RootSize]byte, quorum []int, rho [ShareSize]byte) ([]byte, error) {
@@ -485,7 +485,7 @@ func (c *Combiner) Pinned() Pin { return c.pin }
 // Operators returns n.
 func (c *Combiner) Operators() int { return c.operators }
 
-// PublicKey returns the 36-byte group public key.
+// PublicKey returns the 40-byte group public key.
 func (c *Combiner) PublicKey() [PublicKeySize]byte { return c.publicKey }
 
 // Ranges returns the leaf ranges of the key.

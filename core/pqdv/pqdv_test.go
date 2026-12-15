@@ -956,8 +956,8 @@ func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 		n.mu.Unlock()
 
 		// The full leanXMSS signature verifies, and fails for another message.
-		// It is a plain 1,894-byte leanXMSS signature of the padded root, starting with its leaf.
-		require.Equal(t, 1894, pqdv.SignatureSize)
+		// It is a plain 2,264-byte leanXMSS signature of the padded root, starting with its leaf.
+		require.Equal(t, 2264, pqdv.SignatureSize)
 		require.Equal(t, s.Leaf, binary.LittleEndian.Uint32(s.Signature[:4]))
 		require.True(t, pqdv.Verify(tc.xmss, pqdv.PadRoot(s.Root), s.Signature[:]))
 		require.False(t, pqdv.Verify(tc.xmss, [pqdv.RootSize]byte{}, s.Signature[:]))
@@ -1129,7 +1129,7 @@ func TestProofWithheld(t *testing.T) {
 	proof, err := tc.nodes[0].combiner.CommitmentProof(next)
 	require.NoError(t, err)
 	leaves := dvlayout.Count(tc.nodes[0].combiner.Ranges())
-	require.Len(t, proof.Bytes(), 50+32*bits.Len64(leaves-1), "50 + 32 ceil(log2 L) bytes")
+	require.Len(t, proof.Bytes(), 52+32*bits.Len64(leaves-1), "52 + 32 ceil(log2 L) bytes")
 	require.ErrorIs(t, late.signer.AddProof(next, proof), pqdv.ErrRefused)
 
 	tc.currentSlot.Store(slot - slotsPerEpoch)

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// proofFixed is the size of a commitment proof before its branch: the 18-byte commitment and the 32-byte root of
+	// proofFixed is the size of a commitment proof before its branch: the 20-byte commitment and the 32-byte root of
 	// the leaf record's rows (TLXMSS_PROOF_FIXED).
 	proofFixed = ShareSize + 32
 	// proofMax is the most bytes of a commitment proof: 32 branch nodes for the SSZ list limit 2^32 (TLXMSS_PROOF_MAX).
@@ -23,7 +23,7 @@ const (
 
 // CommitmentProof is the commitment c_e of a leaf with its SSZ proof against the cache's hash_tree_root, which every
 // node signed in the lock: the root of the leaf record's rows and ceil(log2 L) sibling roots, bottom-up, for a key of L
-// leaves (tlxmss doc/formats.md). It is 50 + 32 d bytes: 530 for an eight-week key, 658 for three years. It shows only
+// leaves (tlxmss doc/formats.md). It is 52 + 32 d bytes: 532 for an eight-week key, 660 for three years. It shows only
 // that c_e is in the cache of that root; the ceremony's full check showed the cache is right.
 type CommitmentProof struct {
 	Commitment [ShareSize]byte

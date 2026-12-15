@@ -21,8 +21,8 @@ const (
 	// maxPQRound1Entries bounds the DVs of the round-1 shares of one COMMIT.
 	maxPQRound1Entries = 1 << 14
 	// pqShareSize is the size of one round-1 share (core/pqdv ShareSize).
-	pqShareSize = 18
-	// maxPQRound1Shares bounds the round-1 share bytes of one DV: 18 bytes for each of at most 128 quorums.
+	pqShareSize = 20
+	// maxPQRound1Shares bounds the round-1 share bytes of one DV: 20 bytes for each of at most 128 quorums.
 	maxPQRound1Shares = pqShareSize * 128
 )
 

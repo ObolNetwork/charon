@@ -104,7 +104,7 @@ func (s *signer) Close() {
 
 var errSignerClosed = errors.NewSentinel("signer closed")
 
-// Round1Share returns this operator's 18-byte round-1 share of rho at leaf for quorum, masked under context.
+// Round1Share returns this operator's 20-byte round-1 share of rho at leaf for quorum, masked under context.
 func (s *signer) Round1Share(leaf uint32, quorum []int, context [32]byte) ([pqdv.ShareSize]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

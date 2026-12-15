@@ -32,7 +32,7 @@ import (
 type ValidatorKey struct {
 	Key   Key
 	Index eth2p0.ValidatorIndex
-	// Context is the key context of the round-1 mask context: the 36-byte group public key.
+	// Context is the key context of the round-1 mask context: the 40-byte group public key.
 	Context [PublicKeySize]byte
 }
 
@@ -54,7 +54,7 @@ type Config struct {
 	// Keys are the DVs by root public key.
 	Keys map[core.PubKey]ValidatorKey
 	// SigningRoot returns the 32-byte signing root of attestation data (DOMAIN_BEACON_ATTESTER); the component pads
-	// it to the 36-byte signed message (PadRoot).
+	// it to the 40-byte signed message (PadRoot).
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
 	// Verify checks a full leanXMSS signature.
 	Verify func(pubkey [PublicKeySize]byte, msg [RootSize]byte, sig []byte) bool
@@ -239,7 +239,7 @@ type Component struct {
 	proofOrder []leafKey
 
 	mu        sync.Mutex
-	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 18 bytes per quorum of this node, nil if absent.
+	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 20 bytes per quorum of this node, nil if absent.
 	leafSlots map[leafKey]uint64
 	slots     map[uint64]*slotState
 }
@@ -487,7 +487,7 @@ type SharesEntry struct {
 	Duty           string `json:"duty"`
 	Slot           string `json:"slot"`
 	LeafIndex      string `json:"leaf_index"`
-	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 18-byte
+	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 20-byte
 	// shares of every quorum that contains the operator, in ascending order of the quorum bitmask, under
 	// Round1Context(context, ATTESTATION, slot, r). A just-in-time entry after a selection without rho holds round 0
 	// only.
@@ -1107,7 +1107,7 @@ func (c *Component) storeRound0(s *slotState, peer int, entries []*pbv1.QBFTPQRo
 	}
 }
 
-// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 18 bytes for each of at most 128 quorums.
+// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 20 bytes for each of at most 128 quorums.
 const maxQuorumShares = ShareSize * 128
 
 // combineRound0 tries to form rho of the pending DVs from the round-0 shares held; true once none is pending.
@@ -1339,7 +1339,7 @@ type selectionJSON struct {
 	Quorums        []string `json:"quorums"`
 }
 
-// selectionsJSON is the Eth-DV-Selections header: the signing root of the served body, as signed (36 bytes), and the
+// selectionsJSON is the Eth-DV-Selections header: the signing root of the served body, as signed (40 bytes), and the
 // selections of the validators whose decided entry has that root, by ascending validator index.
 type selectionsJSON struct {
 	SigningRoot string          `json:"signing_root"`
@@ -1347,14 +1347,14 @@ type selectionsJSON struct {
 }
 
 // SelectionHeader returns the Eth-DV-Selections header of an attestation_data response of a slot whose body is data:
-// a JSON object with the signing root of data (padded to 36 bytes, as signed) and the selections of the DVs whose
+// a JSON object with the signing root of data (padded to 40 bytes, as signed) and the selections of the DVs whose
 // decided signing root is that root, by ascending validator index. A VC recomputes the root from the body and refuses
 // the whole header if it differs. The selections
 // and the body come from one decision, and a selection is attached by the actual root of the body the VC signs, never
 // by slot alone: a DV whose decided entry differs from data (another head, another committee) gets no selection from
 // this response, so its VC never opens its leaf for data other than the decided one. A body of another slot, or with a
 // target epoch other than the slot's, gets none. An entry is about 126 bytes at 3-of-4 (a 7-digit index, an 8-digit
-// leaf, 18-byte rho, three quorums), so a 4 KiB header holds 32 validators of a slot and an 8 KiB one 64. It waits up
+// leaf, 20-byte rho, three quorums), so a 4 KiB header holds 31 validators of a slot and an 8 KiB one 62. It waits up
 // to RhoWait for the decision.
 func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error) {
 	sels, err := c.Selections(ctx, slot)

@@ -264,7 +264,7 @@ func fetchAttestationData(t *testing.T, url string, slot uint64, comm eth2p0.Com
 
 	require.NoError(t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &header))
 
-	// As a VC must: the header names the signing root of this body, padded to 36 bytes, or it is refused.
+	// As a VC must: the header names the signing root of this body, padded to 40 bytes, or it is refused.
 	root, err := body.Data.HashTreeRoot()
 	require.NoError(t, err)
 

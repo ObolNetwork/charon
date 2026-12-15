@@ -31,7 +31,7 @@ type ceremonyParams struct {
 }
 
 // vrfRootSize is the size of the root of a key's VRF tree.
-const vrfRootSize = 36
+const vrfRootSize = 40
 
 // ceremonyResult is the public outcome of a finished ceremony.
 type ceremonyResult struct {

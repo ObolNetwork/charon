@@ -35,16 +35,16 @@ func TestRound1Context(t *testing.T) {
 }
 
 func TestPartialCodec(t *testing.T) {
-	const chains = 41 // About the average m at V = 72.
+	const chains = 46 // About the average m at V = 80.
 
-	// (1894 - 16) / (2 + 18m): 3 quorums up to m = 34, 2 up to 52, then 1, down to the 72 chains of TLXMSS_ROUND2_MAX.
-	require.Equal(t, 1894, core.PQPartialSize)
+	// (2264 - 16) / (2 + 20m): 3 quorums up to m = 37, 2 up to 56, then 1, down to the 80 chains of TLXMSS_ROUND2_MAX.
+	require.Equal(t, 2264, core.PQPartialSize)
 	require.Equal(t, 2, pqdv.PartialCapacity(chains))
-	require.Equal(t, 3, pqdv.PartialCapacity(34))
-	require.Equal(t, 2, pqdv.PartialCapacity(35))
-	require.Equal(t, 2, pqdv.PartialCapacity(52))
-	require.Equal(t, 1, pqdv.PartialCapacity(53))
-	require.Equal(t, 1, pqdv.PartialCapacity(72))
+	require.Equal(t, 3, pqdv.PartialCapacity(37))
+	require.Equal(t, 2, pqdv.PartialCapacity(38))
+	require.Equal(t, 2, pqdv.PartialCapacity(56))
+	require.Equal(t, 1, pqdv.PartialCapacity(57))
+	require.Equal(t, 1, pqdv.PartialCapacity(80))
 	require.Equal(t, 4, pqdv.PartialCapacity(25))
 
 	p := pqdv.Partial{
@@ -96,16 +96,16 @@ func TestPartialCodec(t *testing.T) {
 	require.False(t, core.IsPQPartial(b[:96]))
 	require.False(t, core.IsPQPartial(b[:core.PQPartialSize-1]))
 
-	// The most chains, 72, fit one quorum block; more are refused.
-	full := pqdv.Partial{Operator: 1, Leaf: 1, Chains: 72, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, pqdv.ShareSize*72)}}}
+	// The most chains, 80, fit one quorum block; more are refused.
+	full := pqdv.Partial{Operator: 1, Leaf: 1, Chains: 80, Blocks: []pqdv.QuorumBlock{{Quorum: 7, Shares: make([]byte, pqdv.ShareSize*80)}}}
 	b, err = pqdv.EncodePartial(full)
 	require.NoError(t, err)
 	got, err = pqdv.DecodePartial(b)
 	require.NoError(t, err)
 	require.Equal(t, full, got)
 
-	full.Chains = 73
-	full.Blocks[0].Shares = make([]byte, pqdv.ShareSize*73)
+	full.Chains = 81
+	full.Blocks[0].Shares = make([]byte, pqdv.ShareSize*81)
 	_, err = pqdv.EncodePartial(full)
 	require.Error(t, err)
 }

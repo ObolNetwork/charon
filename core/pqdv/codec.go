@@ -15,15 +15,15 @@ import (
 
 const (
 	// ShareSize is the size of one PRAWNS round-1 share, of rho and of each chain value of a round-2 output (N).
-	ShareSize = 18
+	ShareSize = 20
 	// maxOperators bounds the cluster size so that a quorum fits a u16 bitmask and a node is in at most 126 quorums.
 	maxOperators = 10
 	// partialVersion is the version of the PQ_PARTIAL_V1 encoding.
 	partialVersion = 1
 	// partialHeader is the size of the header of a partial: marker, version, operator, q, m and leaf.
 	partialHeader = 16
-	// maxChains bounds m, the chains that round 2 opens: at most V = 72 (TLXMSS_ROUND2_MAX = 18 × 72).
-	maxChains = 72
+	// maxChains bounds m, the chains that round 2 opens: at most V = 80 (TLXMSS_ROUND2_MAX = 20 × 80).
+	maxChains = 80
 )
 
 // DutyCode is the code of a duty in the round-1 context.
@@ -36,7 +36,7 @@ const DutyAttestation DutyCode = 1
 const round1Domain = "eth-dv/prawns/round1/v1"
 
 // Round1Context returns the 32-byte mask context of the round-1 share of a duty in a QBFT round: SHA-256 of the domain,
-// the key context (the 36-byte group public key), the duty code, the duty key (u64le) and the
+// the key context (the 40-byte group public key), the duty code, the duty key (u64le) and the
 // QBFT round (u32le). Shares under the contexts of two rounds do not combine, so t shares that combine come from t
 // COMMITs of one round.
 func Round1Context(keyContext [PublicKeySize]byte, duty DutyCode, dutyKey uint64, round uint32) [32]byte {
@@ -90,7 +90,7 @@ func Members(set uint16) []int {
 	return resp
 }
 
-// QuorumBlock is the round-2 output of an operator for one quorum: 18 bytes per opened chain, ascending chain index.
+// QuorumBlock is the round-2 output of an operator for one quorum: 20 bytes per opened chain, ascending chain index.
 type QuorumBlock struct {
 	Quorum uint16
 	Shares []byte
@@ -119,19 +119,19 @@ func (p Partial) Block(quorum uint16) ([]byte, bool) {
 	return nil, false
 }
 
-// PartialCapacity returns the most quorum blocks that fit a partial for m chains: (1894 - 16) / (2 + 18m), so 3 for
-// m <= 34, 2 for m <= 52 and 1 above. At V = 72 chains with positions summing to 147, m (the chains below position
-// 3) is 23 to 69 and about 40.6 on average: a partial carries 2 quorums, 3 in about 0.4% of signings (m <= 34) and
-// 1 in about 6 of 10^7 (m >= 53). At 3-of-4 an operator is in 3 quorums. The VC signs every listed quorum and sends
+// PartialCapacity returns the most quorum blocks that fit a partial for m chains: (2264 - 16) / (2 + 20m), so 3 for
+// m <= 37, 2 for m <= 56 and 1 above. At V = 80 chains with positions summing to 160, m (the chains below position
+// 3) is 27 to 80 and about 46.4 on average: a partial carries 2 quorums, 3 in about 1 of 10^4 signings (m <= 37)
+// and 1 in about 5 of 10^5 (m >= 57). At 3-of-4 an operator is in 3 quorums. The VC signs every listed quorum and sends
 // all of them at once, in the order of the Eth-DV-Selections header: as many blocks as fit in the first partial, the
-// rest right after it in supplementary partials (one more at m > 34), never waiting for a request. A first partial
+// rest right after it in supplementary partials (one more at m > 37), never waiting for a request. A first partial
 // with the 2 preferred quorums can miss the only completing one: after a COMMIT quorum {0,1,2} whose operator 0 then
 // withholds, operators 1, 2 and 3 prefer different pairs and all omit {1,2,3}.
 func PartialCapacity(chains int) int {
 	return (core.PQPartialSize - partialHeader) / (2 + ShareSize*chains)
 }
 
-// EncodePartial returns the 1,894-byte PQ_PARTIAL_V1 encoding of a partial, the size of a leanXMSS signature:
+// EncodePartial returns the 2,264-byte PQ_PARTIAL_V1 encoding of a partial, the size of a leanXMSS signature:
 //
 //	0   4  0xFFFFFFFF, a u32le leaf index that no key holds
 //	4   4  ASCII "PQDV"

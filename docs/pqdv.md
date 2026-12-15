@@ -33,7 +33,7 @@ on ethresear.ch.
 | `charon alpha pq dkg`: dealerless ceremony over charon's p2p, from a cluster definition or lock | works |
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
 | Deterministic leaf layouts `gasper-v0` and `orbit-v0` (core or orbit role) in `eth2util/dvlayout`, `--pq-layout`, `--pq-role` | works; signing uses the epoch-indexed attestation leaves (gasper-v0, orbit-v0 core) |
-| leanXMSS at leanVM bindings-v0.23.0: 36 B keys and messages, 18 B shares and ρ, 1,894 B signatures; v0 key formats | works |
+| leanXMSS at leanVM bindings-v0.24.0-beta.1 (`pq-orbit` eda0e51e): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
@@ -60,13 +60,17 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    - no aggregation class.
 
    Each class covers a default count of leaves that scales with the key's lifetime: 16,384 for 3 years, 1,024 for the
-   devnet lifetime of 12,600 epochs. A devnet `gasper-v0` key is then 16,952 leaves, and its ceremony sends about
-   leaves × 1.28 MB = 21.7 GB per operator at 3-of-4 ([sizes](../dkg/pq/README.md#ceremony-size)).
+   devnet lifetime of 12,600 epochs. A devnet `orbit-v0` key is then 16,712 leaves (a `gasper-v0` one 16,952), and its
+   ceremony sends about leaves × 1.42 MB = 23.8 GB per operator at 3-of-4
+   ([sizes](../dkg/pq/README.md#ceremony-size)). `pq-orbit` eda0e51e has `CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024, 8,192
+   attesters an epoch, which sizes the PTC class.
 
    Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
    just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
-2. **Signature parameters.** Done for leanVM bindings-v0.23.0 (144-bit leanXMSS, `leanXMSS:n18:h32:w4v72T147`, keystore
-   and cache scheme `leanxmss-threshold-prawns-v0`). The formats stay v0, without migrations, until a key runs on a
+2. **Signature parameters.** Done for leanVM bindings-v0.24.0-beta.1 (bf2fbc09, 160-bit leanXMSS, `N = 20`, `V = 80`,
+   `leanXMSS:h32w4T160`, keystore and cache scheme `leanxmss-threshold-prawns-v0`), which does not interoperate with
+   bindings-v0.23.0. An EIP-8483 proof of possession (sys-asm#62) carries its leaf index big-endian, while a leanXMSS
+   signature carries it little-endian, so registration tooling re-encodes the 4-byte prefix. The formats stay v0, without migrations, until a key runs on a
    public devnet; a later pin changes them again.
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
@@ -95,22 +99,22 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 ## VC interface (draft)
 
 - `POST /eth/v1/validator/distributed_validator_selections`: the VC posts randomness shares for next epoch's duties:
-  18 B per quorum containing the operator, for each QBFT round 0..K. At 3-of-4 with K = 3 that is 18 × 4 × 3 = 216 B
-  per attestation, 566 B of JSON per entry. The reply (200, or 400 next to the failures) has `data`, one result per
+  20 B per quorum containing the operator, for each QBFT round 0..K. At 3-of-4 with K = 3 that is 20 × 4 × 3 = 240 B
+  per attestation, 614 B of JSON per entry. The reply (200, or 400 next to the failures) has `data`, one result per
   entry in request order with the leaf's commitment `c_e` and its SSZ proof against the cache's `hash_tree_root`,
   which every node signs in the lock (`cache_root`). It is filled whenever the leaf is the agreed one and in the key's
-  ranges, including duplicates, late entries and a refetch (the duty's round-0 entry posted alone), and is 530 B per
-  entry for an eight-week key, 658 B for three years. The VC opens its keystore without the cache, verifies each proof
+  ranges, including duplicates, late entries and a refetch (the duty's round-0 entry posted alone), and is 532 B per
+  entry for an eight-week key, 660 B for three years. The VC opens its keystore without the cache, verifies each proof
   before round 2, and refetches a missing one at most twice per (key, leaf). Proofs never travel in headers.
-- An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (18 B) and the
-  signing quorums. An entry is about 126 B at 3-of-4 (a 7-digit validator index, an 8-digit leaf, three quorums), so a
-  4 KiB header holds the selections of 32 validators of a slot and an 8 KiB header 64.
+- An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (20 B) and the
+  signing quorums. An entry is about 130 B at 3-of-4 (a 7-digit validator index, an 8-digit leaf, three quorums), so a
+  4 KiB header holds the selections of 31 validators of a slot and an 8 KiB header 62.
 - Partials go through the existing submit endpoints, marked so charon routes them to the PQ path. A partial
-  (`PQ_PARTIAL_V1`) fills the 1,894 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
-  bitmask and 18 B for each of the m opened chains. That fits 3 quorums for m ≤ 34, 2 for m ≤ 52 and 1 above; m is
-  about 41 on average (23 to 69), so a partial usually carries 2 of the 3 quorums of a 3-of-4 operator.
-- The signed message is the 32 B signing root padded with 4 zero bytes, as the pq specs' `compute_signing_root`
-  returns it.
+  (`PQ_PARTIAL_V1`) fills the 2,264 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
+  bitmask and 20 B for each of the m opened chains. That fits 3 quorums for m ≤ 37, 2 for m ≤ 56 and 1 above; m is
+  about 46 on average (27 to 80), so a partial usually carries 2 of the 3 quorums of a 3-of-4 operator.
+- The signed message is the 32 B signing root padded with 8 zero bytes, as the `pq-orbit` specs'
+  `compute_signing_root` returns it.
 
 The keystore for one operator's share is a draft ERC:
 [ObolNetwork/ERCs#1](https://github.com/ObolNetwork/ERCs/pull/1).

@@ -23,8 +23,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 ```
 
 `tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version. It is
-the header of leanXMSS at leanVM bindings-v0.23.0 (`leanXMSS:n18:h32:w4v72T147`): 36-byte public keys and messages,
-18-byte shares and ρ, 1,894-byte signatures, and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
+the header of leanXMSS at leanVM bindings-v0.24.0-beta.1 (bf2fbc09, `leanXMSS:h32w4T160`, `N = 20`, `V = 80`):
+40-byte public keys, messages and VRF roots, 20-byte shares and ρ, 2,264-byte signatures (a 4-byte little-endian leaf
+index, then 2,260 bytes), and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
 which the lock's `scheme` names too. The keystore follows the threshold keystore ERC (a nested `cache` of `sha256`
 and `size`, and `vrf` of `root` and `slots`), and a key of a leaf layout names it in `layout` (`gasper-v0` or
 `orbit-v0`). The formats change without migration until a key runs on a public devnet.
@@ -51,21 +52,23 @@ years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the
 
 ### Ceremony size
 
-The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.23.0 (`N = 18`, `V = 72`) an operator
-sends about 1.28 MB per leaf at 3-of-4 (1,280,614 B measured) and 1.02 MB at 2-of-3, so a ceremony sends about
-leaves × 1.28 MB per operator at 3-of-4. At the default class leaves of each lifetime:
+The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.24.0-beta.1 (`N = 20`, `V = 80`) an
+operator sends about 1.42 MB per leaf at 3-of-4 (1,423,845 B measured by the tlxmss bench, 1.11 times bindings-v0.23.0)
+and about 1.13 MB at 2-of-3 (scaled by 80/72, not re-measured), so a ceremony sends about leaves × 1.42 MB per operator
+at 3-of-4. The public cache and the staged tree are 4,820 B per leaf. At the default class leaves of each lifetime:
 
 | Key | Leaves | Sent per operator at 3-of-4 |
 | --- | ---: | ---: |
-| `gasper-v0`, 3 years | 256 + 246,544 + 4 × 16,384 = 312,336 | about 400 GB |
-| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 1,024 = 16,952 | about 21.7 GB |
-| `orbit-v0` core, 3 years | 16 + 246,544 + 3 × 16,384 = 295,712 | about 379 GB |
-| `orbit-v0` core, devnet | 16 + 12,600 + 3 × 1,024 = 15,688 | about 20.1 GB |
-| `orbit-v0` orbit, 3 years | 16 + 4 × 16,384 = 65,552 | about 84 GB |
-| `orbit-v0` orbit, devnet | 16 + 4 × 1,024 = 4,112 | about 5.3 GB |
+| `gasper-v0`, 3 years | 256 + 246,544 + 4 × 16,384 = 312,336 | about 445 GB |
+| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 1,024 = 16,952 | about 24.1 GB |
+| `orbit-v0` (core or orbit), 3 years | 16 + 246,544 + 2 × 16,384 + 32,768 = 312,096 | about 444 GB |
+| `orbit-v0` (core or orbit), devnet | 16 + 12,600 + 2 × 1,024 + 2,048 = 16,712 | about 23.8 GB, an 80.6 MB cache |
 
-A devnet of few validators has more rare duties per validator than the default assumes, so size its classes for its
-validator count: `--pq-class-leaves 16384` gives a devnet `gasper-v0` key of 78,392 leaves, about 100 GB.
+Every `orbit-v0` key has the epoch window whatever its role; PTC has its own default size (2,048 for the devnet
+lifetime), as `pq-orbit` caps the attesters of an epoch at 8,192 (`CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024 at
+eda0e51e). A devnet of few validators has more rare duties per validator than the default assumes, so size its
+classes for its validator count: `--pq-class-leaves 16384` gives a devnet `gasper-v0` key of 78,392 leaves, about
+112 GB.
 
 `--pq-batches-in-flight` (default 96) bounds the tlxmss batches in flight per ceremony; more batches hide more
 round-trip latency.
@@ -115,8 +118,9 @@ successful or not, the run's staging dir is overwritten and removed. Both outcom
 (`staging`, `staging_wiped`). If tlxmss cannot erase the MPC keys (`TLXMSS_ERASURE`) the key is exported only from
 RAM-backed staging, else abandoned (`erasure`). The ceremony is not resumable: there is no private state that outlives
 the run. Passwords are byte buffers, zeroed after use. A crash or SIGKILL skips the wipe: a `charon-pq-dkg-*` directory
-then stays in the staging dir until reboot (tmpfs) and must be deleted by hand. The share size at real leaf counts
-against Docker's default 64 MiB `/dev/shm` is not measured yet; set `--shm-size` or `--pq-staging-dir` if needed.
+then stays in the staging dir until reboot (tmpfs) and must be deleted by hand. tlxmss stages the tree of a key
+there too, 4,820 B per leaf: about 81 MB for a devnet key (`tlxmss_dkg_sizes`), more than Docker's default 64 MiB
+`/dev/shm`, so set `--shm-size` or `--pq-staging-dir`.
 
 ## Pre-check
 

@@ -914,7 +914,7 @@ func setupP2P(ctx context.Context, key *k1.PrivateKey, conf Config, peers []p2p.
 	return p2pNode, func() { _ = p2pNode.Close() }, nil
 }
 
-// fileSHA256 returns the SHA-256 of a file, streamed: a cache is 3,906 bytes a leaf, over a gigabyte for a 3-year key.
+// fileSHA256 returns the SHA-256 of a file, streamed: a cache is 4,820 bytes a leaf, about 1.5 GB for a 3-year key.
 func fileSHA256(path string) ([32]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {

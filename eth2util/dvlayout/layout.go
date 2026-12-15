@@ -104,7 +104,7 @@ func DefaultClassLeaves(lifetimeEpochs uint64) uint32 {
 
 // DefaultPTCLeaves returns the default count of leaves of the PTC class of an orbit-v0 key of lifetimeEpochs: the next
 // power of two of ceil(lifetime / 8), from MinClassLeaves to ClassRegion. pq-orbit caps the attesters of an epoch at
-// 8,192, 256 a slot, and a slot's PTC takes at most 32 distinct seats from them, so an attester expects at most one PTC
+// 8,192 (CORE_SIZE 7,168 and ORBIT_SIZE 1,024 at eda0e51e), 256 a slot, and a slot's PTC takes at most 32 distinct seats from them, so an attester expects at most one PTC
 // duty in 8 epochs: 2,048 leaves for DevnetLifetimeEpochs, 32,768 for 3 years. gasper-v0 keeps DefaultClassLeaves.
 func DefaultPTCLeaves(lifetimeEpochs uint64) uint32 {
 	expected := lifetimeEpochs/8 + min(lifetimeEpochs%8, 1)

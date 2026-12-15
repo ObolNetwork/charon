@@ -20,17 +20,18 @@ const (
 	roundTripsPerBatch = 110
 	// defaultBatchSize is the tlxmss batch size: the chains of a chain batch and the keys of a commitment batch.
 	defaultBatchSize = 128
-	// chainsPerLeaf is V, the hash chains of a leanXMSS key at leanVM bindings-v0.23.0.
-	chainsPerLeaf = 72
+	// chainsPerLeaf is V, the hash chains of a leanXMSS key at leanVM bindings-v0.24.0-beta.1.
+	chainsPerLeaf = 80
 )
 
 // bytesPerLeaf are the bytes that one operator sends per leaf in a tlxmss ceremony (to all peers together), by shape,
-// at leanVM bindings-v0.23.0 (N = 18, V = 72): the means of the tlxmss bench at 2-of-3 and 3-of-4, and at 3-of-5 the
-// earlier measurement at N = 16, V = 64 (1,069,066 B) scaled by the 1.15 ratio of 2-of-3.
+// at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80): at 3-of-4 the mean of the tlxmss bench (256 leaves); at 2-of-3
+// and 3-of-5 the bindings-v0.23.0 figures (1,015,593 B measured, 1,229,322 B scaled) times 80/72, the ratio of the
+// chains, which the 3-of-4 bench matches (1.112).
 var bytesPerLeaf = map[[2]int]uint64{
-	{3, 2}: 1_015_593,
-	{4, 3}: 1_280_614,
-	{5, 3}: 1_229_322,
+	{3, 2}: 1_128_437,
+	{4, 3}: 1_423_845,
+	{5, 3}: 1_365_913,
 }
 
 // EstimateParams are the inputs of a ceremony time estimate, besides the links.
@@ -84,7 +85,7 @@ type Estimate struct {
 //
 // Per validator, the operator sends leaves x bytes-per-leaf, split evenly over its n-1 peers on links that run at the
 // same time, so the slowest link (the lower of its two directions) gates the upload. The latency term is 110 round
-// trips per batch, with ceil(72 leaves / b) chain batches and ceil(leaves / b) commitment batches at batch size b, of
+// trips per batch, with ceil(80 leaves / b) chain batches and ceil(leaves / b) commitment batches at batch size b, of
 // which batches-in-flight run at once, each round at the RTT of
 // the slowest peer. Compute and latency overlap only partly, so the duration is max(upload, sqrt(compute^2 + latency^2)).
 // Validators run one after another.

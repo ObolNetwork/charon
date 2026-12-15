@@ -16,12 +16,12 @@
 //   - The attestation_data response gets the Eth-DV-Selections header: per validator of the slot, its leaf, rho and
 //     quorums.
 //   - The VC submits its round-2 outputs through the normal attestation submit endpoint, in the signature field,
-//     encoded as PQ_PARTIAL_V1 (an 8-byte marker, see core.IsPQPartial) in the 1,894 bytes of a leanXMSS signature.
+//     encoded as PQ_PARTIAL_V1 (an 8-byte marker, see core.IsPQPartial) in the 2,264 bytes of a leanXMSS signature.
 //     charon exchanges them via parsigex, combines the first complete quorum with the public cache, verifies the
 //     leanXMSS signature and hands it to its subscribers (a PQ beacon node does not exist yet).
 //
 // Leaves follow the gasper-v0 or orbit-v0 layout, of either orbit-v0 role (eth2util/dvlayout): the attestation of epoch e
-// signs at 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 36 bytes (PadRoot).
+// signs at 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 40 bytes (PadRoot).
 package pqdv
 
 import (
@@ -31,19 +31,19 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-// The sizes of leanXMSS at leanVM bindings-v0.23.0 (N = 18, V = 72), as tlxmss.h defines them (TLXMSS_*_SIZE; a
+// The sizes of leanXMSS at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80), as tlxmss.h defines them (TLXMSS_*_SIZE; a
 // tagged test checks them).
 const (
 	// PublicKeySize is the size of a group public key, root || P.
-	PublicKeySize = 36
-	// RootSize is the size of the message that leanXMSS signs: a 32-byte consensus signing root padded with 4 zero
-	// bytes, as the pq specs' compute_signing_root returns it (see PadRoot).
-	RootSize = 36
+	PublicKeySize = 40
+	// RootSize is the size of the message that leanXMSS signs: a 32-byte consensus signing root padded with 8 zero
+	// bytes, as the pq-orbit specs' compute_signing_root returns it (see PadRoot).
+	RootSize = 40
 	// SignatureSize is the size of a leanXMSS signature.
-	SignatureSize = 1894
+	SignatureSize = 2264
 )
 
-// PadRoot returns the 36-byte message of a 32-byte signing root: the root and 4 zero bytes, as the pq specs'
+// PadRoot returns the 40-byte message of a 32-byte signing root: the root and 8 zero bytes, as the pq-orbit specs'
 // compute_signing_root pads it. charon keeps 32-byte roots in its consensus and parsigex and pads them only at the
 // tlxmss boundary.
 func PadRoot(root [32]byte) [RootSize]byte {
@@ -144,7 +144,7 @@ const (
 //   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
 //     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
 //     past the 6.6 s cutoff. K = 3 covers every round that can still decide in time; a later decision uses round 0.
-//     It costs 4 × C(n−1, t−1) × 18 B per attestation: 216 B at 3-of-4.
+//     It costs 4 × C(n−1, t−1) × 20 B per attestation: 240 B at 3-of-4.
 //   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
 //     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round, round 0 for the slow path.
 //   - Proposer: the Gloas proposer timer (eager double linear, timer.gloasProposerRound = 1.5 s rounds from the slot
@@ -158,7 +158,7 @@ const (
 	DefaultPayloadAttestationRounds = 1
 	DefaultProposerRounds           = 3
 	defaultOtherRounds              = 1
-	// maxRounds bounds a configured K: 11 rounds of 128 quorums of 18 B are 25,344 B per DV, under the QBFT share
+	// maxRounds bounds a configured K: 11 rounds of 128 quorums of 20 B are 28,160 B per DV, under the QBFT share
 	// limit.
 	maxRounds = 10
 )

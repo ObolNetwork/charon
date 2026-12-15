@@ -575,15 +575,15 @@ func (fakeEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) 
 	return pubkey, nil
 }
 
-// Sizes models the tlxmss sizes: 3,906 bytes a leaf, no nodes, 128-chain batches.
+// Sizes models the tlxmss sizes: 4,820 bytes a leaf, no nodes, 128-chain batches.
 func (fakeEngine) Sizes(ranges []dvlayout.Range, _ int) (ceremonySizes, error) {
 	leaves := dvlayout.Count(ranges)
 
 	return ceremonySizes{
 		Leaves:            leaves,
-		StagedTreeBytes:   3906 * leaves,
-		CacheBytes:        3906 * leaves,
-		ChainBatches:      (72*leaves + 127) / 128,
+		StagedTreeBytes:   4820 * leaves,
+		CacheBytes:        4820 * leaves,
+		ChainBatches:      (80*leaves + 127) / 128,
 		CommitmentBatches: (leaves + 127) / 128,
 	}, nil
 }

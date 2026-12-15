@@ -23,7 +23,7 @@ const (
 	// cluster package accepts, so charon run and the normal lock loading paths refuse a PQ lock.
 	lockVersion = "v2.0.0"
 	// scheme is the PQ signature scheme id: the scheme of the tlxmss keystores and caches (format v0, leanXMSS at
-	// leanVM bindings-v0.23.0, parameter set leanXMSS:n18:h32:w4v72T147).
+	// leanVM bindings-v0.24.0-beta.1, parameter set leanXMSS:h32w4T160).
 	scheme = "leanxmss-threshold-prawns-v0"
 )
 
