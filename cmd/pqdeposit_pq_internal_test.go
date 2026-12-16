@@ -195,6 +195,17 @@ func TestOneOffLocalRegistrationVector(t *testing.T) {
 	require.NoError(t, runPQDepositSign(t.Context(), cfg))
 	require.Equal(t, first, readOneOffOutput(t, cfg.OutputDir, "pq_registrations"))
 
+	// All four shares: every share signs and records, the output is the same.
+	all := f.localConfig(t, 0, 1, 2, 3)
+	all.Message, all.BLSPubkeys, all.Unsafe = cfg.Message, cfg.BLSPubkeys, true // Operator 3 has no records yet.
+	require.NoError(t, runPQDepositSign(t.Context(), all))
+	require.Equal(t, first, readOneOffOutput(t, all.OutputDir, "pq_registrations"))
+
+	sc, ok, err := readOneOffSidecar(f.records(3))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, sc.Signed, "0")
+
 	// Another BLS key: another message at leaf 0.
 	cfg.OutputDir = t.TempDir()
 	cfg.BLSPubkeys = []string{"0x" + "8" + regVectorBLSHex[3:]}
@@ -245,6 +256,27 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 
 	// A re-sign of the same request from the records is allowed, without the override.
 	require.NoError(t, fb.signRequest(t, 1, request, t.TempDir(), nil))
+
+	// The registration through files, signer-only, gives the committed vector too.
+	fd := newPQDepFixture(t)
+	reg := fd.config(t, 0)
+	reg.Message, reg.BLSPubkeys = regKindRegistration, []string{regVectorBLSHex}
+	regExchange := t.TempDir()
+	regRequest := fd.prepare(t, reg, regExchange)
+
+	for op := 1; op <= 3; op++ {
+		require.NoError(t, os.Remove(filepath.Join(fd.valDir(op), "cache.ssz")))
+		require.NoError(t, fd.signRequest(t, op, regRequest, regExchange, nil))
+	}
+
+	regCombine := fd.config(t, 0)
+	regCombine.RequestFile = regRequest
+	require.NoError(t, runPQDepositCombine(t.Context(), regCombine))
+
+	var regEntries []regEntry
+	require.NoError(t, json.Unmarshal(readOneOffOutput(t, regCombine.OutputDir, "pq_registrations"), &regEntries))
+	regEntries[0].CharonVersion = ""
+	testutil.RequireGoldenJSON(t, regEntries, testutil.WithFilename("pqregistration/vector.json"))
 
 	// Level 3, Obol API.
 	fc := newPQDepFixture(t)
@@ -384,6 +416,15 @@ func TestOneOffTamperedRequest(t *testing.T) {
 		require.True(t, ok)
 		require.Empty(t, sc.Signed) // Bound at provisioning; nothing signed.
 	}
+
+	// The records are provisioned now: a second wrong rho leaves the one-off record byte for byte as it was.
+	rec := filepath.Join(f.records(1), oneOffRecordFile)
+	before, err := os.ReadFile(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, f.signRequest(t, 1, badRho, t.TempDir(), nil), "does not match its commitment")
+	after, err := os.ReadFile(rec)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 
 	partials := t.TempDir()
 	require.ErrorContains(t, f.signRequest(t, 2, badProof, partials, nil), "does not give the cache root")
