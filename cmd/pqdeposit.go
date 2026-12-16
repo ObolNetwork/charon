@@ -501,13 +501,14 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 	for i := range items {
 		it := &items[i]
 
-		quorum, ok := localQuorum(it.Pin, local[it.LockIdx])
-		if !ok {
+		// Every share signs: the quorums are all those of local shares, so each share updates its own record.
+		it.Quorums = localQuorums(it.Pin, local[it.LockIdx])
+		if len(it.Quorums) == 0 {
 			return errors.New("fewer distinct local key shares than the threshold", z.Str("xmss_pubkey", shortHex(it.XMSS[:])),
 				z.Int("shares", len(local[it.LockIdx])), z.Int("threshold", it.Pin.Threshold))
 		}
 
-		it.Quorums = [][]int{quorum}
+		quorum := it.Quorums[0]
 
 		comb, err := openOneOffCombiner(it.Pin, byKey[it.LockIdx][0].Cache)
 		if err != nil {
@@ -1307,16 +1308,18 @@ func oneOffDutyCode(kind string) pqdv.DutyCode {
 	return pqdv.DutyPreregistration
 }
 
-// localQuorum returns the first quorum of the key's operators whose shares are all local.
-func localQuorum(pin pqdv.Pin, local map[int]*oneOffShare) ([]int, bool) {
+// localQuorums returns the quorums of the key's operators whose shares are all local, in the canonical order.
+func localQuorums(pin pqdv.Pin, local map[int]*oneOffShare) [][]int {
+	var out [][]int
+
 	for _, set := range pqdv.AllQuorums(pin.Operators, pin.Threshold) {
 		q := pqdv.Members(set)
 		if !slices.ContainsFunc(q, func(op int) bool { return local[op] == nil }) {
-			return q, true
+			out = append(out, q)
 		}
 	}
 
-	return nil, false
+	return out
 }
 
 func itemsOf(items []oneOffItem, xmss [pqreg.XMSSPubkeySize]byte) []oneOffItem {
