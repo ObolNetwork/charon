@@ -14,13 +14,43 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/log"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 )
+
+func TestErrorBufferAddAndSnapshot(t *testing.T) {
+	errs := []error{
+		errors.New("1"),
+		errors.New("2"),
+		errors.New("3"),
+		errors.New("4"),
+		errors.New("5"),
+	}
+
+	var (
+		buffer   errorBuffer
+		snapshot []error
+	)
+
+	// Each add returns the latest errors, dropping the oldest ones beyond the buffer capacity.
+	for i, err := range errs {
+		snapshot = buffer.addAndSnapshot(err)
+		require.Equal(t, errs[max(0, i+1-senderBuffer):i+1], snapshot)
+	}
+
+	require.Len(t, buffer.store, senderBuffer)
+
+	// The snapshot is a copy, modifying it does not modify the buffer.
+	snapshot[0] = nil
+
+	require.Error(t, buffer.store[0])
+}
 
 func TestSenderAddResult(t *testing.T) {
 	sender := new(Sender)
@@ -87,6 +117,39 @@ func TestAddResult(t *testing.T) {
 			sender.addResult(ctx, "test", nil)
 			wg.Done()
 		}()
+	}
+
+	wg.Wait()
+}
+
+func TestAddResultBufferRace(t *testing.T) {
+	// Regression test for the errorBuffer race: concurrent addResult calls share one peerState.
+	// One goroutine may observe a full buffer in the hysteresis loop while another trims it.
+	ctx := log.WithLogger(context.Background(), zap.NewNop()) // Silence logs of state transitions.
+
+	sender := new(Sender)
+	peerID := peer.ID("test")
+	failure := errors.New("failure")
+
+	const (
+		goroutines = 16
+		iterations = 200
+	)
+
+	var wg sync.WaitGroup
+
+	for g := range goroutines {
+		wg.Go(func() {
+			for i := range iterations {
+				// Fail once every four results so the hysteresis loop runs often.
+				var err error
+				if (g+i)%4 == 0 {
+					err = failure
+				}
+
+				sender.addResult(ctx, peerID, err)
+			}
+		})
 	}
 
 	wg.Wait()

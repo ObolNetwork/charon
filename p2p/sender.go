@@ -4,6 +4,7 @@ package p2p
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,42 +49,26 @@ var (
 	_ SendFunc = (&Sender{}).SendAsync
 )
 
-// errorBuffer holds a slice of errors, and mutexes access to it with a sync.RWMutex.
+// errorBuffer holds a slice of errors, and mutexes access to it with a sync.Mutex.
 type errorBuffer struct {
 	store []error
-	m     sync.RWMutex
+	m     sync.Mutex
 }
 
-// add adds err to the buffer.
-func (eb *errorBuffer) add(err error) {
+// addAndSnapshot adds err to the buffer, trims the buffer to senderBuffer and returns a copy of the buffer.
+// The add, trim and copy are done atomically under the same lock, so the returned snapshot is consistent
+// even when other goroutines add to the buffer concurrently.
+func (eb *errorBuffer) addAndSnapshot(err error) []error {
 	eb.m.Lock()
 	defer eb.m.Unlock()
 
 	eb.store = append(eb.store, err)
-}
 
-// get gets idx from the buffer.
-func (eb *errorBuffer) get(idx int) error {
-	eb.m.RLock()
-	defer eb.m.RUnlock()
+	if len(eb.store) > senderBuffer {
+		eb.store = eb.store[len(eb.store)-senderBuffer:]
+	}
 
-	return eb.store[idx]
-}
-
-// len returns the length of the buffer.
-func (eb *errorBuffer) len() int {
-	eb.m.RLock()
-	defer eb.m.RUnlock()
-
-	return len(eb.store)
-}
-
-// trim trims the buffer by the given amount.
-func (eb *errorBuffer) trim(by int) {
-	eb.m.Lock()
-	defer eb.m.Unlock()
-
-	eb.store = eb.store[len(eb.store)-by:]
+	return slices.Clone(eb.store)
 }
 
 type peerState struct {
@@ -95,13 +80,15 @@ type peerState struct {
 // It also provides log filtering for async sending, mitigating
 // error storms when peers are down.
 type Sender struct {
-	states sync.Map // map[peer.ID]peerState
+	states sync.Map // map[peer.ID]*peerState
 }
 
 // addResult adds the result of sending a p2p message to the internal state and possibly logs a status change.
 func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
 	state := &peerState{}
-	if val, ok := s.states.Load(peerID); ok {
+	if val, loaded := s.states.LoadOrStore(peerID, state); loaded {
+		var ok bool
+
 		state, ok = val.(*peerState)
 		if !ok {
 			log.Warn(ctx, "Internal error: Type assertion failed for peer state. This indicates a bug in peer state management and should be reported", err, z.Str("peer", PeerName(peerID)))
@@ -109,23 +96,19 @@ func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
 		}
 	}
 
-	state.buffer.add(err)
-
-	if state.buffer.len() > senderBuffer { // Trim buffer
-		state.buffer.trim(senderBuffer)
-	}
+	buffer := state.buffer.addAndSnapshot(err)
 
 	failure := err != nil
 	success := !failure
 
 	if success && state.failing.Load() {
 		// See if we have senderHysteresis successes i.o.t. change state to success.
-		full := state.buffer.len() == senderBuffer
-		oldestFailure := state.buffer.get(0) != nil
+		full := len(buffer) == senderBuffer
+		oldestFailure := buffer[0] != nil
 		othersSuccess := true
 
-		for i := 1; i < state.buffer.len(); i++ {
-			if state.buffer.get(i) != nil {
+		for i := 1; i < len(buffer); i++ {
+			if buffer[i] != nil {
 				othersSuccess = false
 				break
 			}
@@ -135,7 +118,7 @@ func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
 			state.failing.Store(false)
 			log.Info(ctx, "P2P sending recovered", z.Str("peer", PeerName(peerID)))
 		}
-	} else if failure && (state.buffer.len() == 1 || !state.failing.Load()) {
+	} else if failure && (len(buffer) == 1 || !state.failing.Load()) {
 		// First attempt failed or state changed to failing
 		if _, ok := dialErrMsgs(err); !ok { // Only log non-dial errors
 			log.Warn(ctx, "P2P message sending failed to peer. Check network connectivity and peer availability", err, z.Str("peer", PeerName(peerID)))
@@ -143,8 +126,6 @@ func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
 
 		state.failing.Store(true)
 	}
-
-	s.states.Store(peerID, state)
 }
 
 // SendAsync returns nil and sends a libp2p message asynchronously.
