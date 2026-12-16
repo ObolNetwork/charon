@@ -1,0 +1,6 @@
+Runtime bytecode of ethereum/sys-asm#62 at bc5fa024efe8aa08387923604ddd988ad457782d:
+
+- `pq_validator_registrations.hex`: `bytecode/pq_validator_registrations/main.hex`;
+- `leanxmss.hex`: `vendor/lean-xmss/leanxmss.hex`, the ethereum/lean-xmss verifier at 681639474482cf4128fc6699243ff5d56a82d11b.
+
+`TestSysAsmContract` runs both in an in-process EVM against the tlxmss-signed vector in `cmd/testdata/pqregistration`.

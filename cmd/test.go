@@ -44,6 +44,7 @@ const (
 	validatorTestCategory = "validator"
 	mevTestCategory       = "mev"
 	infraTestCategory     = "infra"
+	registrationCategory  = "registration"
 	allTestCategory       = "all"
 
 	committeeSizePerSlot = 64
@@ -107,6 +108,8 @@ func listTestCases(cmd *cobra.Command) []string {
 		testCaseNames = slices.Collect(maps.Keys(supportedMEVTestCases()))
 	case infraTestCategory:
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
+	case registrationCategory:
+		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationTestCases()))
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
@@ -222,6 +225,8 @@ type allCategoriesResult struct {
 	Validator testCategoryResult `json:"validator_client"`
 	MEV       testCategoryResult `json:"mev"`
 	Infra     testCategoryResult `json:"infra"`
+	// Registration is omitted when empty, so the results of the other suites hash as before.
+	Registration testCategoryResult `json:"pq_registration,omitzero"`
 }
 
 // hash returns the hash root of the JSON-encoded result.
@@ -354,6 +359,8 @@ func writeResultToFile(res testCategoryResult, path string) error {
 		file.MEV = res
 	case infraTestCategory:
 		file.Infra = res
+	case registrationCategory:
+		file.Registration = res
 	default:
 		return errors.New("unknown category", z.Str("category", res.CategoryName))
 	}
