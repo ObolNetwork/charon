@@ -484,12 +484,7 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 	for i := range shares {
 		s := &shares[i]
 
-		provision, err := checkOneOffRecords(ctx, *s, itemsOf(items, s.XMSS), lock, c.Unsafe)
-		if err != nil {
-			return err
-		}
-
-		signer, err := openOneOffSigner(*s, provision)
+		signer, err := openCheckedSigner(ctx, *s, items, lock, c.Unsafe)
 		if err != nil {
 			return err
 		}
@@ -688,12 +683,7 @@ func runOneOffSignRequest(ctx context.Context, c pqDepositConfig) error {
 			continue
 		}
 
-		provision, err := checkOneOffRecords(ctx, s, itemsOf(items, s.XMSS), lock, c.Unsafe)
-		if err != nil {
-			return err
-		}
-
-		signer, err := openOneOffSigner(s, provision)
+		signer, err := openCheckedSigner(ctx, s, items, lock, c.Unsafe)
 		if err != nil {
 			return err
 		}
@@ -1535,6 +1525,29 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 	return provision, nil
 }
 
+// openCheckedSigner runs the record checks of a share and opens it. Fresh records (only under the override) are bound
+// to the lock's chain at once, so a failed signing leaves no unbound record behind.
+func openCheckedSigner(ctx context.Context, s oneOffShare, items []oneOffItem, lock oneOffLock, unsafe bool) (oneOffSigner, error) {
+	provision, err := checkOneOffRecords(ctx, s, itemsOf(items, s.XMSS), lock, unsafe)
+	if err != nil {
+		return nil, err
+	}
+
+	signer, err := openOneOffSigner(s, provision)
+	if err != nil {
+		return nil, err
+	}
+
+	if provision {
+		if err := recordOneOffs(s, nil, lock); err != nil {
+			signer.Close()
+			return nil, err
+		}
+	}
+
+	return signer, nil
+}
+
 // checkGuardRecord checks the header of tlxmss's one-off leaf record against the share; the open checks the rest.
 func checkGuardRecord(rec []byte, s oneOffShare) error {
 	if len(rec) != guardRecordSize || string(rec[:len(guardMagic)]) != guardMagic {
@@ -1612,7 +1625,11 @@ func recordOneOffs(s oneOffShare, items []oneOffItem, lock oneOffLock) error {
 		return errors.Wrap(err, "write one-off sidecar")
 	}
 
-	return errors.Wrap(os.Rename(tmp, filepath.Join(s.Records, oneOffSidecarFile)), "write one-off sidecar")
+	if err := os.Rename(tmp, filepath.Join(s.Records, oneOffSidecarFile)); err != nil {
+		return errors.Wrap(err, "write one-off sidecar")
+	}
+
+	return nil
 }
 
 // oneOffRound2 returns the share's partial: its round-2 outputs for every quorum of the request that holds it.
@@ -1632,9 +1649,11 @@ func oneOffRound2(signer oneOffSigner, s oneOffShare, items []oneOffItem, req on
 			}
 
 			shares, err := signer.Round2(it.Leaf, it.Msg, q, it.Rho, it.Proof)
-			if err != nil {
-				return oneOffPartial{}, errors.Wrap(err, "round 2 (the leaf records refuse a second message at a one-off leaf)",
+			if errors.Is(err, pqdv.ErrRefused) {
+				return oneOffPartial{}, errors.Wrap(err, "round 2 refused: the leaf records refuse a second message at a one-off leaf",
 					z.Int("operator", s.Index), z.U64("leaf", uint64(it.Leaf)))
+			} else if err != nil {
+				return oneOffPartial{}, errors.Wrap(err, "round 2", z.Int("operator", s.Index), z.U64("leaf", uint64(it.Leaf)))
 			}
 
 			e.Blocks = append(e.Blocks, oneOffQuorumPart{Quorum: q, Shares: hx(shares)})
@@ -1781,7 +1800,11 @@ func writeNewFile(path string, b []byte, perm os.FileMode) error {
 		return errors.Wrap(err, "write file", z.Str("path", path))
 	}
 
-	return errors.Wrap(f.Close(), "close file", z.Str("path", path))
+	if err := f.Close(); err != nil {
+		return errors.Wrap(err, "close file", z.Str("path", path))
+	}
+
+	return nil
 }
 
 // publicKeystoreJSON returns the public part of a keystore of the pinned key, the clear fields a tlxmss combiner reads,
