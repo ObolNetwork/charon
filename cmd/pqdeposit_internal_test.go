@@ -112,6 +112,8 @@ func (f pqDepFixture) records(op int) string {
 }
 
 // config returns a config at operator op's files for a preregistration.
+//
+
 func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 	t.Helper()
 

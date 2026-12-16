@@ -87,6 +87,7 @@ func (f pqDepFixture) rhoFile(t *testing.T, kind string, leaf uint32) string {
 
 	comb, err := openOneOffCombiner(shares[0].Pin, shares[0].Cache)
 	require.NoError(t, err)
+
 	defer comb.Close()
 
 	rho, err := comb.CombineRound1(leaf, quorum, round1)
@@ -224,6 +225,7 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 	request := fb.prepare(t, fb.config(t, 0), exchange)
 
 	var req oneOffRequest
+
 	b, err := os.ReadFile(request)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(b, &req))

@@ -388,7 +388,7 @@ func newPQDepositFetchCmd(runFunc func(context.Context, pqDepositConfig) error) 
 	var c pqDepositConfig
 
 	cmd := &cobra.Command{
-		Use:   "fetch",
+		Use:   "fetch", //nolint:goconst // A command name, as the other fetch commands.
 		Short: "Fetch the partials of a request from the Obol API, combine them and write the output files",
 		Args:  cobra.NoArgs,
 		RunE:  pqDepositRunE(&c, runFunc),
@@ -1506,6 +1506,7 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 		}
 
 		log.Error(ctx, "Signing with a one-off record bound to another key or chain: this risks key leakage", nil)
+	default: // Bound to this key, operator and chain.
 	}
 
 	// A different message at a one-off leaf is never signed: tlxmss refuses it as well.
@@ -1805,48 +1806,4 @@ func writeNewFile(path string, b []byte, perm os.FileMode) error {
 	}
 
 	return nil
-}
-
-// publicKeystoreJSON returns the public part of a keystore of the pinned key, the clear fields a tlxmss combiner reads,
-// from the lock's pin and the size of the cache.
-func publicKeystoreJSON(pin pqdv.Pin, cache string) ([]byte, error) {
-	st, err := os.Stat(cache)
-	if err != nil {
-		return nil, errors.Wrap(err, "stat cache")
-	}
-
-	type cacheJSON struct {
-		SHA256       string `json:"sha256"`
-		Size         int64  `json:"size"`
-		HashTreeRoot string `json:"hash_tree_root"`
-	}
-
-	b, err := json.Marshal(struct {
-		Version   int              `json:"version"`
-		Scheme    string           `json:"scheme"`
-		Pubkey    string           `json:"pubkey"`
-		Threshold int              `json:"threshold"`
-		Operators int              `json:"operators"`
-		Leaves    []dvlayout.Range `json:"leaves"`
-		Layout    string           `json:"layout,omitempty"`
-		Cache     cacheJSON        `json:"cache"`
-	}{
-		Version:   5,
-		Scheme:    "leanxmss-threshold-prawns-v0",
-		Pubkey:    hex.EncodeToString(pin.PublicKey[:]),
-		Threshold: pin.Threshold,
-		Operators: pin.Operators,
-		Leaves:    pin.Ranges,
-		Layout:    pin.Layout,
-		Cache: cacheJSON{
-			SHA256:       hex.EncodeToString(pin.CacheSHA256[:]),
-			Size:         st.Size(),
-			HashTreeRoot: hex.EncodeToString(pin.CacheRoot[:]),
-		},
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "marshal public keystore")
-	}
-
-	return b, nil
 }
