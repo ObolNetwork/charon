@@ -142,7 +142,8 @@ type Role string
 const (
 	// RoleCore attests every epoch.
 	RoleCore Role = "core"
-	// RoleOrbit attests in the epochs of its orbit, known two epochs ahead. Its key has the same epoch window.
+	// RoleOrbit attests in the epochs of its orbit, fixed one epoch ahead (at the start of the previous epoch). Its key has
+	// the same epoch window.
 	RoleOrbit Role = "orbit"
 )
 

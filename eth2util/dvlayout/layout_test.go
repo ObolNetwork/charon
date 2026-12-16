@@ -415,7 +415,7 @@ func TestOrbitOrbit(t *testing.T) {
 	require.Equal(t, dvlayout.RareBase+4<<16, o)
 	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63), prefix(dvlayout.RareBase), prefix(dvlayout.ClassPTC.Base()), r(o, o+999)}, ranges)
 
-	// The orbit of epochs 7 and 9, learned two epochs ahead in any order, with a PTC seat: one leaf each.
+	// The orbit of epochs 7 and 9, learned ahead in any order, with a PTC seat: one leaf each.
 	attest := func(epoch uint64) dvlayout.Duty { return duty(dvlayout.DutyAttestation, 32*epoch) }
 
 	planned, counters, err := counted.Plan(dvlayout.Counters{0, 0, 0, 0, 4}, []dvlayout.Duty{attest(9), duty(dvlayout.DutyPTC, 300), attest(7)})

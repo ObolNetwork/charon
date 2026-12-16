@@ -40,6 +40,8 @@ on ethresear.ch.
 | Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
+| One-off ceremonies and cold signing: `charon deposit sign`, `fetch`, `prepare`, `combine` | designed, not built |
+| Leaf-record interchange as EIP-8559 files | designed, not built |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
@@ -57,7 +59,9 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    - fixed one-off leaves: the proof of possession at 0, the preregistration at 1, the exit at 2, spares to 15 (255 in
      `gasper-v0`);
    - epoch-indexed attestations for core validators;
-   - a planned attestation class (class 4) for orbit validators, whose set is known two epochs ahead;
+   - a planned attestation class (class 4) for orbit validators, whose set is fixed one epoch ahead: at the start of
+     epoch E for E + 1. At the fork the upgrade epoch and the next are drawn late, so round 1 for them runs just in
+     time or the duty is skipped;
    - no aggregation class.
 
    Each class covers a default count of leaves that scales with the key's lifetime: 16,384 for 3 years, 1,024 for the
@@ -70,14 +74,34 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
 2. **Signature parameters.** Done for leanVM bindings-v0.24.0-beta.1 (bf2fbc09, 160-bit leanXMSS, `N = 20`, `V = 80`,
    `leanXMSS:h32w4T160`, keystore and cache scheme `leanxmss-threshold-prawns-v0`), which does not interoperate with
-   bindings-v0.23.0. An EIP-8483 proof of possession (sys-asm#62) carries its leaf index big-endian, while a leanXMSS
-   signature carries it little-endian, so registration tooling re-encodes the 4-byte prefix. The formats stay v0, without migrations, until a key runs on a
-   public devnet; a later pin changes them again.
+   bindings-v0.23.0. A leanXMSS signature carries its leaf index as 4 bytes little-endian (lean-xmss #50), and the
+   EIP-8483 contract (sys-asm#62 at bc5fa024, `verify(bytes20,bytes20,bytes32,bytes8,bytes)`) takes the signature as
+   produced, so registration tooling passes a proof of possession through with no re-encode. The formats stay v0,
+   without migrations, until a key runs on a public devnet; a later pin changes them again.
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
 4. **Registration tooling before the fork.** For each cluster:
    - the proof of possession, preregistration and a pre-signed exit;
-   - consolidation entries, so that validators sharing a withdrawal address need one key ceremony between them.
+   - consolidation entries, so that validators sharing a withdrawal address need one key ceremony between them. A
+     consolidating source needs no leanXMSS proof of possession and burns no leaf of the target's key
+     (consensus-specs #5987, EIP-8483 PR #12927), so the only fan-in limit is EIP-8483's per-target cap.
+
+   Proposed design, not built: one request and partial format for one-off signing that works as a synchronous p2p
+   ceremony (like the proposer-config edit), asynchronously through the Obol API, or as files carried between cold
+   machines. `charon deposit sign` and `charon deposit fetch` produce the EIP-8205 preregistration (pq-orbit deposits
+   are unsigned); `charon deposit prepare` and `charon deposit combine` serve the offline flow, and
+   `--validator-private-keys` names the key shares to open:
+   - all shares on one cold machine: `charon deposit sign --offline --validator-private-keys ks0,ks1,ks2 --lock
+     cluster-lock.json --withdrawal-address 0x…` signs with each share and combines locally;
+   - separate cold machines, one round trip: `prepare` writes `request.json`, each machine runs
+     `sign --offline --request` and writes `partial-N.json`, and `combine` checks everything against the lock.
+
+   Output files follow ethstaker-deposit-cli's names and contents (`pq_registrations/pq_registration_data-<timestamp>.json`
+   for EIP-8483, `deposit_registrations/deposit_registration_data-<timestamp>.json` for EIP-8205), plus an EIP-8559
+   file per share for the leaves signed. By default `deposit sign` requires each share's one-off leaf record next to
+   its key, matching the key and chain, and refuses while a running duty signer holds the records directory; a loudly
+   named developer override lifts these checks. Round 1 for the one-off leaves runs at key generation and is stored
+   with the cluster files, so cold signing is a single pass.
    
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
@@ -109,7 +133,8 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
   before round 2, and refetches a missing one at most twice per (key, leaf). Proofs never travel in headers.
 - An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (20 B) and the
   signing quorums. An entry is about 130 B at 3-of-4 (a 7-digit validator index, an 8-digit leaf, three quorums), so a
-  4 KiB header holds the selections of 31 validators of a slot and an 8 KiB header 62.
+  4 KiB header, with the 40 B signing root it also carries, holds the selections of 30 validators of a slot and an
+  8 KiB header 61.
 - Partials go through the existing submit endpoints, marked so charon routes them to the PQ path. A partial
   (`PQ_PARTIAL_V1`) fills the 2,264 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
   bitmask and 20 B for each of the m opened chains. That fits 3 quorums for m ≤ 37, 2 for m ≤ 56 and 1 above; m is

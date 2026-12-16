@@ -24,8 +24,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
    near the cap. It also breaks under promotion and demotion. We pay for unused epochs instead (a devnet key is about
    17k leaves). Counters stay in the code, off by default.
 8. **Signers keep commitments fixed from an authenticated source, and VCs don't need the cache.** Rereading
-   commitments from a file lets an in-place edit admit a second ρ for a leaf. The signer itself only uses the 18 B
-   commitment per leaf; the 3,906 B rows are for combining, which is charon's job.
+   commitments from a file lets an in-place edit admit a second ρ for a leaf. The signer itself only uses the 20 B
+   commitment per leaf; the 4,800 B of rows are for combining, which is charon's job.
    - Chosen for VCs: charon returns each commitment with an SSZ proof against the cache's `hash_tree_root`, in the
      result of the epoch-ahead selections POST. The ceremony validates the full cache and every node signs that root
      in the lock. A VC verifies the proof, never holds the 1.2 GB cache, and adds a few hashes per duty.
@@ -57,3 +57,41 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - Cluster creation gets a no-deposit mode: keys get the key, cache and PoP but no binding until the destination is
       known. `charon deposit sign` / `deposit fetch` then produce the preregistration in a sync p2p ceremony like the
       proposer-config edit, optionally async via the Obol API. Never bind to a fallback address. Not implemented yet.
+12. **Cold one-off signing: one format, three transports, secure by default (proposed, not built).** A one-off
+    request and its per-operator partials have one format, whether they travel in a synchronous p2p ceremony like the
+    proposer-config edit, asynchronously through the Obol API, or as files between cold machines. The transport adds
+    no authority: every signer checks the request against its keystore, one-off record and the lock, and `combine`
+    checks everything against the lock.
+    - `charon deposit sign` and `charon deposit fetch` (async) produce the EIP-8205 preregistration; pq-orbit
+      deposits are unsigned. `charon deposit prepare` and `charon deposit combine` serve the offline flow.
+      `--validator-private-keys` lists the shares to open.
+    - Mode A, all shares on one cold machine: `deposit sign --offline` runs round 2 per share and combines locally;
+      each share updates its own one-off record. Mode B, one round trip: `prepare` writes `request.json` (key, leaf,
+      exact binding, quorum, ρ, the leaf's public data with its SSZ proof), each machine writes `partial-N.json`,
+      `combine` checks and combines.
+    - Output files follow ethstaker-deposit-cli's names and contents, so tools that read its files read ours:
+      `pq_registrations/pq_registration_data-<timestamp>.json` (EIP-8483 registrations and 128 B consolidation
+      entries) and `deposit_registrations/deposit_registration_data-<timestamp>.json` (EIP-8205), plus an EIP-8559
+      file per share. Signatures go in as produced, with the leaf index little-endian.
+    - By default `deposit sign` requires each share's one-off record next to its key, matching key and chain, and
+      refuses while a running duty signer holds the records directory (tlxmss's single-writer lock). The one-off
+      region is its own guard partition, so a cold copy is the normal way to sign. A loudly named developer override
+      lifts the checks. Rejected: trusting the operator to bring the right record, since the sign-once policy is only
+      as good as the record it reads.
+13. **Round 1 for one-off leaves is made at key generation (proposed).** ρ is fixed per leaf and independent of the
+    message, so the ceremony forms ρ for the one-off region and stores it with the cluster files. Cold signing and
+    pre-signed exits become a single pass. A one-off leaf's signing instance is its fixed kind, bound by the layout,
+    so the binding precedes release as the keystore ERC requires; signers still check ρ against the proven
+    commitment. Not done for duty leaves: whether early ρ exposure is acceptable there is an open question.
+14. **EIP-8559 is the leaf-record interchange.** It is EIP-3076 (format version "6") plus `used_leaf_ranges` per
+    leanXMSS key, and replaces the EIP-3076 extension we had proposed. It carries leaf ranges and drops per-leaf
+    roots, so an imported used leaf can't be re-opened for a retry; a migrated share never needs one. An import is a
+    union of ranges and puts the signer at recovery level 1, behind the boot fence. The windowed guard stays the
+    internal record. `pubkey` is the group key, the same at every operator, so files are kept per share: a union of
+    several operators' files only over-refuses, but another operator's file in place of your own can miss leaves.
+15. **Consolidations need no proof of possession.** Under consensus-specs #5987 and EIP-8483 PR #12927, a source is
+    authorised by its withdrawal address, registers no PQ material and burns no leaf of the target's key. So the
+    one-off region caps nothing; the only fan-in limit is EIP-8483's per target.
+16. **Orbit membership is fixed one epoch ahead.** The attesting set of E + 1 is fixed at the start of E, so round 1
+    at slot 20 of E sees it. At the fork the upgrade epoch and the next are drawn late, and their round 1 runs just
+    in time or the duty is skipped.
