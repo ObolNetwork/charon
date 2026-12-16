@@ -8,7 +8,9 @@
 //
 //	                              gasper-v0                         orbit-v0
 //	leaf 0                        proof of possession (EIP-8483)    proof of possession (EIP-8483)
-//	leaves 1 ..                   2^8 - 1 one-offs                  2^4 - 1 one-offs
+//	leaf 1                        preregistration (EIP-8205)        preregistration (EIP-8205)
+//	leaf 2                        voluntary exit                    voluntary exit
+//	leaves 3 ..                   spare, to 2^8 - 1                 spare, to 2^4 - 1
 //	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          as gasper-v0, every role;
 //	                              2^24 + (e - anchor_epoch)         signed only when selected
 //	leaves 2^30 + k·2^16 ..       rare-duty class k, a counter region of 2^16 leaves:
@@ -25,6 +27,12 @@
 // leaf only when it is selected to attest: promotions and demotions need nothing else. The counted attestation class 4
 // stays in the layout but is off by default. PTC has its own default size (DefaultPTCLeaves), as pq-orbit caps the
 // attesters of an epoch. pq-orbit has no aggregation, so orbit-v0 has no aggregate class.
+//
+// The one-off region has a fixed leaf per kind (OneOff, Layout.OneOffLeaf): the proof of possession and the exit are
+// canonical messages, so a re-sign is idempotent and the leaf guard refuses another; the preregistration is signed
+// once, at leaf 1 for a key with no binding. A re-bind goes to a spare leaf (3 to RebindLastLeaf) only behind an
+// explicit flag of tlxmss (Signer::one_off_shares); tlxmss refuses the spare leaves in the generic round 2 of a layout
+// key.
 //
 // A leaf guard keeps one record per partition of the key's leaves (Partitions): the ranges split at the regions above,
 // whatever the canonical form merges, so the window or recovery fence of one class never moves another.
@@ -51,8 +59,17 @@ const (
 	// OrbitV0 is the name of the layout for the consensus-specs `pq-orbit` branch (core and orbit attesters, no
 	// aggregation).
 	OrbitV0 = "orbit-v0"
-	// PoPLeaf is the leaf of the proof of possession, by convention.
+	// PoPLeaf is the leaf of the EIP-8483 proof of possession, a canonical message.
 	PoPLeaf uint32 = 0
+	// PreregistrationLeaf is the leaf of the EIP-8205 withdrawal-credentials preregistration, signed once by default.
+	PreregistrationLeaf uint32 = 1
+	// ExitLeaf is the leaf of the voluntary exit, a canonical message.
+	ExitLeaf uint32 = 2
+	// FirstSpareLeaf is the first spare one-off leaf.
+	FirstSpareLeaf uint32 = 3
+	// RebindLastLeaf is the last leaf that a re-bind of the preregistration may take, in both layouts: a leaf of 64 or
+	// more in gasper-v0 would slide the leaf guard's 64-leaf window past the fixed leaves.
+	RebindLastLeaf uint32 = OrbitOneOffEnd - 1
 	// GasperOneOffEnd is the end of the one-off leaves of gasper-v0, 0..GasperOneOffEnd-1 with the proof of possession.
 	GasperOneOffEnd uint32 = 1 << 8
 	// OrbitOneOffEnd is the end of the one-off leaves of orbit-v0, 0..OrbitOneOffEnd-1 with the proof of possession.
@@ -375,13 +392,48 @@ func (l Layout) HasClass(class RareClass) bool {
 	return class < NumClasses && l.Classes[class]
 }
 
-// OneOffLeaf returns the leaf of the one-off that takes the counter value counter, after the proof of possession.
-func (l Layout) OneOffLeaf(counter uint32) (uint32, error) {
-	if uint64(counter)+uint64(PoPLeaf)+1 >= uint64(l.OneOffEnd()) {
-		return 0, errors.New("the key has used its one-off leaves; rotate the key", z.U64("one_offs", uint64(l.OneOffEnd()-1)))
+// OneOffKind is a kind of one-off message, each at a fixed leaf of the one-off region.
+type OneOffKind int
+
+const (
+	// OneOffPoP is the EIP-8483 registration proof of possession, at PoPLeaf.
+	OneOffPoP OneOffKind = iota
+	// OneOffPreregistration is the EIP-8205 withdrawal-credentials preregistration, at PreregistrationLeaf.
+	OneOffPreregistration
+	// OneOffExit is the voluntary exit, at ExitLeaf.
+	OneOffExit
+	// OneOffSpare is a spare leaf, FirstSpareLeaf + OneOff.Spare.
+	OneOffSpare
+)
+
+// OneOff is a one-off: its kind and, for a spare, its index from FirstSpareLeaf.
+type OneOff struct {
+	Kind  OneOffKind
+	Spare uint32
+}
+
+// OneOffLeaf returns the fixed leaf of the one-off o, refusing a spare past the one-off region of the layout.
+func (l Layout) OneOffLeaf(o OneOff) (uint32, error) {
+	var leaf uint64
+
+	switch o.Kind {
+	case OneOffPoP:
+		leaf = uint64(PoPLeaf)
+	case OneOffPreregistration:
+		leaf = uint64(PreregistrationLeaf)
+	case OneOffExit:
+		leaf = uint64(ExitLeaf)
+	case OneOffSpare:
+		leaf = uint64(FirstSpareLeaf) + uint64(o.Spare)
+	default:
+		return 0, errors.New("unknown one-off kind", z.Int("kind", int(o.Kind)))
 	}
 
-	return PoPLeaf + 1 + counter, nil
+	if leaf >= uint64(l.OneOffEnd()) {
+		return 0, errors.New("one-off past the one-off leaves of the layout", z.Str("layout", l.ID()), z.U64("leaf", leaf))
+	}
+
+	return uint32(leaf), nil
 }
 
 // AttestationLeaf returns the leaf of the attestation of an epoch, below the rare-duty regions, for every layout and

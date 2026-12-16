@@ -117,7 +117,7 @@ func TestKeyRanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []LeafRange{lr(0, 255), lr(1<<24+225, 1<<24+228), lr(1<<30, 1<<30), lr(1<<30+1<<16, 1<<30+1<<16), lr(1<<30+2<<16, 1<<30+2<<16), lr(1<<30+3<<16, 1<<30+3<<16)}, ranges)
 
-	// orbit-v0: 15 one-offs and no aggregate class; both roles have the epoch window and no counted attestation
+	// orbit-v0: 16 one-off leaves and no aggregate class; both roles have the epoch window and no counted attestation
 	// class. The class override covers every class, PTC too; --pq-ptc-leaves then sizes PTC alone.
 	for _, role := range []dvlayout.Role{dvlayout.RoleCore, dvlayout.RoleOrbit} {
 		ranges, err = keyRanges(Config{Layout: "orbit-v0", Role: role, LifetimeEpochs: 4, ClassLeaves: 1}, def)

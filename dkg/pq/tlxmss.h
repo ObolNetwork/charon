@@ -231,6 +231,10 @@ int tlxmss_round1_share(const TlxmssSigner *signer, uint32_t leaf, const uint32_
 int tlxmss_combine_round1(const TlxmssSigner *signer, uint32_t leaf, const uint32_t *quorum, size_t quorum_len,
                           const uint8_t *shares, uint8_t rho[TLXMSS_VALUE_SIZE], char *err, size_t err_len);
 
+/* The one-offs of a layout key sign at fixed leaves: 0 the EIP-8483 proof of possession, 1 the EIP-8205
+ * preregistration (signed once: the guard refuses another root), 2 the exit. For a key whose keystore names a layout,
+ * a spare one-off leaf (3 up to the end of the one-off region) is TLXMSS_REFUSED: a re-bind of the preregistration
+ * there needs the explicit flag of Signer::one_off_shares, which this ABI does not expose yet. */
 int tlxmss_round2_shares(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[TLXMSS_MESSAGE_SIZE],
                          const uint32_t *quorum, size_t quorum_len, const uint8_t rho[TLXMSS_VALUE_SIZE], uint8_t *share,
                          size_t share_cap, size_t *share_len, char *err, size_t err_len);

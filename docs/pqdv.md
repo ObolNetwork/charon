@@ -54,7 +54,8 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 `pq` branch this work started from. We'll follow whichever runs first, in roughly this order:
 
 1. **Layouts named after their consensus.** Done: `dv-v1` is now `gasper-v0`, and `orbit-v0` is ported from tlxmss:
-   - the proof of possession at leaf 0 and 15 counted one-offs after it (255 in `gasper-v0`);
+   - fixed one-off leaves: the proof of possession at 0, the preregistration at 1, the exit at 2, spares to 15 (255 in
+     `gasper-v0`);
    - epoch-indexed attestations for core validators;
    - a planned attestation class (class 4) for orbit validators, whose set is known two epochs ahead;
    - no aggregation class.

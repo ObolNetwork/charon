@@ -215,21 +215,36 @@ func TestLeafCounts(t *testing.T) {
 
 func TestOneOffs(t *testing.T) {
 	g := dvlayout.NewGasperV0(anchor, life)
-	leaf, err := g.OneOffLeaf(254)
-	require.NoError(t, err)
-	require.EqualValues(t, 255, leaf)
-	_, err = g.OneOffLeaf(255)
-	require.Error(t, err)
-
 	o, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
 	require.NoError(t, err)
-	leaf, err = o.OneOffLeaf(0)
+
+	for _, l := range []dvlayout.Layout{g, o} {
+		for kind, want := range map[dvlayout.OneOffKind]uint32{
+			dvlayout.OneOffPoP:             0,
+			dvlayout.OneOffPreregistration: 1,
+			dvlayout.OneOffExit:            2,
+			dvlayout.OneOffSpare:           3,
+		} {
+			leaf, err := l.OneOffLeaf(dvlayout.OneOff{Kind: kind})
+			require.NoError(t, err)
+			require.Equal(t, want, leaf)
+		}
+	}
+
+	leaf, err := g.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 252})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, leaf)
-	leaf, err = o.OneOffLeaf(14)
+	require.EqualValues(t, 255, leaf)
+	_, err = g.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 253})
+	require.Error(t, err)
+
+	leaf, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 12})
 	require.NoError(t, err)
-	require.EqualValues(t, 15, leaf)
-	_, err = o.OneOffLeaf(15)
+	require.Equal(t, dvlayout.RebindLastLeaf, leaf)
+	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 13})
+	require.Error(t, err)
+	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: ^uint32(0)})
+	require.Error(t, err)
+	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffKind(9)})
 	require.Error(t, err)
 }
 

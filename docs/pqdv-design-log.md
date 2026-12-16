@@ -38,3 +38,22 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     Replication is rare (lost disk, new machine, dealer). Every peer holds a full, verified copy, so fetching different
     leaf ranges from each peer in parallel gives the speedup. An SSZ root of the cache lets each range be checked before
     it's written, with no new parser exposed to the network.
+11. **One-offs have fixed leaves, and the preregistration is signed once.** Leaf 0 is the EIP-8483 proof of possession,
+    leaf 1 the EIP-8205 withdrawal-credentials preregistration, leaf 2 the voluntary exit; leaves 3 and up are spare
+    (orbit-v0's one-off region is 0 to 15; gasper-v0 has its own, 0 to 255). A counter made operators agree on how many
+    one-offs a key had signed, and left no single leaf to check for "is this key bound?".
+    - The PoP and the exit are canonical messages, so a re-sign is idempotent and the leaf guard refuses anything else.
+    - pq-orbit adopted EIP-8205: deposits are unsigned, and the binding of (XMSS key, withdrawal credentials, VRF root)
+      lasts 8,192 epochs; changing it means a new key. So the preregistration is "sign once": at leaf 1 only for a key
+      with no binding, again only for the identical binding, and refused when the one-off record shows leaf 1 with
+      another root. Tooling (`charon deposit sign`) must also refuse when the chain shows a preregistration, a pending
+      deposit or a validator for the key; the record can't see those.
+    - A re-bind at a spare leaf (3 to 15) needs an explicit flag, is kept in the one-off record and warns that any earlier
+      signed binding stays valid: whoever holds it can submit it, and resubmit it after expiry. It only helps if the
+      earlier binding was never published. tlxmss refuses spare leaves in the generic round 2 of a layout key, so the
+      flag (`Signer::one_off_shares`, not yet in the C ABI) is the only way in.
+    - One-offs run from one keystore copy with its own one-off partition record, possibly on an admin box, while the
+      duty partitions stay with the production signer. Always sign one-offs from the same record.
+    - Cluster creation gets a no-deposit mode: keys get the key, cache and PoP but no binding until the destination is
+      known. `charon deposit sign` / `deposit fetch` then produce the preregistration in a sync p2p ceremony like the
+      proposer-config edit, optionally async via the Obol API. Never bind to a fallback address. Not implemented yet.
