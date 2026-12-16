@@ -5,6 +5,8 @@
 package cmd
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -12,6 +14,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 // tlxmssOneOffSigner is a one-off signer over a tlxmss key share.
@@ -168,4 +171,48 @@ func recordsHeld(dir string) (bool, error) {
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 
 	return false, nil
+}
+
+// publicKeystoreJSON returns the public part of a keystore of the pinned key, the clear fields a tlxmss combiner reads,
+// from the lock's pin and the size of the cache.
+func publicKeystoreJSON(pin pqdv.Pin, cache string) ([]byte, error) {
+	st, err := os.Stat(cache)
+	if err != nil {
+		return nil, errors.Wrap(err, "stat cache")
+	}
+
+	type cacheJSON struct {
+		SHA256       string `json:"sha256"`
+		Size         int64  `json:"size"`
+		HashTreeRoot string `json:"hash_tree_root"`
+	}
+
+	b, err := json.Marshal(struct {
+		Version   int              `json:"version"`
+		Scheme    string           `json:"scheme"`
+		Pubkey    string           `json:"pubkey"`
+		Threshold int              `json:"threshold"`
+		Operators int              `json:"operators"`
+		Leaves    []dvlayout.Range `json:"leaves"`
+		Layout    string           `json:"layout,omitempty"`
+		Cache     cacheJSON        `json:"cache"`
+	}{
+		Version:   5,
+		Scheme:    "leanxmss-threshold-prawns-v0",
+		Pubkey:    hex.EncodeToString(pin.PublicKey[:]),
+		Threshold: pin.Threshold,
+		Operators: pin.Operators,
+		Leaves:    pin.Ranges,
+		Layout:    pin.Layout,
+		Cache: cacheJSON{
+			SHA256:       hex.EncodeToString(pin.CacheSHA256[:]),
+			Size:         st.Size(),
+			HashTreeRoot: hex.EncodeToString(pin.CacheRoot[:]),
+		},
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "marshal public keystore")
+	}
+
+	return b, nil
 }
