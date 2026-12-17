@@ -14,6 +14,7 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
 )
 
@@ -26,6 +27,21 @@ type Seed struct {
 	BuilderMaxExecutionPayment uint64
 	// NonDefault names the seed flags set explicitly rather than left at their defaults.
 	NonDefault []string
+}
+
+// DefinitionSeed returns the seed of the initial proposer config held by the cluster definition: its target gas
+// limit, the default if it has none, and its builders with the default builder settings.
+func DefinitionSeed(def cluster.Definition) Seed {
+	gasLimit := uint64(def.TargetGasLimit)
+	if gasLimit == 0 {
+		gasLimit = DefaultGasLimit
+	}
+
+	return Seed{
+		GasLimit:           gasLimit,
+		BuilderURLs:        def.BuilderURLs,
+		BuilderBoostFactor: DefaultBuilderBoostFactor,
+	}
 }
 
 // configFile is the file form shared by the seed file and the candidate proposer config file: the proposer config file without

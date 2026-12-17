@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -279,67 +278,28 @@ func TestProposerConfigSeedFlags(t *testing.T) {
 	})
 }
 
-func TestDKGProposerConfigSeedFlags(t *testing.T) {
-	execute := func(t *testing.T, args ...string) (dkg.Config, error) {
+func TestDKGNoProposerConfigFlags(t *testing.T) {
+	execute := func(t *testing.T, args ...string) error {
 		t.Helper()
 
-		var conf dkg.Config
-
-		root := newRootCmd(newDKGCmd(func(_ context.Context, config dkg.Config) error {
-			conf = config
-			return nil
-		}))
+		root := newRootCmd(newDKGCmd(func(context.Context, dkg.Config) error { return nil }))
 		root.SetArgs(append([]string{"dkg"}, args...))
 
-		return conf, root.Execute()
+		return root.Execute()
 	}
 
-	t.Run("defaults", func(t *testing.T) {
-		conf, err := execute(t)
-		require.NoError(t, err)
-		require.Equal(t, proposerconfig.Seed{GasLimit: 200_000_000, BuilderBoostFactor: 100}, conf.ProposerConfigSeed)
-	})
-
-	t.Run("flags parse", func(t *testing.T) {
-		conf, err := execute(t,
-			"--proposer-config-gas-limit=60000000",
-			"--proposer-config-builder-urls=https://a.example.com",
-			"--proposer-config-builder-min-bid=1",
-			"--proposer-config-builder-boost-factor=90",
-			"--proposer-config-builder-max-execution-payment=2",
-		)
-		require.NoError(t, err)
-		require.Equal(t, proposerconfig.Seed{
-			GasLimit:                   60_000_000,
-			BuilderURLs:                []string{"https://a.example.com"},
-			BuilderMinBid:              1,
-			BuilderBoostFactor:         90,
-			BuilderMaxExecutionPayment: 2,
-			NonDefault: []string{
-				"proposer-config-gas-limit", "proposer-config-builder-urls", "proposer-config-builder-min-bid",
-				"proposer-config-builder-boost-factor", "proposer-config-builder-max-execution-payment",
-			},
-		}, conf.ProposerConfigSeed)
-	})
-
-	t.Run("builder value without urls", func(t *testing.T) {
-		_, err := execute(t, "--proposer-config-builder-min-bid=1")
-		require.ErrorContains(t, err, "require proposer-config-builder-urls")
-	})
-
-	t.Run("usage says the values are signed", func(t *testing.T) {
-		cmd := newDKGCmd(nil)
-		for _, flag := range []string{"proposer-config-gas-limit", "proposer-config-builder-urls", "proposer-config-builder-min-bid", "proposer-config-builder-boost-factor", "proposer-config-builder-max-execution-payment"} {
-			usage := cmd.Flags().Lookup(flag).Usage
-			require.Contains(t, usage, "Signed into the cluster's initial proposer config", flag)
-			require.Contains(t, usage, "charon alpha proposer edit", flag)
-			require.NotContains(t, usage, "disregarded", flag)
-		}
-	})
+	// The proposer config is derived from the cluster definition, operators pass nothing.
+	for _, flag := range []string{
+		"proposer-config-gas-limit", "proposer-config-builder-urls", "proposer-config-builder-min-bid",
+		"proposer-config-builder-boost-factor", "proposer-config-builder-max-execution-payment", "proposer-config-seed-file",
+	} {
+		t.Run(flag, func(t *testing.T) {
+			require.ErrorContains(t, execute(t, "--"+flag+"=1"), "unknown flag: --"+flag)
+		})
+	}
 
 	t.Run("nickname still validated", func(t *testing.T) {
-		_, err := execute(t, "--nickname="+strings.Repeat("a", 33))
-		require.ErrorContains(t, err, "--nickname exceeds 32 character limit")
+		require.ErrorContains(t, execute(t, "--nickname="+strings.Repeat("a", 33)), "--nickname exceeds 32 character limit")
 	})
 }
 
@@ -503,19 +463,6 @@ func slice(strs ...string) []string {
 	return strs
 }
 
-// testSeedFileJSON is a seed file setting every seed value.
-const testSeedFileJSON = `{"version":"v1.0.0","default_config":{"gas_limit":"60000000","builder":{"min_bid":"1","builder_boost_factor":"90",` +
-	`"max_execution_payment":"2","builders":[{"url":"https://a.example.com"},{"url":"https://b.example.com"}]}}}`
-
-// testSeedFileSeed is the seed testSeedFileJSON holds.
-var testSeedFileSeed = proposerconfig.Seed{
-	GasLimit:                   60_000_000,
-	BuilderURLs:                []string{"https://a.example.com", "https://b.example.com"},
-	BuilderMinBid:              1,
-	BuilderBoostFactor:         90,
-	BuilderMaxExecutionPayment: 2,
-}
-
 func TestProposerConfigSeedFileFlag(t *testing.T) {
 	const excludes = "proposer-config-seed-file excludes the proposer-config-* flags"
 
@@ -533,20 +480,6 @@ func TestProposerConfigSeedFileFlag(t *testing.T) {
 		return conf, root.Execute()
 	}
 
-	runDKG := func(t *testing.T, args ...string) (dkg.Config, error) {
-		t.Helper()
-
-		var conf dkg.Config
-
-		root := newRootCmd(newDKGCmd(func(_ context.Context, config dkg.Config) error {
-			conf = config
-			return nil
-		}))
-		root.SetArgs(append([]string{"dkg"}, args...))
-
-		return conf, root.Execute()
-	}
-
 	t.Run("create cluster takes the file", func(t *testing.T) {
 		conf, err := createCluster(t, "--proposer-config-seed-file=seed.json")
 		require.NoError(t, err)
@@ -556,42 +489,6 @@ func TestProposerConfigSeedFileFlag(t *testing.T) {
 
 	t.Run("create cluster file and flag", func(t *testing.T) {
 		_, err := createCluster(t, "--proposer-config-seed-file=seed.json", "--proposer-config-builder-boost-factor=100")
-		require.ErrorContains(t, err, excludes)
-	})
-
-	t.Run("dkg resolves the file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "seed.json")
-		require.NoError(t, os.WriteFile(path, []byte(testSeedFileJSON), 0o600))
-
-		conf, err := runDKG(t, "--proposer-config-seed-file="+path)
-		require.NoError(t, err)
-		require.Equal(t, testSeedFileSeed, conf.ProposerConfigSeed)
-	})
-
-	t.Run("dkg file and flag", func(t *testing.T) {
-		_, err := runDKG(t, "--proposer-config-seed-file=seed.json", "--proposer-config-gas-limit=1")
-		require.ErrorContains(t, err, excludes)
-	})
-
-	t.Run("dkg invalid file content", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "seed.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"version":"v1.0.0","default_config":{"gas_limit":"0"}}`), 0o600))
-
-		_, err := runDKG(t, "--proposer-config-seed-file="+path)
-		require.ErrorContains(t, err, "default_config.gas_limit must be greater than 0")
-	})
-
-	t.Run("dkg file and env flag", func(t *testing.T) {
-		t.Setenv("CHARON_PROPOSER_CONFIG_GAS_LIMIT", "1")
-
-		_, err := runDKG(t, "--proposer-config-seed-file=seed.json")
-		require.ErrorContains(t, err, excludes)
-	})
-
-	t.Run("dkg env file and flag", func(t *testing.T) {
-		t.Setenv("CHARON_PROPOSER_CONFIG_SEED_FILE", "seed.json")
-
-		_, err := runDKG(t, "--proposer-config-gas-limit=1")
 		require.ErrorContains(t, err, excludes)
 	})
 

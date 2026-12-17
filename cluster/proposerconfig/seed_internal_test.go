@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
 )
 
@@ -192,4 +193,33 @@ func TestParseSeedExample(t *testing.T) {
 	}
 	require.Equal(t, flags.GasLimit, seed.GasLimit)
 	require.Equal(t, flags.Builder(), seed.Builder())
+}
+
+func TestDefinitionSeed(t *testing.T) {
+	urls := []string{"https://builder-a.example", "https://builder-b.example"}
+
+	t.Run("builders", func(t *testing.T) {
+		seed := DefinitionSeed(cluster.Definition{TargetGasLimit: 60_000_000, BuilderURLs: urls})
+		require.Equal(t, Seed{GasLimit: 60_000_000, BuilderURLs: urls, BuilderBoostFactor: 100}, seed)
+		require.NoError(t, seed.Validate())
+		require.Equal(t, &Builder{
+			MinBid:              "0",
+			BuilderBoostFactor:  "100",
+			MaxExecutionPayment: "0",
+			Builders:            []BuilderEntry{{URL: urls[0]}, {URL: urls[1]}},
+		}, seed.Builder())
+	})
+
+	t.Run("no builders", func(t *testing.T) {
+		seed := DefinitionSeed(cluster.Definition{TargetGasLimit: 60_000_000})
+		require.Equal(t, uint64(60_000_000), seed.GasLimit)
+		require.NoError(t, seed.Validate())
+		require.Nil(t, seed.Builder())
+	})
+
+	t.Run("no target gas limit", func(t *testing.T) {
+		seed := DefinitionSeed(cluster.Definition{})
+		require.Equal(t, uint64(200_000_000), seed.GasLimit)
+		require.Nil(t, seed.Builder())
+	})
 }

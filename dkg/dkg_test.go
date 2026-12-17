@@ -62,9 +62,6 @@ const (
 	v1_0  = "v1.0.0"
 )
 
-// testSeed is the default proposer config seed of charon dkg.
-var testSeed = proposerconfig.Seed{GasLimit: proposerconfig.DefaultGasLimit, BuilderBoostFactor: proposerconfig.DefaultBuilderBoostFactor}
-
 func isAnyVersion(version string, list ...string) bool {
 	return slices.Contains(list, version)
 }
@@ -92,6 +89,7 @@ func TestDKG(t *testing.T) {
 		dkgAlgo        string
 		version        string // Defaults to latest if empty
 		depositAmounts []eth2p0.Gwei
+		builderURLs    []string
 		keymanager     bool
 		publish        bool
 	}{
@@ -103,6 +101,17 @@ func TestDKG(t *testing.T) {
 		{
 			name:    "frost_latest",
 			dkgAlgo: "frost",
+		},
+		{
+			name:    "frost_v111",
+			version: "v1.11.0",
+			dkgAlgo: "frost",
+		},
+		{
+			name:        "frost_v112_builders",
+			version:     "v1.12.0",
+			dkgAlgo:     "frost",
+			builderURLs: []string{"https://builder-a.example", "https://builder-b.example"},
 		},
 		{
 			name:    "with_partial_deposits",
@@ -138,6 +147,10 @@ func TestDKG(t *testing.T) {
 			}
 			if test.version != "" {
 				opts = append(opts, cluster.WithVersion(test.version))
+			}
+
+			if test.builderURLs != nil {
+				opts = append(opts, cluster.WithBuilderURLs(test.builderURLs))
 			}
 
 			if isAnyVersion(test.version, v1_0, v1_1, v1_2, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9) {
@@ -339,10 +352,9 @@ func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.Pri
 			},
 			SyncOpts: []func(*dkgsync.Client){dkgsync.WithPeriod(time.Millisecond * 50)},
 		},
-		ShutdownDelay:      1 * time.Second,
-		PublishTimeout:     30 * time.Second,
-		Timeout:            8 * time.Second,
-		ProposerConfigSeed: testSeed,
+		ShutdownDelay:  1 * time.Second,
+		PublishTimeout: 30 * time.Second,
+		Timeout:        8 * time.Second,
 	}
 
 	allReceivedKeystores := make(chan struct{}) // Receives struct{} for each `numNodes` keystore intercepted by the keymanager server
@@ -485,7 +497,22 @@ func verifyDKGResults(t *testing.T, def cluster.Definition, dir string) {
 
 	docs := verifyProposerConfigs(t, dir, len(def.Operators))
 	for i, doc := range docs {
-		require.Equal(t, strconv.FormatUint(proposerconfig.DefaultGasLimit, 10), doc.Config.DefaultConfig.GasLimit)
+		// Revision 1 takes its gas limit and builders from the definition.
+		wantGasLimit := "200000000"
+		if def.TargetGasLimit != 0 {
+			wantGasLimit = strconv.FormatUint(uint64(def.TargetGasLimit), 10)
+		}
+
+		var wantBuilder *proposerconfig.Builder
+		if len(def.BuilderURLs) > 0 {
+			wantBuilder = &proposerconfig.Builder{MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0"}
+			for _, u := range def.BuilderURLs {
+				wantBuilder.Builders = append(wantBuilder.Builders, proposerconfig.BuilderEntry{URL: u})
+			}
+		}
+
+		require.Equal(t, wantGasLimit, doc.Config.DefaultConfig.GasLimit)
+		require.Equal(t, wantBuilder, doc.Config.DefaultConfig.Builder)
 		require.Equal(t, lowerAll(def.FeeRecipientAddresses()), doc.Config.FeeRecipients(locks[i]))
 	}
 
@@ -833,8 +860,7 @@ func getConfigs(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, dir
 				},
 				P2PNodeCallback: p2pNodeCallback,
 			},
-			Timeout:            10 * time.Second,
-			ProposerConfigSeed: testSeed,
+			Timeout: 10 * time.Second,
 		}
 		require.NoError(t, os.MkdirAll(conf.DataDir, 0o755))
 
@@ -1011,9 +1037,8 @@ func runMismatchedNodes(t *testing.T, lock cluster.Lock, keys []*k1.PrivateKey, 
 				},
 				SyncOpts: []func(*dkgsync.Client){dkgsync.WithPeriod(time.Millisecond * 50)},
 			},
-			ShutdownDelay:      time.Second,
-			Timeout:            8 * time.Second,
-			ProposerConfigSeed: testSeed,
+			ShutdownDelay: time.Second,
+			Timeout:       8 * time.Second,
 		}
 		mutate(i, &conf)
 
@@ -1037,23 +1062,6 @@ func runMismatchedNodes(t *testing.T, lock cluster.Lock, keys []*k1.PrivateKey, 
 	}
 
 	return errs
-}
-
-func TestDKGSeedMismatch(t *testing.T) {
-	random := rand.New(rand.NewSource(1))
-	lock, keys, _ := cluster.NewForT(t, 2, 3, 3, 1, random)
-
-	errs := runMismatchedNodes(t, lock, keys, func(i int, conf *dkg.Config) {
-		if i == 2 {
-			conf.ProposerConfigSeed.GasLimit = 60_000_000
-		}
-	})
-
-	for i, err := range errs {
-		require.ErrorContains(t, err, "default.gas_limit: 200000000 -> 60000000", "node %d", i)
-		require.ErrorContains(t, err, "--proposer-config-*", "node %d", i)
-		require.ErrorContains(t, err, "--proposer-config-seed-file", "node %d", i)
-	}
 }
 
 func TestAppendDKGMismatch(t *testing.T) {
@@ -1108,19 +1116,11 @@ func TestDKGInvalidInputs(t *testing.T) {
 			address: badChecksum,
 		},
 		{
-			name: "zero gas limit seed",
+			name: "duplicate definition builder",
 			mutate: func(conf *dkg.Config) {
-				conf.ProposerConfigSeed.GasLimit = 0
+				conf.TestConfig.Def.BuilderURLs = []string{"https://a.example", "https://a.example"}
 			},
-			errMsg: "proposer-config-gas-limit must be greater than 0",
-		},
-		{
-			name: "builder value without urls",
-			mutate: func(conf *dkg.Config) {
-				conf.ProposerConfigSeed.BuilderBoostFactor = 90
-				conf.ProposerConfigSeed.NonDefault = []string{"proposer-config-builder-boost-factor"}
-			},
-			errMsg: "require proposer-config-builder-urls",
+			errMsg: "invalid definition builders",
 		},
 	}
 
@@ -1141,8 +1141,7 @@ func TestDKGInvalidInputs(t *testing.T) {
 						return keystore.StoreKeysInsecure(secrets, dir, keystore.ConfirmInsecureKeys)
 					},
 				},
-				Timeout:            8 * time.Second,
-				ProposerConfigSeed: testSeed,
+				Timeout: 8 * time.Second,
 			}
 			test.mutate(&conf)
 			require.NoError(t, k1util.Save(keys[0], p2p.KeyPath(dir)))

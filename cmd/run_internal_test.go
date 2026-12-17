@@ -191,6 +191,19 @@ func TestRunProposerConfigSeedNonDefault(t *testing.T) {
 	require.ElementsMatch(t, []string{"proposer-config-gas-limit", "proposer-config-builder-urls"}, got.ProposerConfigSeed.NonDefault)
 }
 
+// testSeedFileJSON is a seed file setting every seed value.
+const testSeedFileJSON = `{"version":"v1.0.0","default_config":{"gas_limit":"60000000","builder":{"min_bid":"1","builder_boost_factor":"90",` +
+	`"max_execution_payment":"2","builders":[{"url":"https://a.example.com"},{"url":"https://b.example.com"}]}}}`
+
+// testSeedFileSeed is the seed testSeedFileJSON holds.
+var testSeedFileSeed = proposerconfig.Seed{
+	GasLimit:                   60_000_000,
+	BuilderURLs:                []string{"https://a.example.com", "https://b.example.com"},
+	BuilderMinBid:              1,
+	BuilderBoostFactor:         90,
+	BuilderMaxExecutionPayment: 2,
+}
+
 func TestResolveProposerConfigSeed(t *testing.T) {
 	ctx := context.Background()
 
