@@ -4,10 +4,13 @@ package cluster
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/core"
 )
 
 func TestDefinitionBuilders(t *testing.T) {
@@ -56,6 +59,59 @@ func TestDefinitionBuilders(t *testing.T) {
 		require.NotEqual(t, newDef(t, v1_12, urls).ConfigHash, newDef(t, v1_12, urls[:1]).ConfigHash)
 		require.NotEqual(t, newDef(t, v1_12, urls).ConfigHash, newDef(t, v1_12, []string{urls[1], urls[0]}).ConfigHash)
 		require.NotEqual(t, newDef(t, v1_12, nil).ConfigHash, newDef(t, v1_12, urls).ConfigHash)
+	})
+
+	t.Run("hash limits", func(t *testing.T) {
+		var many []string
+		for i := range sszMaxBuilders + 1 {
+			many = append(many, "https://b"+strconv.Itoa(i)+".example")
+		}
+
+		def := baseDef(v1_12)
+		def.BuilderURLs = many
+		_, err := def.SetDefinitionHashes()
+		require.ErrorContains(t, err, "incorrect list size")
+
+		def.BuilderURLs = many[:sszMaxBuilders]
+		_, err = def.SetDefinitionHashes()
+		require.NoError(t, err)
+
+		def.BuilderURLs = []string{strings.Repeat("a", core.MaxBuilderURLSize+1)}
+		_, err = def.SetDefinitionHashes()
+		require.Error(t, err)
+
+		def.BuilderURLs = []string{strings.Repeat("a", core.MaxBuilderURLSize)}
+		_, err = def.SetDefinitionHashes()
+		require.NoError(t, err)
+	})
+
+	t.Run("json forms", func(t *testing.T) {
+		b, err := json.Marshal(newDef(t, v1_12, nil))
+		require.NoError(t, err)
+
+		for name, tt := range map[string]struct {
+			builders string
+			want     []string
+		}{
+			"absent":       {builders: "", want: nil},
+			"null":         {builders: `"builders":null,`, want: nil},
+			"empty":        {builders: `"builders":[],`, want: nil},
+			"empty object": {builders: `"builders":[{}],`, want: []string{""}}, // Rejected when used, and by the hashes.
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.Contains(t, string(b), `"builders":[],`)
+
+				var got Definition
+				require.NoError(t, json.Unmarshal([]byte(strings.Replace(string(b), `"builders":[],`, tt.builders, 1)), &got))
+				require.Equal(t, tt.want, got.BuilderURLs)
+
+				if len(tt.want) == 0 {
+					require.NoError(t, got.VerifyHashes())
+				} else {
+					require.Error(t, got.VerifyHashes())
+				}
+			})
+		}
 	})
 
 	t.Run("v1.11 ignores builders", func(t *testing.T) {

@@ -381,6 +381,22 @@ func TestInitialProposerConfig(t *testing.T) {
 	})
 }
 
+// TestInitialProposerConfigLockBuilders checks a v1.12 lock without a file carries the lock's gas limit and builders.
+func TestInitialProposerConfigLockBuilders(t *testing.T) {
+	lock, _, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.12.0"),
+		cluster.WithBuilderURLs([]string{"https://builder-a.example"}), func(d *cluster.Definition) { d.TargetGasLimit = 60_000_000 })
+	absent := filepath.Join(t.TempDir(), "absent.json")
+
+	cfg, err := initialProposerConfig(t.Context(), lock, absent)
+	require.NoError(t, err)
+	require.Equal(t, "60000000", cfg.DefaultConfig.GasLimit)
+	require.Equal(t, []proposerconfig.BuilderEntry{{URL: "https://builder-a.example"}}, cfg.DefaultConfig.Builder.Builders)
+
+	carried, err := loadCarriedProposerConfig(t.Context(), lock, cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1}, absent, absent)
+	require.NoError(t, err)
+	require.Equal(t, cfg, carried)
+}
+
 func TestInitialProposerConfigMatchesRun(t *testing.T) {
 	lock, _, shares := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(1)))
 

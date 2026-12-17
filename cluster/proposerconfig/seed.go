@@ -16,6 +16,7 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/eth2util"
 )
 
 // Seed holds the flags seeding the initial (revision 0) proposer config.
@@ -202,8 +203,8 @@ func (s Seed) Validate() error {
 	return nil
 }
 
-// ValidateBuilderURLs checks there are at most 32 builder URLs, each a unique http(s) URL with a host that fits a
-// proposal; flag names the URLs' flag or field in errors.
+// ValidateBuilderURLs checks there are at most 32 builder URLs, each a unique http(s) URL that fits a proposal
+// and has a host charon run can derive; flag names the URLs' flag or field in errors.
 func ValidateBuilderURLs(flag string, urls []string) error {
 	if len(urls) > sszMaxBuilders {
 		return errors.New(flag+" has too many entries", z.Int("max", sszMaxBuilders))
@@ -227,6 +228,12 @@ func ValidateBuilderURLs(flag string, urls []string) error {
 		// A builder's URL is agreed with the proposals of its bids, which can't carry a longer one.
 		if len(u) > core.MaxBuilderURLSize {
 			return errors.New(flag+" entry is longer than the maximum", z.Int("max", core.MaxBuilderURLSize))
+		}
+
+		// charon run derives the builder's host with the same function.
+		_, err = eth2util.BuilderAuthData(u)
+		if err != nil {
+			return errors.Wrap(err, flag+" entry has no usable host")
 		}
 	}
 

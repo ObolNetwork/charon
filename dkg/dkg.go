@@ -272,13 +272,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 		}
 	} else {
 		// A new cluster's gas limit and builders come from the definition, equal on all operators.
-		seed := proposerconfig.DefinitionSeed(def)
-
-		err = seed.Validate()
+		err = proposerconfig.ValidateBuilderURLs("definition builders", def.BuilderURLs)
 		if err != nil {
-			return errors.Wrap(err, "invalid definition builders")
+			return err
 		}
 
+		seed := proposerconfig.DefinitionSeed(def)
 		localProposerConfig.DefaultConfig = proposerconfig.Settings{
 			GasLimit: strconv.FormatUint(seed.GasLimit, 10),
 			Builder:  seed.Builder(),

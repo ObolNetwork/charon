@@ -261,7 +261,7 @@ func resolveConfigs(lock cluster.Lock, cfgs []*proposerconfig.Config, hint strin
 }
 
 // initialProposerConfig returns the config charon run derives with no file: the default gas limit and no builder,
-// or the lock's gas limit and builders if it holds builders (v1.12).
+// or the gas limit and builders of a lock of v1.12 or newer.
 func initialProposerConfig(ctx context.Context, lock cluster.Lock, overridesFile string) (proposerconfig.Config, error) {
 	feeRecipientFunc, err := app.RegistrationFeeRecipientFunc(ctx, lock, overridesFile)
 	if err != nil {

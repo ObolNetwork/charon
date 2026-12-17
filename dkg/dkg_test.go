@@ -1120,7 +1120,7 @@ func TestDKGInvalidInputs(t *testing.T) {
 			mutate: func(conf *dkg.Config) {
 				conf.TestConfig.Def.BuilderURLs = []string{"https://a.example", "https://a.example"}
 			},
-			errMsg: "invalid definition builders",
+			errMsg: "definition builders entry is duplicated",
 		},
 	}
 

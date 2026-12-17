@@ -1003,6 +1003,40 @@ func TestDefinitionFileIsAuthoritative(t *testing.T) {
 	}
 }
 
+// TestDefinitionFileInvalidBuilders checks that builders of a definition file are validated before any work.
+func TestDefinitionFileInvalidBuilders(t *testing.T) {
+	ctx := context.Background()
+
+	defConf := clusterConfig{
+		Name:              "invalid-builders",
+		NumNodes:          4,
+		NumDVs:            1,
+		Threshold:         3,
+		Network:           eth2util.Hoodi.Name,
+		TargetGasLimit:    30000000,
+		FeeRecipientAddrs: []string{testutil.RandomETHAddress()},
+		WithdrawalAddrs:   []string{zeroAddress},
+		BuilderURLs:       []string{"https://:8080"}, // Not validated here: the flag's PreRunE does that.
+	}
+
+	def, err := newDefFromConfig(ctx, defConf)
+	require.NoError(t, err)
+
+	defBytes, err := json.Marshal(def)
+	require.NoError(t, err)
+
+	defPath := filepath.Join(t.TempDir(), "cluster-definition.json")
+	require.NoError(t, os.WriteFile(defPath, defBytes, 0o600))
+
+	clusterDir := t.TempDir()
+	err = runCreateCluster(ctx, io.Discard, clusterConfig{DefFile: defPath, ClusterDir: clusterDir, InsecureKeys: true, Network: eth2util.Hoodi.Name})
+	require.ErrorContains(t, err, "definition builders entry has no usable host")
+
+	entries, err := os.ReadDir(clusterDir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
 // TestKeymanager tests keymanager support by letting create cluster command split a single secret and then receiving those keyshares using test
 // keymanager servers. These shares are then combined to create the combined share which is then compared to the original secret that was split.
 func TestKeymanager(t *testing.T) {

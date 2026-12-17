@@ -613,12 +613,53 @@ func TestInitialProposerConfigDefinitionSeed(t *testing.T) {
 		require.Nil(t, doc.Config.DefaultConfig.Builder)
 	})
 
+	t.Run("v1.12 lock with an unusable builder", func(t *testing.T) {
+		lock := newLock("v1.12.0", cluster.WithBuilderURLs([]string{"https://:8080"}))
+
+		_, err := InitialProposerConfig(lock, seed, noFeeRecipient)
+		require.ErrorContains(t, err, "cluster lock builders entry has no usable host")
+	})
+
 	t.Run("v1.11 lock uses the seed", func(t *testing.T) {
 		doc, err := InitialProposerConfig(newLock("v1.11.0"), seed, noFeeRecipient)
 		require.NoError(t, err)
 		require.Equal(t, "30000000", doc.Config.DefaultConfig.GasLimit)
 		require.Equal(t, seed.Builder(), doc.Config.DefaultConfig.Builder)
 	})
+}
+
+func TestWarnLockOverridesFlags(t *testing.T) {
+	const warning = "Proposer config flags ignored, the cluster lock sets the gas limit and builders"
+
+	set := proposerconfig.Seed{NonDefault: []string{"proposer-config-gas-limit", "proposer-config-builder-urls"}}
+
+	tests := []struct {
+		name    string
+		version string
+		seed    proposerconfig.Seed
+		warns   bool
+	}{
+		{name: "v1.12 lock, flags set", version: "v1.12.0", seed: set, warns: true},
+		{name: "v1.12 lock, no flags", version: "v1.12.0"},
+		{name: "v1.11 lock, flags set", version: "v1.11.0", seed: set},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := new(zaptest.Buffer)
+			log.InitLogfmtForT(t, logs)
+
+			warnLockOverridesFlags(context.Background(), cluster.Lock{Version: tt.version}, tt.seed)
+
+			if !tt.warns {
+				require.NotContains(t, logs.String(), warning)
+				return
+			}
+
+			require.Contains(t, logs.String(), warning)
+			require.Contains(t, logs.String(), "proposer-config-gas-limit, proposer-config-builder-urls")
+		})
+	}
 }
 
 func TestWarnBuilderAPIWithoutBuildersHint(t *testing.T) {

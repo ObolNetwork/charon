@@ -372,9 +372,9 @@ func TestRedact(t *testing.T) {
 		},
 		{
 			name:     "redact credentials in file URLs",
-			flag:     "proposer-config-seed-file",
-			value:    "https://user:password@example.com/seed.json?token=secret",
-			expected: "https://user:xxxxx@example.com/seed.json?token=xxxxx",
+			flag:     "definition-file",
+			value:    "https://user:password@example.com/def.json?token=secret",
+			expected: "https://user:xxxxx@example.com/def.json?token=xxxxx",
 		},
 		{
 			name:     "keep file paths",

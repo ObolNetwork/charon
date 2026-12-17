@@ -173,7 +173,7 @@ func bindPrivKeyFlag(cmd *cobra.Command, privKeyFile *string, privkeyLockEnabled
 }
 
 // proposerConfigSeedUsage ends the seeding flags' usage on charon run, which writes an unsigned file.
-const proposerConfigSeedUsage = "Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock holds builders (v1.12). Must be identical on all nodes in the cluster."
+const proposerConfigSeedUsage = "Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster."
 
 // bindProposerConfigSeedFlags binds the flags seeding the initial proposer config of charon run.
 func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed) {

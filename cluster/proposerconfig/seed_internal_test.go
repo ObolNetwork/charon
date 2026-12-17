@@ -45,6 +45,8 @@ func TestSeedValidate(t *testing.T) {
 		{"duplicate url", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"https://a.example", "https://b.example", "https://a.example"}}, "proposer-config-builder-urls entry is duplicated"},
 		{"too many urls", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: manyURLs(sszMaxBuilders + 1)}, "proposer-config-builder-urls has too many entries"},
 		{"long url", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"https://" + strings.Repeat("a", core.MaxBuilderURLSize)}}, "proposer-config-builder-urls entry is longer than the maximum"},
+		{"url without host", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"https://:8080"}}, "proposer-config-builder-urls entry has no usable host"},
+		{"non-ASCII host", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"https://bücher.example"}}, "proposer-config-builder-urls entry has no usable host"},
 		{"boost factor value without urls", Seed{GasLimit: 1, BuilderBoostFactor: 50}, withoutURLs},
 	}
 	for _, tt := range tests {

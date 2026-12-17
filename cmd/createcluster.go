@@ -267,9 +267,9 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 	}
 
 	// Reject bad builders before any work: they are signed by every operator.
-	err = proposerconfig.DefinitionSeed(def).Validate()
+	err = proposerconfig.ValidateBuilderURLs("definition builders", def.BuilderURLs)
 	if err != nil {
-		return errors.Wrap(err, "invalid definition builders")
+		return err
 	}
 
 	if len(depositAmounts) == 0 {

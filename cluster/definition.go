@@ -365,7 +365,7 @@ func validateSignatureLength(version string, sig []byte, fieldName string) error
 		return nil // Empty signatures are valid.
 	}
 
-	// Variable-length (Safe multisig) signatures are only represented by the v1.11 schema; earlier
+	// Variable-length (Safe multisig) signatures are only represented from the v1.11 schema; earlier
 	// versions hash via fixed Bytes65 and must therefore be exactly one 65-byte signature.
 	if !isAnyVersion(version, v1_11, v1_12) {
 		if len(sig) != sszLenK1Sig {
