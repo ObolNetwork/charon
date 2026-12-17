@@ -463,9 +463,7 @@ func slice(strs ...string) []string {
 	return strs
 }
 
-func TestProposerConfigSeedFileFlag(t *testing.T) {
-	const excludes = "proposer-config-seed-file excludes the proposer-config-* flags"
-
+func TestCreateClusterBuilderURLsFlag(t *testing.T) {
 	createCluster := func(t *testing.T, args ...string) (clusterConfig, error) {
 		t.Helper()
 
@@ -480,17 +478,26 @@ func TestProposerConfigSeedFileFlag(t *testing.T) {
 		return conf, root.Execute()
 	}
 
-	t.Run("create cluster takes the file", func(t *testing.T) {
-		conf, err := createCluster(t, "--proposer-config-seed-file=seed.json")
+	t.Run("builder urls", func(t *testing.T) {
+		conf, err := createCluster(t, "--proposer-config-builder-urls=https://a.example.com,https://b.example.com")
 		require.NoError(t, err)
-		require.Equal(t, "seed.json", conf.ProposerConfigSeedFile)
-		require.Nil(t, conf.ProposerConfigSeed.NonDefault)
+		require.Equal(t, []string{"https://a.example.com", "https://b.example.com"}, conf.BuilderURLs)
 	})
 
-	t.Run("create cluster file and flag", func(t *testing.T) {
-		_, err := createCluster(t, "--proposer-config-seed-file=seed.json", "--proposer-config-builder-boost-factor=100")
-		require.ErrorContains(t, err, excludes)
+	t.Run("invalid builder url", func(t *testing.T) {
+		_, err := createCluster(t, "--proposer-config-builder-urls=https://a.example.com,https://a.example.com")
+		require.ErrorContains(t, err, "proposer-config-builder-urls entry is duplicated")
 	})
+
+	for _, flag := range []string{
+		"proposer-config-gas-limit", "proposer-config-builder-min-bid", "proposer-config-builder-boost-factor",
+		"proposer-config-builder-max-execution-payment", "proposer-config-seed-file",
+	} {
+		t.Run("no "+flag, func(t *testing.T) {
+			_, err := createCluster(t, "--"+flag+"=1")
+			require.ErrorContains(t, err, "unknown flag: --"+flag)
+		})
+	}
 
 	t.Run("run has no seed file", func(t *testing.T) {
 		root := newRootCmd(newRunCmd(func(context.Context, app.Config) error { return nil }, false))

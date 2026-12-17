@@ -339,7 +339,7 @@ func testCreateCluster(t *testing.T, conf clusterConfig, def cluster.Definition,
 
 	var buf bytes.Buffer
 
-	err := createClusterT(context.Background(), &buf, conf)
+	err := runCreateCluster(context.Background(), &buf, conf)
 	if err != nil {
 		log.Error(context.Background(), "runCreateCluster error in test", err)
 	}
@@ -681,7 +681,7 @@ func TestCreateClusterInsecureKeys(t *testing.T) {
 				SplitKeysDir: filepath.Join(t.TempDir(), "missing"),
 			}
 
-			err := createClusterT(t.Context(), io.Discard, conf)
+			err := runCreateCluster(t.Context(), io.Discard, conf)
 			require.ErrorContains(t, err, "insecure keys not supported")
 		})
 	}
@@ -756,7 +756,7 @@ func TestSplitKeys(t *testing.T) {
 
 			var buf bytes.Buffer
 
-			err = createClusterT(context.Background(), &buf, test.conf)
+			err = runCreateCluster(context.Background(), &buf, test.conf)
 			if test.expectedErrMsg != "" {
 				require.ErrorContains(t, err, test.expectedErrMsg)
 			} else {
@@ -789,7 +789,7 @@ func TestSplitKeys(t *testing.T) {
 
 func TestMultipleAddresses(t *testing.T) {
 	t.Run("insufficient fee recipient addresses", func(t *testing.T) {
-		err := createClusterT(context.Background(), io.Discard, clusterConfig{
+		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
 			NumDVs:            4,
 			NumNodes:          4,
 			Threshold:         3,
@@ -801,7 +801,7 @@ func TestMultipleAddresses(t *testing.T) {
 	})
 
 	t.Run("insufficient withdrawal addresses", func(t *testing.T) {
-		err := createClusterT(context.Background(), io.Discard, clusterConfig{
+		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
 			NumDVs:            1,
 			NumNodes:          4,
 			Threshold:         3,
@@ -831,7 +831,7 @@ func TestMultipleAddresses(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		err := createClusterT(context.Background(), io.Discard, clusterConfig{DefFile: srv.URL, NumNodes: minNodes, NumDVs: 2, Network: defaultNetwork})
+		err := runCreateCluster(context.Background(), io.Discard, clusterConfig{DefFile: srv.URL, NumNodes: minNodes, NumDVs: 2, Network: defaultNetwork})
 		require.ErrorContains(t, err, "num_validators does not match validators length")
 	})
 }
@@ -900,7 +900,7 @@ func TestTargetGasLimit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var buf bytes.Buffer
 
-			err := createClusterT(context.Background(), &buf, test.conf)
+			err := runCreateCluster(context.Background(), &buf, test.conf)
 			if test.expectedErrMsg != "" {
 				require.ErrorContains(t, err, test.expectedErrMsg)
 			} else {
@@ -964,7 +964,7 @@ func TestDefinitionFileIsAuthoritative(t *testing.T) {
 		TargetGasLimit: 60000000,
 		Compounding:    false,
 	}
-	require.NoError(t, createClusterT(ctx, io.Discard, runConf))
+	require.NoError(t, runCreateCluster(ctx, io.Discard, runConf))
 
 	b, err := os.ReadFile(path.Join(nodeDir(clusterDir, 0), "cluster-lock.json"))
 	require.NoError(t, err)
@@ -1065,7 +1065,7 @@ func TestKeymanager(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err = createClusterT(context.Background(), &buf, conf)
+		err = runCreateCluster(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestKeymanager/all_successful", err)
 		}
@@ -1095,7 +1095,7 @@ func TestKeymanager(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err = createClusterT(context.Background(), &buf, conf)
+		err = runCreateCluster(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestKeymanager/some_unsuccessful", err)
 		}
@@ -1110,7 +1110,7 @@ func TestKeymanager(t *testing.T) {
 		incorrectConf := conf
 		incorrectConf.KeymanagerAuthTokens = incorrectConf.KeymanagerAuthTokens[1:]
 
-		err = createClusterT(context.Background(), nil, incorrectConf)
+		err = runCreateCluster(context.Background(), nil, incorrectConf)
 		require.ErrorContains(t, err, "number of --keymanager-addresses does not match number of --keymanager-auth-tokens")
 	})
 }
@@ -1149,7 +1149,7 @@ func TestPublish(t *testing.T) {
 		// Run create cluster command
 		var buf bytes.Buffer
 
-		err := createClusterT(context.Background(), &buf, conf)
+		err := runCreateCluster(context.Background(), &buf, conf)
 		if err != nil {
 			log.Error(context.Background(), "runCreateCluster error in TestPublish/upload_successful", err)
 		}
@@ -1250,7 +1250,7 @@ func TestZipped(t *testing.T) {
 	backupDir := t.TempDir()
 
 	var buf bytes.Buffer
-	require.NoError(t, createClusterT(ctx, &buf, conf))
+	require.NoError(t, runCreateCluster(ctx, &buf, conf))
 
 	// Backup cluster dir since bundleOutput is destructive
 	require.NoError(t, os.CopyFS(backupDir, os.DirFS(conf.ClusterDir)))
@@ -1364,98 +1364,75 @@ func isAnyVersion(version string, versions ...string) bool {
 	return slices.Contains(versions, version)
 }
 
-// defaultSeed is the default proposer config seed of charon create cluster.
-var defaultSeed = proposerconfig.Seed{GasLimit: proposerconfig.DefaultGasLimit, BuilderBoostFactor: proposerconfig.DefaultBuilderBoostFactor}
+func TestCreateClusterProposerConfig(t *testing.T) {
+	const (
+		flagURL = "https://flag.example.com"
+		defURL  = "https://definition.example.com"
+	)
 
-// createClusterT runs runCreateCluster with the CLI's default seed if conf has none.
-func createClusterT(ctx context.Context, w io.Writer, conf clusterConfig) error {
-	if conf.ProposerConfigSeed.GasLimit == 0 && conf.ProposerConfigSeed.BuilderBoostFactor == 0 {
-		conf.ProposerConfigSeed = defaultSeed
-	}
+	// A definition holding a builder, created the way operators receive one.
+	defDir := t.TempDir()
+	createDKG := newCreateCmd(newCreateDKGCmd(runCreateDKG))
+	createDKG.SetArgs([]string{
+		"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
+		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + defDir, "--network=goerli", "--name=test", "--target-gas-limit=60000000",
+		"--proposer-config-builder-urls=" + defURL,
+	})
+	require.NoError(t, createDKG.Execute())
 
-	return runCreateCluster(ctx, w, conf)
-}
-
-func TestCreateClusterZeroSeed(t *testing.T) {
-	dir := t.TempDir()
-
-	err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
-		ClusterDir:        dir,
+	conf := clusterConfig{
 		NumNodes:          4,
 		Threshold:         3,
-		NumDVs:            1,
+		NumDVs:            2,
 		TargetGasLimit:    60_000_000,
 		Network:           eth2util.Goerli.Name,
 		FeeRecipientAddrs: []string{feeRecipientAddr},
 		WithdrawalAddrs:   []string{feeRecipientAddr},
+	}
+
+	t.Run("builder urls flag", func(t *testing.T) {
+		conf := conf
+		conf.BuilderURLs = []string{flagURL}
+		testCreateClusterProposerConfig(t, conf, []string{flagURL})
 	})
-	require.ErrorContains(t, err, "proposer-config-gas-limit must be greater than 0")
 
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Empty(t, entries)
+	t.Run("no builders", func(t *testing.T) {
+		testCreateClusterProposerConfig(t, conf, nil)
+	})
+
+	t.Run("definition file wins over the flag", func(t *testing.T) {
+		conf := clusterConfig{
+			DefFile:     path.Join(defDir, "cluster-definition.json"),
+			Network:     eth2util.Goerli.Name,
+			NumNodes:    len(testOperatorENRs),
+			BuilderURLs: []string{flagURL},
+		}
+		testCreateClusterProposerConfig(t, conf, []string{defURL})
+	})
 }
 
-func TestCreateClusterProposerConfig(t *testing.T) {
-	seed := proposerconfig.Seed{
-		GasLimit:           60_000_000,
-		BuilderURLs:        []string{"https://builder.example.com"},
-		BuilderBoostFactor: 90,
-	}
-
-	const seedJSON = `{"version":"v1.0.0","default_config":{"gas_limit":"60000000","builder":{"min_bid":"0","builder_boost_factor":"90","max_execution_payment":"0",` +
-		`"builders":[{"url":"https://builder.example.com"}]}}}`
-
-	seedFile := filepath.Join(t.TempDir(), "seed.json")
-	require.NoError(t, os.WriteFile(seedFile, []byte(seedJSON), 0o600))
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(seedJSON))
-	}))
-	defer server.Close()
-
-	tests := []struct {
-		name string
-		seed proposerconfig.Seed
-		file string
-	}{
-		{name: "flags", seed: seed},
-		{name: "seed file", file: seedFile},
-		{name: "seed file url", file: server.URL + "/seed.json"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			testCreateClusterProposerConfig(t, tt.seed, tt.file)
-		})
-	}
-}
-
-// testCreateClusterProposerConfig creates a cluster seeded by seed or the seed file and checks every node's signed proposer config.
-func testCreateClusterProposerConfig(t *testing.T, seed proposerconfig.Seed, seedFile string) {
+// testCreateClusterProposerConfig creates a cluster and checks the lock's builders and every node's signed proposer config.
+func testCreateClusterProposerConfig(t *testing.T, conf clusterConfig, builderURLs []string) {
 	t.Helper()
 
 	dir := t.TempDir()
+	conf.ClusterDir = dir
 
-	err := runCreateCluster(context.Background(), io.Discard, clusterConfig{
-		ClusterDir:         dir,
-		NumNodes:           4,
-		Threshold:          3,
-		NumDVs:             2,
-		TargetGasLimit:     60_000_000,
-		Network:            eth2util.Goerli.Name,
-		FeeRecipientAddrs:  []string{feeRecipientAddr},
-		WithdrawalAddrs:    []string{feeRecipientAddr},
-		ProposerConfigSeed: seed,
-
-		ProposerConfigSeedFile: seedFile,
-	})
-	require.NoError(t, err)
+	require.NoError(t, runCreateCluster(context.Background(), io.Discard, conf))
 
 	var lock cluster.Lock
 
 	b, err := os.ReadFile(nodeDir(dir, 0) + "/cluster-lock.json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(b, &lock))
+	require.Equal(t, "v1.12.0", lock.Version)
+	require.Equal(t, builderURLs, lock.BuilderURLs)
+
+	want := proposerconfig.DefinitionSeed(lock.Definition).Builder()
+	if builderURLs != nil {
+		require.Equal(t, "100", want.BuilderBoostFactor)
+		require.Len(t, want.Builders, len(builderURLs))
+	}
 
 	var hashes [][32]byte
 
@@ -1467,8 +1444,7 @@ func testCreateClusterProposerConfig(t *testing.T, seed proposerconfig.Seed, see
 		require.Equal(t, uint64(1), doc.Revision)
 		require.Len(t, doc.Signatures, len(lock.Operators))
 		require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)
-		require.Equal(t, "https://builder.example.com", doc.Config.DefaultConfig.Builder.Builders[0].URL)
-		require.Equal(t, "90", doc.Config.DefaultConfig.Builder.BuilderBoostFactor)
+		require.Equal(t, want, doc.Config.DefaultConfig.Builder)
 
 		hash, err := doc.Hash()
 		require.NoError(t, err)

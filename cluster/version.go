@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	currentVersion = v1_11
+	currentVersion = v1_12
 	dkgAlgo        = "default"
 
-	v1_12 = "v1.12.0"
-	v1_11 = "v1.11.0" // Default
+	v1_12 = "v1.12.0" // Default
+	v1_11 = "v1.11.0"
 	v1_10 = "v1.10.0"
 	v1_9  = "v1.9.0"
 	v1_8  = "v1.8.0"

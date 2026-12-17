@@ -161,7 +161,7 @@ func applyBuilder(b *Builder, d Delta) (*Builder, error) {
 	}
 
 	if d.BuilderURLs != nil {
-		err := validateBuilderURLs("builder-urls", d.BuilderURLs)
+		err := ValidateBuilderURLs("builder-urls", d.BuilderURLs)
 		if err != nil {
 			return nil, err
 		}

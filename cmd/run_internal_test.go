@@ -4,17 +4,13 @@ package cmd
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/app"
-	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -189,71 +185,4 @@ func TestRunProposerConfigSeedNonDefault(t *testing.T) {
 
 	// Flags set by the operator, on the command line or in the environment, but not those left at their defaults.
 	require.ElementsMatch(t, []string{"proposer-config-gas-limit", "proposer-config-builder-urls"}, got.ProposerConfigSeed.NonDefault)
-}
-
-// testSeedFileJSON is a seed file setting every seed value.
-const testSeedFileJSON = `{"version":"v1.0.0","default_config":{"gas_limit":"60000000","builder":{"min_bid":"1","builder_boost_factor":"90",` +
-	`"max_execution_payment":"2","builders":[{"url":"https://a.example.com"},{"url":"https://b.example.com"}]}}}`
-
-// testSeedFileSeed is the seed testSeedFileJSON holds.
-var testSeedFileSeed = proposerconfig.Seed{
-	GasLimit:                   60_000_000,
-	BuilderURLs:                []string{"https://a.example.com", "https://b.example.com"},
-	BuilderMinBid:              1,
-	BuilderBoostFactor:         90,
-	BuilderMaxExecutionPayment: 2,
-}
-
-func TestResolveProposerConfigSeed(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("no file", func(t *testing.T) {
-		seed := proposerconfig.Seed{GasLimit: 1, BuilderBoostFactor: 100}
-
-		got, err := resolveProposerConfigSeed(ctx, "", seed)
-		require.NoError(t, err)
-		require.Equal(t, seed, got)
-	})
-
-	t.Run("from disk", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "seed.json")
-		require.NoError(t, os.WriteFile(path, []byte(testSeedFileJSON), 0o600))
-
-		got, err := resolveProposerConfigSeed(ctx, path, proposerconfig.Seed{})
-		require.NoError(t, err)
-		require.Equal(t, testSeedFileSeed, got)
-	})
-
-	t.Run("from url", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(testSeedFileJSON))
-		}))
-		defer server.Close()
-
-		got, err := resolveProposerConfigSeed(ctx, server.URL+"/seed.json", proposerconfig.Seed{})
-		require.NoError(t, err)
-		require.Equal(t, testSeedFileSeed, got)
-	})
-
-	t.Run("url not found", func(t *testing.T) {
-		server := httptest.NewServer(http.NotFoundHandler())
-		defer server.Close()
-
-		_, err := resolveProposerConfigSeed(ctx, server.URL+"/seed.json", proposerconfig.Seed{})
-		require.ErrorContains(t, err, "read proposer config seed file")
-		require.ErrorContains(t, err, "http error")
-	})
-
-	t.Run("missing file", func(t *testing.T) {
-		_, err := resolveProposerConfigSeed(ctx, filepath.Join(t.TempDir(), "missing.json"), proposerconfig.Seed{})
-		require.ErrorContains(t, err, "read proposer config seed file")
-	})
-
-	t.Run("invalid content", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "seed.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"version":"v2.0.0"}`), 0o600))
-
-		_, err := resolveProposerConfigSeed(ctx, path, proposerconfig.Seed{})
-		require.ErrorContains(t, err, "parse proposer config seed file")
-	})
 }

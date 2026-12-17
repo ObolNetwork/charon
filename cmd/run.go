@@ -51,7 +51,7 @@ func newRunCmd(runFunc func(context.Context, app.Config) error, unsafe bool) *co
 
 	bindPrivKeyFlag(cmd, &conf.PrivKeyFile, &conf.PrivKeyLocking)
 	bindRunFlags(cmd, &conf)
-	bindProposerConfigSeedFlags(cmd, &conf.ProposerConfigSeed, proposerConfigSeedUsage)
+	bindProposerConfigSeedFlags(cmd, &conf.ProposerConfigSeed)
 	bindDebugMonitoringFlags(cmd, &conf.MonitoringAddr, &conf.DebugAddr, "127.0.0.1:3620")
 	bindNoVerifyFlag(cmd.Flags(), &conf.NoVerify)
 	bindP2PFlags(cmd, &conf.P2P)
@@ -172,15 +172,11 @@ func bindPrivKeyFlag(cmd *cobra.Command, privKeyFile *string, privkeyLockEnabled
 	cmd.Flags().BoolVar(privkeyLockEnabled, "private-key-file-lock", false, "Enables private key locking to prevent multiple instances using the same key.")
 }
 
-const (
-	// proposerConfigSeedUsage ends the seeding flags' usage on charon run, which writes an unsigned file.
-	proposerConfigSeedUsage = "Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster."
-	// proposerConfigSignedUsage ends the seeding flags' usage on the commands signing the initial file.
-	proposerConfigSignedUsage = "Signed into the cluster's initial proposer config, must be identical on all operators. Change it later with charon alpha proposer edit."
-)
+// proposerConfigSeedUsage ends the seeding flags' usage on charon run, which writes an unsigned file.
+const proposerConfigSeedUsage = "Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock holds builders (v1.12). Must be identical on all nodes in the cluster."
 
-// bindProposerConfigSeedFlags binds the flags seeding the initial proposer config; note ends each usage.
-func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed, note string) {
+// bindProposerConfigSeedFlags binds the flags seeding the initial proposer config of charon run.
+func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed) {
 	// seedFlag records the flag name for the PreRunE below.
 	var names []string
 
@@ -189,11 +185,11 @@ func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed, 
 		return name
 	}
 
-	cmd.Flags().Uint64Var(&seed.GasLimit, seedFlag("proposer-config-gas-limit"), proposerconfig.DefaultGasLimit, "Preferred target gas limit for proposed execution payloads from the gloas fork onwards. "+note)
-	cmd.Flags().StringSliceVar(&seed.BuilderURLs, seedFlag("proposer-config-builder-urls"), nil, "Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. "+note)
-	cmd.Flags().Uint64Var(&seed.BuilderMinBid, seedFlag("proposer-config-builder-min-bid"), 0, "Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. "+note)
-	cmd.Flags().Uint64Var(&seed.BuilderBoostFactor, seedFlag("proposer-config-builder-boost-factor"), proposerconfig.DefaultBuilderBoostFactor, "Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. "+note)
-	cmd.Flags().Uint64Var(&seed.BuilderMaxExecutionPayment, seedFlag("proposer-config-builder-max-execution-payment"), 0, "Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. "+note)
+	cmd.Flags().Uint64Var(&seed.GasLimit, seedFlag("proposer-config-gas-limit"), proposerconfig.DefaultGasLimit, "Preferred target gas limit for proposed execution payloads from the gloas fork onwards. "+proposerConfigSeedUsage)
+	cmd.Flags().StringSliceVar(&seed.BuilderURLs, seedFlag("proposer-config-builder-urls"), nil, "Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. "+proposerConfigSeedUsage)
+	cmd.Flags().Uint64Var(&seed.BuilderMinBid, seedFlag("proposer-config-builder-min-bid"), 0, "Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
+	cmd.Flags().Uint64Var(&seed.BuilderBoostFactor, seedFlag("proposer-config-builder-boost-factor"), proposerconfig.DefaultBuilderBoostFactor, "Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
+	cmd.Flags().Uint64Var(&seed.BuilderMaxExecutionPayment, seedFlag("proposer-config-builder-max-execution-payment"), 0, "Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
 
 	wrapPreRunE(cmd, func(cc *cobra.Command, _ []string) error {
 		seed.NonDefault = nil
@@ -204,52 +200,8 @@ func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed, 
 			}
 		}
 
-		// The seed file is validated once resolved, see resolveProposerConfigSeed.
-		proposerCfgSeedFileFlag := cc.Flags().Lookup(proposerConfigSeedFileFlag)
-		if proposerCfgSeedFileFlag != nil && proposerCfgSeedFileFlag.Changed {
-			if len(seed.NonDefault) > 0 {
-				return errors.New(proposerConfigSeedFileFlag + " excludes the proposer-config-* flags")
-			}
-
-			return nil
-		}
-
 		return seed.Validate()
 	})
-}
-
-// proposerConfigSeedFileFlag is the flag naming the seed file, bound on the commands signing the initial proposer config.
-const proposerConfigSeedFileFlag = "proposer-config-seed-file"
-
-// bindProposerConfigSeedFileFlag binds the seed file flag, the alternative to the seeding flags.
-func bindProposerConfigSeedFileFlag(cmd *cobra.Command, file *string) {
-	cmd.Flags().StringVar(file, proposerConfigSeedFileFlag, "", "The path to a proposer config seed file or an HTTP URL, "+
-		"holding the gas limit and builders signed into the cluster's initial proposer config. Excludes the proposer-config-* flags. "+
-		"Must be identical on all operators.")
-}
-
-// resolveProposerConfigSeed returns the validated seed loaded from the seed file, or the flags' seed if file is empty.
-func resolveProposerConfigSeed(ctx context.Context, file string, seed proposerconfig.Seed) (proposerconfig.Seed, error) {
-	if file != "" {
-		b, err := readFileOrURL(ctx, file)
-		if err != nil {
-			return proposerconfig.Seed{}, errors.Wrap(err, "read proposer config seed file")
-		}
-
-		seed, err = proposerconfig.ParseSeed(b)
-		if err != nil {
-			return proposerconfig.Seed{}, errors.Wrap(err, "parse proposer config seed file")
-		}
-
-		log.Info(ctx, "Proposer config seed file loaded", z.Str("source", log.RedactURL(file, false)))
-	}
-
-	err := seed.Validate()
-	if err != nil {
-		return proposerconfig.Seed{}, err
-	}
-
-	return seed, nil
 }
 
 func bindLogFlags(flags *pflag.FlagSet, config *log.Config) {
