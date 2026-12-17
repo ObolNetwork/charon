@@ -336,7 +336,7 @@ func signOverride(t *testing.T, lock cluster.Lock, shares [][]tbls.PrivateKey, v
 }
 
 func TestInitialProposerConfig(t *testing.T) {
-	lock, _, shares := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(1)))
+	lock, _, shares := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.11.0")) // No builders in the lock: the default gas limit seeds.
 	lockFees := lock.FeeRecipientAddresses()
 
 	newer := bellatrix.ExecutionAddress{19: 0x99}
@@ -596,7 +596,7 @@ func TestLoadCarriedProposerConfig(t *testing.T) {
 // over them. Only the content counts: revisions are not compared and the overrides file is only read
 // by an operator without a proposer config file.
 func TestCarriedProposerConfigScenarios(t *testing.T) {
-	lock, keys, shares := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)))
+	lock, keys, shares := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.11.0")) // No builders in the lock: the default gas limit seeds.
 
 	const (
 		overrideFee = "0x0000000000000000000000000000000000000099"

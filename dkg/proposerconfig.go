@@ -28,7 +28,7 @@ import (
 )
 
 // proposerConfigContentMsgID is the config agreement message ID of the lock-changing edits.
-// The DKG seed check uses "/charon/dkg/proposer_config_seed", declared where it is wired.
+// Add-validators uses "/charon/dkg/proposer_config_seed", declared where it is wired.
 const proposerConfigContentMsgID = "/charon/dkg/proposer_config_content"
 
 // configAgreement makes all nodes agree on one proposer config via the bcast protocol.
@@ -260,7 +260,8 @@ func resolveConfigs(lock cluster.Lock, cfgs []*proposerconfig.Config, hint strin
 	return first, nil
 }
 
-// initialProposerConfig returns the config charon run derives with no file, with the default gas limit and no builder.
+// initialProposerConfig returns the config charon run derives with no file: the default gas limit and no builder,
+// or the lock's gas limit and builders if it holds builders (v1.12).
 func initialProposerConfig(ctx context.Context, lock cluster.Lock, overridesFile string) (proposerconfig.Config, error) {
 	feeRecipientFunc, err := app.RegistrationFeeRecipientFunc(ctx, lock, overridesFile)
 	if err != nil {

@@ -52,7 +52,7 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 
 		s := &proposerConfigService{lock: lock, nodeIdx: nodeIdx, path: path, changes: changes, builderAPI: conf.BuilderAPI}
 		s.current.Store(snap)
-		warnBuilderAPIWithoutBuilders(ctx, conf.BuilderAPI, snap)
+		warnBuilderAPIWithoutBuilders(ctx, conf.BuilderAPI, lock, snap)
 
 		return s, nil
 	}
@@ -228,8 +228,13 @@ func RegistrationFeeRecipientFunc(ctx context.Context, lock cluster.Lock, overri
 }
 
 // InitialProposerConfig returns the unsigned revision 0 document: fee recipients from the effective builder
-// registrations falling back to the lock, gas limit and builder from the seed flags.
+// registrations falling back to the lock, gas limit and builder from the lock if it holds builders (v1.12),
+// from the seed flags otherwise.
 func InitialProposerConfig(lock cluster.Lock, seed proposerconfig.Seed, feeRecipientFunc func(core.PubKey) string) (proposerconfig.Document, error) {
+	if cluster.SupportBuilders(lock.Version) {
+		seed = proposerconfig.DefinitionSeed(lock.Definition)
+	}
+
 	lockFees := lock.FeeRecipientAddresses()
 	fees := make([]string, 0, len(lock.Validators))
 
@@ -305,12 +310,13 @@ func warnUnsignedProposerConfigAfterGloas(ctx context.Context, gloasActive func(
 }
 
 // warnBuilderAPIWithoutBuilders warns if the builder API is enabled but the proposer config has no builders.
-func warnBuilderAPIWithoutBuilders(ctx context.Context, builderAPI bool, snap *proposerConfigSnapshot) {
+// The seeding flag only helps an unsigned file of a lock without builders (older than v1.12).
+func warnBuilderAPIWithoutBuilders(ctx context.Context, builderAPI bool, lock cluster.Lock, snap *proposerConfigSnapshot) {
 	if !builderAPI || len(snap.hosts) > 0 {
 		return
 	}
 
-	if snap.doc.Revision == 0 {
+	if snap.doc.Revision == 0 && !cluster.SupportBuilders(lock.Version) {
 		log.Warn(ctx, "Builder API enabled without builders in the proposer config, set proposer-config-builder-urls and delete the unsigned file to regenerate it", nil)
 
 		return
