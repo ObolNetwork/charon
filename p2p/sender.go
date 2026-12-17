@@ -6,7 +6,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
@@ -24,7 +23,6 @@ import (
 
 const (
 	senderHysteresis   = 3
-	senderBuffer       = senderHysteresis + 1
 	maxMsgSize         = 128 << 20 // 128MB
 	defaultRcvTimeout  = time.Second * 5
 	defaultSendTimeout = defaultRcvTimeout + 2*time.Second // Allow for up to 1s hop latency (2s RTT)
@@ -48,103 +46,72 @@ var (
 	_ SendFunc = (&Sender{}).SendAsync
 )
 
-// errorBuffer holds a slice of errors, and mutexes access to it with a sync.RWMutex.
-type errorBuffer struct {
-	store []error
-	m     sync.RWMutex
-}
-
-// add adds err to the buffer.
-func (eb *errorBuffer) add(err error) {
-	eb.m.Lock()
-	defer eb.m.Unlock()
-
-	eb.store = append(eb.store, err)
-}
-
-// get gets idx from the buffer.
-func (eb *errorBuffer) get(idx int) error {
-	eb.m.RLock()
-	defer eb.m.RUnlock()
-
-	return eb.store[idx]
-}
-
-// len returns the length of the buffer.
-func (eb *errorBuffer) len() int {
-	eb.m.RLock()
-	defer eb.m.RUnlock()
-
-	return len(eb.store)
-}
-
-// trim trims the buffer by the given amount.
-func (eb *errorBuffer) trim(by int) {
-	eb.m.Lock()
-	defer eb.m.Unlock()
-
-	eb.store = eb.store[len(eb.store)-by:]
-}
-
 type peerState struct {
-	failing atomic.Bool
-	buffer  errorBuffer
+	failing   bool
+	successes int // Consecutive successes while failing.
 }
 
 // Sender provides an API for sending libp2p messages, both synchronous and asynchronous.
 // It also provides log filtering for async sending, mitigating
 // error storms when peers are down.
 type Sender struct {
-	states sync.Map // map[peer.ID]peerState
+	mu     sync.Mutex
+	states map[peer.ID]*peerState
 }
 
 // addResult adds the result of sending a p2p message to the internal state and possibly logs a status change.
 func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
-	state := &peerState{}
-	if val, ok := s.states.Load(peerID); ok {
-		state, ok = val.(*peerState)
-		if !ok {
-			log.Warn(ctx, "Internal error: Type assertion failed for peer state. This indicates a bug in peer state management and should be reported", err, z.Str("peer", PeerName(peerID)))
-			return
-		}
-	}
+	failed, recovered := s.updateState(peerID, err)
 
-	state.buffer.add(err)
-
-	if state.buffer.len() > senderBuffer { // Trim buffer
-		state.buffer.trim(senderBuffer)
-	}
-
-	failure := err != nil
-	success := !failure
-
-	if success && state.failing.Load() {
-		// See if we have senderHysteresis successes i.o.t. change state to success.
-		full := state.buffer.len() == senderBuffer
-		oldestFailure := state.buffer.get(0) != nil
-		othersSuccess := true
-
-		for i := 1; i < state.buffer.len(); i++ {
-			if state.buffer.get(i) != nil {
-				othersSuccess = false
-				break
-			}
-		}
-
-		if full && oldestFailure && othersSuccess {
-			state.failing.Store(false)
-			log.Info(ctx, "P2P sending recovered", z.Str("peer", PeerName(peerID)))
-		}
-	} else if failure && (state.buffer.len() == 1 || !state.failing.Load()) {
-		// First attempt failed or state changed to failing
+	if recovered {
+		log.Info(ctx, "P2P sending recovered", z.Str("peer", PeerName(peerID)))
+	} else if failed {
 		if _, ok := dialErrMsgs(err); !ok { // Only log non-dial errors
 			log.Warn(ctx, "P2P message sending failed to peer. Check network connectivity and peer availability", err, z.Str("peer", PeerName(peerID)))
 		}
+	}
+}
 
-		state.failing.Store(true)
+// updateState adds the result to the peer's state and returns true if the peer
+// changed state to failing or recovered respectively.
+func (s *Sender) updateState(peerID peer.ID, err error) (failed bool, recovered bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.states == nil {
+		s.states = make(map[peer.ID]*peerState)
 	}
 
-	s.states.Store(peerID, state)
+	state, ok := s.states[peerID]
+	if !ok {
+		state = new(peerState)
+		s.states[peerID] = state
+	}
+
+	if err != nil {
+		state.successes = 0
+		if state.failing {
+			return false, false
+		}
+
+		state.failing = true
+
+		return true, false
+	}
+
+	if !state.failing {
+		return false, false
+	}
+
+	// Change state to success after senderHysteresis consecutive successes.
+	state.successes++
+	if state.successes < senderHysteresis {
+		return false, false
+	}
+
+	state.failing = false
+
+	return false, true
 }
 
 // SendAsync returns nil and sends a libp2p message asynchronously.

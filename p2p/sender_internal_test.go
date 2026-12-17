@@ -31,13 +31,15 @@ func TestSenderAddResult(t *testing.T) {
 	assertFailing := func(t *testing.T, expect bool) {
 		t.Helper()
 
-		state := &peerState{}
-		if val, ok := sender.states.Load(peerID); ok {
-			state, ok = val.(*peerState)
-			require.True(t, ok)
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+
+		state, ok := sender.states[peerID]
+		if !ok {
+			state = new(peerState)
 		}
 
-		require.Equal(t, expect, state.failing.Load())
+		require.Equal(t, expect, state.failing)
 	}
 
 	add := func(result error) {
@@ -68,11 +70,11 @@ func TestSenderAddResult(t *testing.T) {
 }
 
 func TestAddResult(t *testing.T) {
-	// This test is designed to trigger a race condition on Sender.addResult().
-	// It will never fail if:
-	//  - it's not executed with `-race`
-	//  - it's executed with `-race` and there's no race condition in Sender.addResult().
+	// This test triggers concurrent Sender.addResult() calls for a single peer,
+	// mixing failures and successes such that the hysteresis path is exercised.
+	// It fails on panics or, when executed with `-race`, on data races.
 	ctx := context.Background()
+	failure := errors.New("failure")
 
 	sender := new(Sender)
 
@@ -82,10 +84,18 @@ func TestAddResult(t *testing.T) {
 
 	wg.Add(concurrencyFactor)
 
-	for range concurrencyFactor {
+	for i := range concurrencyFactor {
 		go func() {
-			sender.addResult(ctx, "test", nil)
-			wg.Done()
+			defer wg.Done()
+
+			for j := range 100 {
+				var result error
+				if (i+j)%5 == 0 {
+					result = failure
+				}
+
+				sender.addResult(ctx, "test", result)
+			}
 		}()
 	}
 
