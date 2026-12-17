@@ -66,7 +66,8 @@ func (s *Sender) addResult(ctx context.Context, peerID peer.ID, err error) {
 	if recovered {
 		log.Info(ctx, "P2P sending recovered", z.Str("peer", PeerName(peerID)))
 	} else if failed {
-		if _, ok := dialErrMsgs(err); !ok { // Only log non-dial errors
+		_, isDialErr := dialErrMsgs(err)
+		if !isDialErr { // Only log non-dial errors
 			log.Warn(ctx, "P2P message sending failed to peer. Check network connectivity and peer availability", err, z.Str("peer", PeerName(peerID)))
 		}
 	}

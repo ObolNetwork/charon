@@ -14,11 +14,13 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/log"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 )
 
@@ -63,6 +65,14 @@ func TestSenderAddResult(t *testing.T) {
 	assertFailing(t, false) // Still success
 	add(failure)
 	assertFailing(t, true) // Single failure changes state to failing.
+	add(success)
+	add(success)
+	add(failure)
+	add(success)
+	add(success)
+	assertFailing(t, true) // Failure resets the hysteresis successes.
+	add(success)
+	assertFailing(t, false) // Hysteresis success changes state to success.
 
 	// INFO P2P sending failing {"peer": "better-week"}
 	// INFO P2P sending recovered {"peer": "better-week"}
@@ -73,7 +83,7 @@ func TestAddResult(t *testing.T) {
 	// This test triggers concurrent Sender.addResult() calls for a single peer,
 	// mixing failures and successes such that the hysteresis path is exercised.
 	// It fails on panics or, when executed with `-race`, on data races.
-	ctx := context.Background()
+	ctx := log.WithLogger(context.Background(), zap.NewNop()) // Discard the many state change logs.
 	failure := errors.New("failure")
 
 	sender := new(Sender)
