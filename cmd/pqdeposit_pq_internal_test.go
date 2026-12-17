@@ -1,0 +1,460 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build pq
+
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+	"github.com/obolnetwork/charon/testutil"
+)
+
+// readOneOffOutput returns the only output file under dir/sub.
+func readOneOffOutput(t *testing.T, dir, sub string) []byte {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(dir, sub, "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	b, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+
+	return b
+}
+
+func requireNoOutput(t *testing.T, dir string) {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
+	require.NoError(t, err)
+	require.Empty(t, files)
+}
+
+// localConfig is the all-shares-on-one-machine config with operators ops.
+func (f pqDepFixture) localConfig(t *testing.T, ops ...int) pqDepositConfig {
+	t.Helper()
+
+	cfg := f.config(t, 0)
+	cfg.Offline = true
+	cfg.Keystores = nil
+
+	for _, op := range ops {
+		cfg.Keystores = append(cfg.Keystores, f.keystore(op))
+	}
+
+	return cfg
+}
+
+// rhoFile computes the round-1 value of the vector key at leaf from the shares of operators 0, 1 and 2 with scratch
+// records, as the key ceremony is to precompute it, and writes it as a --rho-file.
+func (f pqDepFixture) rhoFile(t *testing.T, kind string, leaf uint32) string {
+	t.Helper()
+
+	lock := f.lock(t)
+
+	shares, err := loadOneOffShares(f.localConfig(t, 0, 1, 2), lock)
+	require.NoError(t, err)
+
+	quorum := []int{0, 1, 2}
+	ctxt := pqdv.Round1Context(shares[0].XMSS, oneOffDutyCode(kind), uint64(leaf), 0)
+
+	var round1 [][pqdv.ShareSize]byte
+
+	for _, s := range shares {
+		s.Records = filepath.Join(t.TempDir(), "r")
+		signer, err := openOneOffSigner(s, true)
+		require.NoError(t, err)
+
+		share, err := signer.Round1(leaf, quorum, ctxt)
+		require.NoError(t, err)
+		signer.Close()
+
+		round1 = append(round1, share)
+	}
+
+	comb, err := openOneOffCombiner(shares[0].Pin, shares[0].Cache)
+	require.NoError(t, err)
+
+	defer comb.Close()
+
+	rho, err := comb.CombineRound1(leaf, quorum, round1)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "one_off_rho.json")
+	b, err := json.Marshal(map[string]map[string]string{hx(shares[0].XMSS[:]): {strconv.FormatUint(uint64(leaf), 10): hx(rho[:])}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, b, 0o600))
+
+	return path
+}
+
+// prepare writes the request of cfg's message with the precomputed round-1 value into dir.
+func (f pqDepFixture) prepare(t *testing.T, cfg pqDepositConfig, dir string) string {
+	t.Helper()
+
+	leaf := dvlayout.PreregistrationLeaf
+	if cfg.Message == regKindRegistration {
+		leaf = dvlayout.PoPLeaf
+	}
+
+	cfg.RequestFile = filepath.Join(dir, "request.json")
+	cfg.RhoFile = f.rhoFile(t, cfg.Message, leaf)
+	require.NoError(t, runPQDepositPrepare(t.Context(), cfg))
+
+	return cfg.RequestFile
+}
+
+// signRequest signs the request with operator op's share, its records fresh on first use.
+func (f pqDepFixture) signRequest(t *testing.T, op int, request, partials string, api pqOneOffAPI) error {
+	t.Helper()
+
+	cfg := f.config(t, op)
+	cfg.RequestFile = request
+	cfg.PartialsDir = partials
+	cfg.Offline = api == nil
+	cfg.Unsafe = !dirExists(f.records(op)) // A share that never signed has no records yet: see the PR's open questions.
+	cfg.newAPI = func(string, time.Duration) (pqOneOffAPI, error) { return api, nil }
+
+	return runPQDepositSign(t.Context(), cfg)
+}
+
+func dirExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// fakeOneOffAPI stores posted partials by lock and request hash.
+type fakeOneOffAPI struct {
+	mu       sync.Mutex
+	partials map[string][]oneOffPartial
+}
+
+func (a *fakeOneOffAPI) PostOneOffPartial(_ context.Context, lockHash string, p oneOffPartial) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.partials == nil {
+		a.partials = make(map[string][]oneOffPartial)
+	}
+
+	a.partials[lockHash+p.RequestHash] = append(a.partials[lockHash+p.RequestHash], p)
+
+	return nil
+}
+
+func (a *fakeOneOffAPI) GetOneOffPartials(_ context.Context, lockHash, requestHash string) ([]oneOffPartial, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.partials[lockHash+requestHash], nil
+}
+
+// TestOneOffLocalRegistrationVector signs the EIP-8483 proof of possession of the vector key with three shares on one
+// machine. The output is the committed vector that ethstaker-deposit-cli and the sys-asm#62 contract accept, so the
+// one-off round-1 context changes nothing in the signature. A second sign from the records is identical; another BLS
+// key is another message at leaf 0 and is refused.
+func TestOneOffLocalRegistrationVector(t *testing.T) {
+	f := newPQDepFixture(t)
+
+	cfg := f.localConfig(t, 0, 1, 2)
+	cfg.Message = regKindRegistration
+	cfg.BLSPubkeys = []string{regVectorBLSHex}
+	cfg.Unsafe = true // A key that never signed: no records yet.
+	require.NoError(t, runPQDepositSign(t.Context(), cfg))
+
+	first := readOneOffOutput(t, cfg.OutputDir, "pq_registrations")
+
+	var entries []regEntry
+	require.NoError(t, json.Unmarshal(first, &entries))
+	require.Len(t, entries, 1)
+
+	entries[0].CharonVersion = ""
+	testutil.RequireGoldenJSON(t, entries, testutil.WithFilename("pqregistration/vector.json"))
+
+	for op := range 3 {
+		require.FileExists(t, filepath.Join(f.records(op), oneOffRecordFile))
+		require.FileExists(t, filepath.Join(f.records(op), oneOffSidecarFile))
+	}
+
+	// From the records, without the override: the same file.
+	cfg.Unsafe = false
+	cfg.OutputDir = t.TempDir()
+	require.NoError(t, runPQDepositSign(t.Context(), cfg))
+	require.Equal(t, first, readOneOffOutput(t, cfg.OutputDir, "pq_registrations"))
+
+	// All four shares: every share signs and records, the output is the same.
+	all := f.localConfig(t, 0, 1, 2, 3)
+	all.Message, all.BLSPubkeys, all.Unsafe = cfg.Message, cfg.BLSPubkeys, true // Operator 3 has no records yet.
+	require.NoError(t, runPQDepositSign(t.Context(), all))
+	require.Equal(t, first, readOneOffOutput(t, all.OutputDir, "pq_registrations"))
+
+	sc, ok, err := readOneOffSidecar(f.records(3))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, sc.Signed, "0")
+
+	// Another BLS key: another message at leaf 0.
+	cfg.OutputDir = t.TempDir()
+	cfg.BLSPubkeys = []string{"0x" + "8" + regVectorBLSHex[3:]}
+	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "already signed another message at this one-off leaf")
+	requireNoOutput(t, cfg.OutputDir)
+}
+
+// TestOneOffLevelsByteIdentical signs the same preregistration three ways, on separate copies of the key: all shares
+// on one machine (operators 0, 1, 2); files between cold machines (operators 1, 2, 3, signer-only without the cache,
+// so another quorum); and through the Obol API (operators 0, 1, 2). The output files are byte for byte the same.
+func TestOneOffLevelsByteIdentical(t *testing.T) {
+	// Level 1: all shares on one machine.
+	fa := newPQDepFixture(t)
+	cfgA := fa.localConfig(t, 0, 1, 2)
+	cfgA.Unsafe = true
+	require.NoError(t, runPQDepositSign(t.Context(), cfgA))
+
+	local := readOneOffOutput(t, cfgA.OutputDir, "deposit_registrations")
+
+	var entries []regEntry
+	require.NoError(t, json.Unmarshal(local, &entries))
+	require.Len(t, entries, 1)
+	require.Equal(t, "0x02"+zeros(22)+"000000000000000000000000000000000000dead", entries[0].WithdrawalCredentials)
+
+	// Level 3, files.
+	fb := newPQDepFixture(t)
+	exchange := t.TempDir()
+	request := fb.prepare(t, fb.config(t, 0), exchange)
+
+	var req oneOffRequest
+
+	b, err := os.ReadFile(request)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &req))
+	require.NotEmpty(t, req.Entries[0].Rho)
+	require.NotEmpty(t, req.Entries[0].CommitmentProof)
+
+	for op := 1; op <= 3; op++ {
+		require.NoError(t, os.Remove(filepath.Join(fb.valDir(op), "cache.ssz"))) // Cold machines without the cache.
+		require.NoError(t, fb.signRequest(t, op, request, exchange, nil))
+		require.FileExists(t, filepath.Join(exchange, "partial-"+strconv.Itoa(op)+".json"))
+	}
+
+	combine := fb.config(t, 0)
+	combine.RequestFile = request
+	require.NoError(t, runPQDepositCombine(t.Context(), combine))
+	require.Equal(t, local, readOneOffOutput(t, combine.OutputDir, "deposit_registrations"))
+
+	// A re-sign of the same request from the records is allowed, without the override.
+	require.NoError(t, fb.signRequest(t, 1, request, t.TempDir(), nil))
+
+	// The registration through files, signer-only, gives the committed vector too.
+	fd := newPQDepFixture(t)
+	reg := fd.config(t, 0)
+	reg.Message, reg.BLSPubkeys = regKindRegistration, []string{regVectorBLSHex}
+	regExchange := t.TempDir()
+	regRequest := fd.prepare(t, reg, regExchange)
+
+	for op := 1; op <= 3; op++ {
+		require.NoError(t, os.Remove(filepath.Join(fd.valDir(op), "cache.ssz")))
+		require.NoError(t, fd.signRequest(t, op, regRequest, regExchange, nil))
+	}
+
+	regCombine := fd.config(t, 0)
+	regCombine.RequestFile = regRequest
+	require.NoError(t, runPQDepositCombine(t.Context(), regCombine))
+
+	var regEntries []regEntry
+	require.NoError(t, json.Unmarshal(readOneOffOutput(t, regCombine.OutputDir, "pq_registrations"), &regEntries))
+	regEntries[0].CharonVersion = ""
+	testutil.RequireGoldenJSON(t, regEntries, testutil.WithFilename("pqregistration/vector.json"))
+
+	// Level 3, Obol API.
+	fc := newPQDepFixture(t)
+	api := new(fakeOneOffAPI)
+	request = fc.prepare(t, fc.config(t, 0), t.TempDir())
+
+	for op := range 3 {
+		require.NoError(t, fc.signRequest(t, op, request, "", api))
+	}
+
+	fetch := fc.config(t, 3)
+	fetch.RequestFile = request
+	fetch.newAPI = func(string, time.Duration) (pqOneOffAPI, error) { return api, nil }
+	require.NoError(t, runPQDepositFetch(t.Context(), fetch))
+	require.Equal(t, local, readOneOffOutput(t, fetch.OutputDir, "deposit_registrations"))
+}
+
+// TestOneOffRecordRefusals refuses to sign without a one-off record, with one bound to another chain, with records
+// held by a running signer, and a second preregistration binding; none writes output.
+func TestOneOffRecordRefusals(t *testing.T) {
+	f := newPQDepFixture(t)
+	cfg := f.localConfig(t, 0, 1, 2)
+
+	// No records: refused without the override.
+	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "no one-off record next to the key share")
+	require.NoDirExists(t, f.records(0))
+	requireNoOutput(t, cfg.OutputDir)
+
+	cfg.Unsafe = true
+	require.NoError(t, runPQDepositSign(t.Context(), cfg))
+
+	cfg.Unsafe = false
+
+	// A sidecar bound to another chain.
+	sidecar := filepath.Join(f.records(1), oneOffSidecarFile)
+	orig, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+
+	var sc oneOffSidecar
+	require.NoError(t, json.Unmarshal(orig, &sc))
+	sc.ForkVersion = "0x00000000"
+	b, err := json.Marshal(sc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(sidecar, b, 0o600))
+
+	cfg.OutputDir = t.TempDir()
+	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "bound to another key, operator or chain")
+	requireNoOutput(t, cfg.OutputDir)
+	require.NoError(t, os.WriteFile(sidecar, orig, 0o600))
+
+	// A record of another operator in the share's place.
+	rec0 := filepath.Join(f.records(0), oneOffRecordFile)
+	rec0Orig, err := os.ReadFile(rec0)
+	require.NoError(t, err)
+	rec1, err := os.ReadFile(filepath.Join(f.records(1), oneOffRecordFile))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(rec0, rec1, 0o600))
+	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "one-off record is of another operator")
+	require.NoError(t, os.WriteFile(rec0, rec0Orig, 0o600))
+
+	// Records held by a running signer: not even the override lifts it.
+	shares, err := loadOneOffShares(f.localConfig(t, 0), f.lock(t))
+	require.NoError(t, err)
+
+	running, err := openOneOffSigner(shares[0], false)
+	require.NoError(t, err)
+
+	held := cfg
+	held.Unsafe = true
+	held.OutputDir = t.TempDir()
+	require.ErrorContains(t, runPQDepositSign(t.Context(), held), "a running signer holds")
+	requireNoOutput(t, held.OutputDir)
+	running.Close()
+
+	// Another binding at leaf 1: refused by the sidecar, and by the tlxmss leaf records under the override.
+	cfg.OutputDir = t.TempDir()
+	cfg.WithdrawalAddrs = []string{"0x000000000000000000000000000000000000bEEF"}
+	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "re-bind is not supported")
+
+	for op := range 3 {
+		require.NoError(t, os.Remove(filepath.Join(f.records(op), oneOffSidecarFile)))
+	}
+
+	cfg.Unsafe = true
+	require.ErrorIs(t, runPQDepositSign(t.Context(), cfg), pqdv.ErrRefused)
+	requireNoOutput(t, cfg.OutputDir)
+}
+
+// TestOneOffTamperedRequest refuses a request with a wrong round-1 value or commitment proof before anything is signed
+// or recorded, and combine refuses partials of another request and an incomplete quorum.
+func TestOneOffTamperedRequest(t *testing.T) {
+	f := newPQDepFixture(t)
+	exchange := t.TempDir()
+	request := f.prepare(t, f.config(t, 0), exchange)
+
+	b, err := os.ReadFile(request)
+	require.NoError(t, err)
+
+	var req oneOffRequest
+	require.NoError(t, json.Unmarshal(b, &req))
+
+	write := func(edit func(*oneOffRequest)) string {
+		r := req
+		r.Entries = append([]oneOffEntry(nil), req.Entries...)
+		edit(&r)
+
+		b, err := json.Marshal(r)
+		require.NoError(t, err)
+
+		path := filepath.Join(t.TempDir(), "request.json")
+		require.NoError(t, os.WriteFile(path, b, 0o600))
+
+		return path
+	}
+
+	flip := func(s string) string { // Flips the last hex digit.
+		last := s[len(s)-1]
+		if last == '0' {
+			return s[:len(s)-1] + "1"
+		}
+
+		return s[:len(s)-1] + "0"
+	}
+
+	// A wrong rho, with the cache (operator 1) and signer-only (operator 2).
+	require.NoError(t, os.Remove(filepath.Join(f.valDir(2), "cache.ssz")))
+
+	badRho := write(func(r *oneOffRequest) { r.Entries[0].Rho = flip(r.Entries[0].Rho) })
+	badProof := write(func(r *oneOffRequest) { r.Entries[0].CommitmentProof = flip(r.Entries[0].CommitmentProof) })
+
+	for _, op := range []int{1, 2} {
+		partials := t.TempDir()
+		require.ErrorContains(t, f.signRequest(t, op, badRho, partials, nil), "does not match its commitment")
+		require.NoFileExists(t, filepath.Join(partials, "partial-"+strconv.Itoa(op)+".json"))
+		sc, ok, err := readOneOffSidecar(f.records(op))
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Empty(t, sc.Signed) // Bound at provisioning; nothing signed.
+	}
+
+	// The records are provisioned now: a second wrong rho leaves the one-off record byte for byte as it was.
+	rec := filepath.Join(f.records(1), oneOffRecordFile)
+	before, err := os.ReadFile(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, f.signRequest(t, 1, badRho, t.TempDir(), nil), "does not match its commitment")
+	after, err := os.ReadFile(rec)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	partials := t.TempDir()
+	require.ErrorContains(t, f.signRequest(t, 2, badProof, partials, nil), "does not give the cache root")
+	require.NoFileExists(t, filepath.Join(partials, "partial-2.json"))
+
+	// The genuine request still signs.
+	for op := range 2 {
+		require.NoError(t, f.signRequest(t, op, request, exchange, nil))
+	}
+
+	combine := f.config(t, 0)
+	combine.RequestFile = request
+	require.ErrorContains(t, runPQDepositCombine(t.Context(), combine), "no complete quorum")
+
+	require.NoError(t, f.signRequest(t, 2, request, exchange, nil))
+
+	// A partial of another request.
+	p1 := filepath.Join(exchange, "partial-1.json")
+	pb, err := os.ReadFile(p1)
+	require.NoError(t, err)
+
+	var p oneOffPartial
+	require.NoError(t, json.Unmarshal(pb, &p))
+	p.RequestHash = flip(p.RequestHash)
+	other, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p1, other, 0o600))
+	require.ErrorContains(t, runPQDepositCombine(t.Context(), combine), "another request")
+	requireNoOutput(t, combine.OutputDir)
+
+	require.NoError(t, os.WriteFile(p1, pb, 0o600))
+	require.NoError(t, runPQDepositCombine(t.Context(), combine))
+}
