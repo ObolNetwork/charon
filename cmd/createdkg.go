@@ -79,13 +79,9 @@ func newCreateDKGCmd(runFunc func(context.Context, createDKGConfig) error) *cobr
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
 
 		if thresholdPresent {
-			if config.Threshold < minThreshold {
-				return errors.New("threshold below minimum", z.Int("threshold", config.Threshold), z.Int("min", minThreshold))
-			}
-
-			if config.Threshold > len(config.OperatorENRs) {
-				return errors.New("threshold exceeds number of nodes",
-					z.Int("threshold", config.Threshold), z.Int("nodes", len(config.OperatorENRs)))
+			err := cluster.ValidateThreshold(config.Threshold, max(len(config.OperatorENRs), len(config.OperatorsAddresses)))
+			if err != nil {
+				return err
 			}
 		}
 
