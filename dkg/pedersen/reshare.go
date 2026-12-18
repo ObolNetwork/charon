@@ -302,6 +302,14 @@ func RunReshareDKG(ctx context.Context, config *Config, board *Board, shares []s
 					return nil, errors.Wrap(kdkgResult.Error, "pedersen reshare protocol failed", z.Bool("thisIsOldNode", thisIsOldNode))
 				}
 
+				// Charon reshares require every peer and do not use kyber's justification mechanism,
+				// so a justification means the ceremony cannot complete as required even if kyber
+				// reported success. Checked after the kyber error above so a genuine protocol
+				// failure keeps its diagnostic message.
+				if board.JustificationOccurred() {
+					return nil, errors.New("pedersen reshare aborted, justifications are not supported, re-run the ceremony")
+				}
+
 				newShare, err := processKey(ctx, config, board, kdkgResult.Result.Key)
 				if err != nil {
 					return nil, errors.Wrap(err, "process pedersen reshare key")
