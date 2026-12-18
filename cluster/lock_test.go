@@ -439,7 +439,7 @@ func TestVerifyLockRejectsInvalidSignatureLengths(t *testing.T) {
 }
 
 func TestVerifyLockDepositData(t *testing.T) {
-	for _, version := range []string{v1_6, v1_7, v1_8, v1_9, v1_10, v1_11} {
+	for _, version := range []string{v1_6, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12} {
 		t.Run(version, func(t *testing.T) {
 			lock, _, _ := newLockWithDepositsForT(t, version, false)
 			require.NotEmpty(t, lock.Validators[0].PartialDepositData)

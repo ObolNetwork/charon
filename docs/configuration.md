@@ -87,7 +87,13 @@ on how an individual `distributed_validator` looks like.
 ### Cluster Config Change Log
 
 The following is the historical change log of the cluster config:
-- `v1.10.0` **default**:
+- `v1.12.0` **default**:
+  - Added the `builders` list to the cluster definition, which contains the URLs of the builders of the cluster's initial proposer config.
+  - Each builder only holds its `url`. No builders is written as `[]`.
+  - The initial proposer config takes its gas limit from `target_gas_limit`.
+- `v1.11.0`:
+  - Creator and operator signatures may be concatenated Safe multisig signatures.
+- `v1.10.0`:
   - Added the `target_gas_limit` field to cluster lock which contains the preferred target gas limit for transactions.
   - When not specified, the default value of `36000000` will be used.
   - Added the `compounding` flag to cluster lock which enables compounding rewards for validators by using 0x02 withdrawal credentials.
@@ -144,36 +150,33 @@ The file is a revisioned document, signed by the cluster operators:
 
 - **Revision 0** is unsigned. With no file, `charon run` writes revision 0 from the cluster lock, the builder registration
   overrides file (`--overrides-file`) for the fee recipients, falling back to the lock's,
-  and the `--proposer-config-*` seeding flags for the gas limit and builders. At revision 0 the file wins: seeding flags that differ
+  and the `--proposer-config-*` seeding flags for the gas limit and builders (the lock's own for a `v1.12.0` lock, see below). At revision 0 the file wins: seeding flags that differ
   from it only produce a warning naming `charon alpha proposer edit`. After the gloas fork charon also warns that an unsigned file is in use.
 - **Revision 1 and higher** carry the signatures of at least the cluster threshold of operators over the revision hash,
   made with their charon ENR keys and verified on start against the operator ENRs in the lock. Once the file is signed the seeding flags
   are disregarded, with a warning if flags you set explicitly differ from it.
 
-The first signed revision takes its gas limit and builders from the `--proposer-config-*` flags of `charon dkg` and
-`charon create cluster`, or from a seed file passed to either with `--proposer-config-seed-file` (a path or an HTTP URL), never both.
-`charon create dkg` writes the seed file as `proposer-config-seed.json` next to `cluster-definition.json` when given any
-`--proposer-config-*` flag, filling the ones left out with their defaults, so whoever creates the definition sends both files
-to every operator; with `--publish` only the definition is published, the seed file is still sent by hand. The seed's gas limit
-is `--proposer-config-gas-limit`, independent of the definition's `--target-gas-limit`, which only sets the gas limit of the
-builder registrations and is deprecated from the gloas fork onwards, when those are no longer sent. The file is the `version` and `default_config`
-of the proposer config file without a fee recipient, which always comes from the definition; the `builder` block is left out
-when there are no builders:
+The first signed revision is derived from the cluster definition, so operators pass nothing to `charon dkg`:
+
+- The fee recipients are the definition's.
+- The gas limit is the definition's `target_gas_limit` (`--target-gas-limit` of `charon create dkg` and `charon create cluster`),
+  or 200000000 for a definition older than `v1.10.0`.
+- The builders are the definition's `builders` (`--proposer-config-builder-urls` of `charon create dkg` and
+  `charon create cluster`), with `min_bid` 0, `builder_boost_factor` 100 and `max_execution_payment` 0. A definition older than
+  `v1.12.0` has no builders.
+
+Change any of these after the DKG with `charon alpha proposer edit`. A cluster definition holding builders looks like:
 
 ```json
 {
-  "version": "v1.0.0",
-  "default_config": {
-    "gas_limit": "200000000",
-    "builder": {
-      "min_bid": "0",
-      "builder_boost_factor": "100",
-      "max_execution_payment": "0",
-      "builders": [ { "url": "https://builder-a.example" }, { "url": "https://builder-b.example" } ]
-    }
-  }
+  "version": "v1.12.0",
+  "target_gas_limit": 200000000,
+  "builders": [ { "url": "https://builder-a.example" }, { "url": "https://builder-b.example" } ]
 }
 ```
+
+`charon run`'s `--proposer-config-*` seeding flags only seed revision 0 of a cluster whose lock is older than `v1.12.0`; a newer lock
+seeds it with its own gas limit and builders.
 
 On start, a file whose `lock_hash` belongs to another cluster stops charon. A file with invalid revision or signatures is logged as an error,
 raises `app_proposer_config_invalid` to 1 and is still used (the validator client reads it regardless). A file that cannot be loaded
@@ -224,7 +227,7 @@ To spare every operator retyping the same flags, one person creates a candidate 
 cluster definition every operator runs the DKG with. It needs the cluster lock and the proposer
 config file of any node, which must exist, but no node key, so the author need not be an operator, and it changes nothing. Every operator then
 runs `charon alpha proposer edit --candidate-proposer-config-file=candidate.json` (a path or an HTTP URL) in place of the change flags; operators passing the file and
-operators passing the equal flags agree. An existing file is not overwritten. The candidate proposer config file has the seed file's shape and is
+operators passing the equal flags agree. An existing file is not overwritten. The candidate proposer config file is the `version` and `default_config` of the proposer config file and is
 complete on its own: it adds the `lock_hash`, the `revision` it proposes, the default `fee_recipient` and a `proposer_config`
 keyed by DV public key (not by a node's public shares, as `proposer-config.json` is) for the validators with another fee
 recipient. Write it with `prepare` rather than by hand: a fee recipient left out is refused, not defaulted. A file for another
@@ -361,12 +364,12 @@ Flags:
       --private-key-file string                              The path to the charon enr private key file. (default ".charon/charon-enr-private-key")
       --private-key-file-lock[=true|false]                   Enables private key locking to prevent multiple instances using the same key.
       --proc-directory string                                Directory to look into in order to detect other stack components running on the host. Enabling this exports the command lines of detected validator clients to the monitoring endpoint and debug logs, with the values of secret-shaped flags redacted.
-      --proposer-config-builder-boost-factor uint            Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster. (default 100)
-      --proposer-config-builder-max-execution-payment uint   Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster.
-      --proposer-config-builder-min-bid uint                 Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster.
-      --proposer-config-builder-urls strings                 Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster.
+      --proposer-config-builder-boost-factor uint            Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster. (default 100)
+      --proposer-config-builder-max-execution-payment uint   Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
+      --proposer-config-builder-min-bid uint                 Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
+      --proposer-config-builder-urls strings                 Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
       --proposer-config-file string                          The path to the validator client proposer config file. Written from the cluster lock and the proposer-config seeding flags if absent, verified on start and reloaded when it changes otherwise. (default ".charon/vc-config/proposer-config.json")
-      --proposer-config-gas-limit uint                       Preferred target gas limit for proposed execution payloads from the gloas fork onwards. Seeds a new proposer config file only, disregarded once the cluster has a signed one. Must be identical on all nodes in the cluster. (default 200000000)
+      --proposer-config-gas-limit uint                       Preferred target gas limit for proposed execution payloads from the gloas fork onwards. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster. (default 200000000)
       --publish-address string                               The URL of the remote API for background fee recipient fetching. (default "https://api.obol.tech/v1")
       --publish-timeout duration                             Timeout for accessing the remote API. (default 5m0s)
       --simnet-beacon-mock[=true|false]                      Enables an internal mock beacon node for running a simnet.

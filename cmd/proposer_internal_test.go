@@ -45,7 +45,7 @@ func newProposerTestClusterWith(t *testing.T, feeRecipients ...string) string {
 		WithdrawalAddrs:   []string{proposerTestFeeRecipient, proposerTestFeeRecipient},
 		InsecureKeys:      true,
 	}
-	require.NoError(t, createClusterT(t.Context(), io.Discard, conf))
+	require.NoError(t, runCreateCluster(t.Context(), io.Discard, conf))
 
 	return dir
 }
@@ -225,7 +225,7 @@ func TestProposerList(t *testing.T) {
 		out := run(t, dir)
 		require.Regexp(t, `^Proposer config revision 1:0x[0-9a-f]{4}…[0-9a-f]{4}, 2 validators\n`, out)
 		require.Contains(t, out, ", 2 validators\n"+
-			"Default: fee recipient "+def+", gas limit 200000000\n"+
+			"Default: fee recipient "+def+", gas limit 36000000\n"+
 			"All validators use the default fee recipient.\n"+
 			"Builders: none\n")
 	})
