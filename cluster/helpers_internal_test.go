@@ -601,3 +601,47 @@ func TestUUID(t *testing.T) {
 		require.Equal(t, u.Variant(), uuid.RFC4122)
 	})
 }
+
+func TestValidateThreshold(t *testing.T) {
+	const (
+		exceeds = "threshold exceeds number of nodes"
+		half    = "threshold below minimum"
+	)
+
+	tests := []struct {
+		threshold int
+		nodes     int
+		errMsg    string
+	}{
+		{threshold: 2, nodes: 2},
+		{threshold: 2, nodes: 3},
+		{threshold: 3, nodes: 3},
+		{threshold: 3, nodes: 4},
+		{threshold: 3, nodes: 5},
+		{threshold: 4, nodes: 6},
+		{threshold: 7, nodes: 10},
+		{threshold: 1, nodes: 1, errMsg: half},
+		{threshold: 1, nodes: 2, errMsg: half},
+		{threshold: 0, nodes: 3, errMsg: half},
+		{threshold: -1, nodes: 3, errMsg: half},
+		{threshold: 0, nodes: 0, errMsg: half},
+		{threshold: 1, nodes: 3, errMsg: half},
+		{threshold: 2, nodes: 4, errMsg: half},
+		{threshold: 2, nodes: 5, errMsg: half},
+		{threshold: 3, nodes: 6, errMsg: half},
+		{threshold: 5, nodes: 10, errMsg: half},
+		{threshold: 4, nodes: 3, errMsg: exceeds},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%d_of_%d", tt.threshold, tt.nodes), func(t *testing.T) {
+			err := ValidateThreshold(tt.threshold, tt.nodes)
+			if tt.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
+}

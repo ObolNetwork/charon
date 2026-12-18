@@ -52,7 +52,6 @@ import (
 const (
 	defaultNetwork = "mainnet"
 	minNodes       = 3
-	minThreshold   = 2
 )
 
 type clusterConfig struct {
@@ -122,14 +121,7 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
 
 		if thresholdPresent {
-			if conf.Threshold < minThreshold {
-				return errors.New("threshold below minimum", z.Int("threshold", conf.Threshold), z.Int("min", minThreshold))
-			}
-
-			if conf.Threshold > conf.NumNodes {
-				return errors.New("threshold exceeds number of nodes",
-					z.Int("threshold", conf.Threshold), z.Int("nodes", conf.NumNodes))
-			}
+			return cluster.ValidateThreshold(conf.Threshold, conf.NumNodes)
 		}
 
 		return nil
@@ -1111,6 +1103,11 @@ func validateDef(ctx context.Context, keymanagerAddrs []string, def cluster.Defi
 		return errors.New("insufficient number of nodes", z.Int("num_nodes", len(def.Operators)), z.Int("min", minNodes))
 	}
 
+	err := cluster.ValidateThreshold(def.Threshold, len(def.Operators))
+	if err != nil {
+		return err
+	}
+
 	if len(keymanagerAddrs) > 0 && (len(keymanagerAddrs) != len(def.Operators)) {
 		return errors.New("number of keymanager addresses does not match number of operators", z.Int("expected", len(def.Operators)), z.Int("got", len(keymanagerAddrs)))
 	}
@@ -1125,7 +1122,7 @@ func validateDef(ctx context.Context, keymanagerAddrs []string, def cluster.Defi
 		return errors.New("name not provided")
 	}
 
-	err := def.VerifyHashes()
+	err = def.VerifyHashes()
 	if err != nil {
 		return err
 	}
