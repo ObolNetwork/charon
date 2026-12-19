@@ -175,7 +175,13 @@ func warnUnsignedProposerConfigDiffers(ctx context.Context, lock cluster.Lock, d
 		return
 	}
 
-	lines := proposerconfig.Diff(lock, doc.Config, want.Config)
+	// Normalised: a file listing the same builders in another order does not differ.
+	got, err := proposerconfig.Normalise(doc.Config)
+	if err != nil {
+		got = doc.Config
+	}
+
+	lines := proposerconfig.Diff(lock, got, want.Config)
 	if len(lines) == 0 {
 		return
 	}

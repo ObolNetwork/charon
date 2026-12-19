@@ -284,6 +284,25 @@ func TestNewProposerConfigServiceRevision0Drift(t *testing.T) {
 	})
 }
 
+// TestNewProposerConfigServiceUnsortedBuilders checks a file listing its builders unsorted, as an earlier version
+// wrote it, is served as it is and is no drift from flags listing the same builders.
+func TestNewProposerConfigServiceUnsortedBuilders(t *testing.T) {
+	f := newPCFixture(t)
+	f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://a.example.com", "https://b.example.com"}
+
+	fileBuilder := proposerconfig.Seed{BuilderURLs: f.conf.ProposerConfigSeed.BuilderURLs, BuilderBoostFactor: 100}.Builder()
+	slices.Reverse(fileBuilder.Builders)
+
+	want := f.doc(t, 0, proposerconfig.DefaultGasLimit, fileBuilder)
+	written := f.write(t, want)
+
+	doc, err := f.load(t, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://b.example.com", doc.Config.DefaultConfig.Builder.Builders[0].URL)
+	requireFile(t, f.path, written)
+	require.NotContains(t, f.logs.String(), "differs")
+}
+
 func TestNewProposerConfigServiceSigned(t *testing.T) {
 	f := newPCFixture(t)
 	f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://user:secret@a.example.com", "https://user:pa,ss@b.example.com"}
@@ -303,7 +322,7 @@ func TestNewProposerConfigServiceSigned(t *testing.T) {
 	// Only explicitly set flags are compared: the default gas limit differs from the file but is not reported.
 	logs := f.logs.String()
 	require.Equal(t, 1, strings.Count(logs, "level=warn"), logs)
-	require.Contains(t, logs, `flags="proposer-config-builder-urls: file none, flag https://a.example.com (redacted),https://b.example.com (redacted); proposer-config-builder-min-bid: file none, flag 0"`)
+	require.Contains(t, logs, `flags="proposer-config-builder-urls: file none, flag https://b.example.com (redacted),https://a.example.com (redacted); proposer-config-builder-min-bid: file none, flag 0"`)
 	require.NotContains(t, logs, "secret")
 	require.NotContains(t, logs, "pa,ss")
 	require.NotContains(t, logs, "proposer-config-gas-limit")
