@@ -165,6 +165,8 @@ The first signed revision is derived from the cluster definition, so operators p
   `charon create cluster`), with `min_bid` 0, `builder_boost_factor` 100 and `max_execution_payment` 0. A definition older than
   `v1.12.0` has no builders.
 
+Charon writes the builders sorted by URL to the proposer config file, so the order they are given in, by flag or in the definition, does not change the config.
+
 Change any of these after the DKG with `charon alpha proposer edit`. A cluster definition holding builders looks like:
 
 ```json
