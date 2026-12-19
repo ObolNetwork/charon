@@ -128,8 +128,12 @@ func TestApplyBuilderURLsCreatesBlock(t *testing.T) {
 		MinBid:              "0",
 		BuilderBoostFactor:  "100",
 		MaxExecutionPayment: "0",
-		Builders:            []BuilderEntry{{URL: "https://b2.example"}, {URL: "https://b1.example"}},
+		Builders:            []BuilderEntry{{URL: "https://b1.example"}, {URL: "https://b2.example"}}, // Sorted.
 	}, res.DefaultConfig.Builder)
+
+	// The same builders in another order are no change.
+	_, err = Apply(lock, res, Delta{BuilderURLs: []string{"https://b1.example", "https://b2.example"}})
+	require.ErrorIs(t, err, ErrNoChange)
 
 	// The edit command's flag is bare, unlike the run seeding flag.
 	_, err = Apply(lock, c, Delta{BuilderURLs: []string{"ftp://nope"}})
