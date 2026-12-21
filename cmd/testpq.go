@@ -20,7 +20,19 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 )
 
-const pqTestCategory = "pq"
+const (
+	pqTestCategory = "pq"
+	// pqMaxOperators is the largest cluster the test accepts.
+	pqMaxOperators = 10
+)
+
+// pqSpeed is the speed of this machine as one operator of a key ceremony, with its peers and the network not
+// limiting it.
+type pqSpeed struct {
+	LeavesPerSecond float64
+	// BytesPerLeaf is the traffic the operator sends to all its peers together for one leaf.
+	BytesPerLeaf float64
+}
 
 type testPQConfig struct {
 	testConfig
@@ -37,7 +49,7 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	cmd := &cobra.Command{
 		Use:   pqTestCategory,
 		Short: "Run post-quantum key ceremony tests",
-		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster. Experimental: the ceremony is simulated, no key is created.`,
+		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return mustOutputToFileOnQuiet(cmd)
@@ -52,15 +64,15 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	cmd.Flags().IntVar(&config.Operators, "operators", 0, "The number of operators in the cluster, instead of a definition or lock file.")
 	cmd.Flags().StringVar(&config.LockFile, "lock-file", ".charon/cluster-lock.json", "The path to the cluster lock file defining the distributed validator cluster.")
 	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL, instead of a lock file.")
-	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the simulated key ceremony for.")
+	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the key ceremony work for.")
 
 	cmd.MarkFlagsMutuallyExclusive("operators", "definition-file", "lock-file")
 
 	return cmd
 }
 
-func supportedPQTestCases() map[testCaseName]func(int, pqSimResult) testResult {
-	return map[testCaseName]func(int, pqSimResult) testResult{
+func supportedPQTestCases() map[testCaseName]func(int, pqSpeed) testResult {
+	return map[testCaseName]func(int, pqSpeed) testResult{
 		{name: "CeremonySpeed", order: 1}:  pqCeremonySpeedTest,
 		{name: "CeremonyUpload", order: 2}: pqCeremonyUploadTest,
 	}
@@ -83,6 +95,14 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 		return res, err
 	}
 
+	if operators < 2 || operators > pqMaxOperators {
+		return res, errors.New("unsupported number of operators", z.Int("operators", operators), z.Int("max", pqMaxOperators))
+	}
+
+	if !pqSupported {
+		return res, errors.New("charon is built without post-quantum support, build it with the pq build tag and the tlxmss library")
+	}
+
 	testCases := supportedPQTestCases()
 
 	queuedTests := filterTests(slices.Collect(maps.Keys(testCases)), cfg.testConfig)
@@ -97,10 +117,10 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 
 	startTime := time.Now()
 
-	log.Info(ctx, "Simulating the key ceremony...",
+	log.Info(ctx, "Running the key ceremony work of one operator...",
 		z.Int("operators", operators), z.Any("duration", cfg.Duration))
 
-	sim, err := runPQSim(timeoutCtx, operators, cfg.Duration)
+	speed, err := runPQCeremony(timeoutCtx, operators, cfg.Duration)
 
 	var results []testResult
 
@@ -110,7 +130,7 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 			continue
 		}
 
-		results = append(results, testCases[t](operators, sim))
+		results = append(results, testCases[t](operators, speed))
 	}
 
 	// No score: the speeds of a good, an average and a poor verdict are not decided yet.
@@ -135,6 +155,29 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 	}
 
 	return res, nil
+}
+
+// runPQCeremony returns the speed of measurePQCeremony, or an error once the context is done. The measurement cannot
+// be interrupted: it then ends on its own after the duration.
+func runPQCeremony(ctx context.Context, operators int, duration time.Duration) (pqSpeed, error) {
+	type outcome struct {
+		speed pqSpeed
+		err   error
+	}
+
+	done := make(chan outcome, 1)
+
+	go func() {
+		speed, err := measurePQCeremony(operators, duration)
+		done <- outcome{speed: speed, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return pqSpeed{}, errors.Wrap(ctx.Err(), "key ceremony test interrupted")
+	case o := <-done:
+		return o.speed, o.err
+	}
 }
 
 // loadPQOperators returns the number of operators of the flag, else of the definition file, else of the lock file.
@@ -169,19 +212,16 @@ func loadPQOperators(ctx context.Context, cfg testPQConfig) (int, error) {
 }
 
 // pqCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
-func pqCeremonySpeedTest(operators int, sim pqSimResult) testResult {
-	measurement := strconv.FormatFloat(sim.LeavesPerSecond, 'f', 1, 64) + " leaves/s with " +
+func pqCeremonySpeedTest(operators int, speed pqSpeed) testResult {
+	measurement := strconv.FormatFloat(speed.LeavesPerSecond, 'f', 1, 64) + " leaves/s with " +
 		strconv.Itoa(operators) + " operators"
-	if !sim.Measured {
-		measurement += " (extrapolated)"
-	}
 
 	return testResult{Name: "CeremonySpeed", Verdict: testVerdictOk, Measurement: measurement}
 }
 
 // pqCeremonyUploadTest reports the upload speed the operator needs to sustain the speed of pqCeremonySpeedTest.
-func pqCeremonyUploadTest(_ int, sim pqSimResult) testResult {
-	mbps := sim.LeavesPerSecond * sim.BytesPerLeaf * 8 / 1e6
+func pqCeremonyUploadTest(_ int, speed pqSpeed) testResult {
+	mbps := speed.LeavesPerSecond * speed.BytesPerLeaf * 8 / 1e6
 
 	return testResult{
 		Name:        "CeremonyUpload",
