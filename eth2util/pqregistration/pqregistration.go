@@ -7,15 +7,13 @@
 //     sweep_threshold (2, little-endian ETH) ‖ a 2,264-byte leanXMSS proof of possession, 2,394 bytes;
 //   - the EIP-8483 consolidation (consensus-specs #5987): bls_pubkey (48) ‖ 32 zero bytes ‖ target_pubkey (48), 128
 //     bytes, with no proof of possession;
-//   - the EIP-8205 preregistration as consensus-specs pq-orbit adopts it: a binding of (xmss_pubkey,
-//     withdrawal_credentials, vrf_root) signed by the key. pq-orbit gives the request but neither the signing container
-//     nor the system contract's calldata, so both are provisional here (see PreregistrationMessage).
+//   - the EIP-8394 deposit, preregistration and finalization of a new validator, as ethereum/EIPs#12968 revises
+//     EIP-8394 (provisional: an open draft, see eip8394.go).
 //
 // It is free of cgo: signature verification is in core/pqdv (pq build tag).
 package pqregistration
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"math/big"
 
@@ -41,14 +39,12 @@ const (
 	RegistrationSize = BLSPubkeySize + PQDataSize + SweepThresholdSize + SignatureSize // 2,394
 	// ConsolidationSize is the calldata of an EIP-8483 consolidation (sys-asm#62 CONSOLIDATION_SIZE).
 	ConsolidationSize = BLSPubkeySize + 32 + BLSPubkeySize // 128
-	// PreregistrationSize is the calldata of an EIP-8205 preregistration under pq-orbit. Provisional: the request
-	// (ValidatorPreregistrationRequest) followed by the signature that the system contract verifies.
-	PreregistrationSize = XMSSPubkeySize + CredentialsSize + VRFRootSize + SignatureSize // 2,376
 
 	// PoPLeaf is the leaf of the proof of possession in charon's leaf layouts (eth2util/dvlayout). The contract accepts
 	// any leaf (EIPs#12923); ethstaker-deposit-cli and charon sign at leaf 0 only.
 	PoPLeaf = 0
-	// PreregistrationLeaf is the leaf of the preregistration in charon's leaf layouts, signed once.
+	// PreregistrationLeaf is the leaf of the deposit binding (the EIP-8394 deposit or preregistration message) in
+	// charon's leaf layouts, signed once per key.
 	PreregistrationLeaf = 1
 
 	// MinSweepThreshold and MaxSweepThreshold bound a non-zero sweep threshold in whole ETH (EIP-8148): 0 sets none.
@@ -68,9 +64,6 @@ var VerifySelector = [4]byte{0xfa, 0x09, 0xdd, 0x53}
 
 // PoPDomain is keccak256("leanXMSS registration proof of possession v1").
 var PoPDomain = [32]byte(crypto.Keccak256([]byte("leanXMSS registration proof of possession v1")))
-
-// DomainPreregistration is the EIP-8205 domain type, fork-agnostic (computed with the genesis fork version).
-var DomainPreregistration = [4]byte{0x11, 0x00, 0x00, 0x00}
 
 // PoPMessage returns the 40-byte message of an EIP-8483 proof of possession: keccak256(PoPDomain ‖ uint256(chainID) ‖
 // blsPubkey ‖ xmssPubkey) followed by 8 zero bytes (m1).
@@ -230,62 +223,6 @@ func VerifierCalldata(xmssPubkey [XMSSPubkeySize]byte, msg [MessageSize]byte, si
 	return out
 }
 
-// PreregistrationMessage returns the 40-byte message of an EIP-8205 preregistration under pq-orbit. Provisional:
-// pq-orbit names the request (ValidatorPreregistrationRequest: pubkey, withdrawal_credentials, vrf_root) and says the
-// system contract verifies that the key signed the binding, but pins neither the signing container nor the domain. This
-// takes the obvious analogue of the eip8205 feature spec, with the pq-orbit signing root:
-//
-//	compute_signing_root(ValidatorPreregistration(pubkey: XMSSPubkey, withdrawal_credentials: Bytes32,
-//	    vrf_root: VRFRoot), compute_domain(DOMAIN_PREREGISTRATION, GENESIS_FORK_VERSION, genesis_validators_root))
-//
-// padded with 8 zero bytes to the 40 bytes leanXMSS signs.
-func PreregistrationMessage(xmssPubkey [XMSSPubkeySize]byte, credentials [CredentialsSize]byte, vrfRoot [VRFRootSize]byte,
-	genesisForkVersion [4]byte, genesisValidatorsRoot [32]byte,
-) [MessageSize]byte {
-	objectRoot := merkleize(bytesRoot(xmssPubkey[:]), credentials, bytesRoot(vrfRoot[:]))
-	domain := ComputeDomain(DomainPreregistration, genesisForkVersion, genesisValidatorsRoot)
-	signingRoot := sha256.Sum256(append(objectRoot[:], domain[:]...))
-
-	var msg [MessageSize]byte
-	copy(msg[:], signingRoot[:])
-
-	return msg
-}
-
-// PreregistrationCalldata returns the calldata of an EIP-8205 preregistration under pq-orbit. Provisional:
-// xmss_pubkey ‖ withdrawal_credentials ‖ vrf_root ‖ signature, the request in SSZ order and then the signature.
-func PreregistrationCalldata(xmssPubkey [XMSSPubkeySize]byte, credentials [CredentialsSize]byte, vrfRoot [VRFRootSize]byte, sig []byte) ([]byte, error) {
-	if _, err := LeafIndex(sig); err != nil {
-		return nil, err
-	}
-
-	if credentials[0] != 0x01 && credentials[0] != 0x02 {
-		return nil, errors.New("pq-orbit deposits need 0x01 or 0x02 withdrawal credentials", z.Int("prefix", int(credentials[0])))
-	}
-
-	out := make([]byte, 0, PreregistrationSize)
-	out = append(out, xmssPubkey[:]...)
-	out = append(out, credentials[:]...)
-	out = append(out, vrfRoot[:]...)
-	out = append(out, sig...)
-
-	return out, nil
-}
-
-// ComputeDomain returns the consensus compute_domain of a domain type, fork version and genesis validators root.
-func ComputeDomain(domainType [4]byte, forkVersion [4]byte, genesisValidatorsRoot [32]byte) [32]byte {
-	var version [32]byte
-	copy(version[:], forkVersion[:])
-
-	forkDataRoot := sha256.Sum256(append(version[:], genesisValidatorsRoot[:]...))
-
-	var domain [32]byte
-	copy(domain[:4], domainType[:])
-	copy(domain[4:], forkDataRoot[:28])
-
-	return domain
-}
-
 // ExecutionCredentials returns the 32-byte withdrawal credentials of prefix (0x01 or 0x02) and an execution address.
 func ExecutionCredentials(prefix byte, address [20]byte) ([CredentialsSize]byte, error) {
 	if prefix != 0x01 && prefix != 0x02 {
@@ -298,23 +235,6 @@ func ExecutionCredentials(prefix byte, address [20]byte) ([CredentialsSize]byte,
 	copy(c[12:], address[:])
 
 	return c, nil
-}
-
-// bytesRoot returns the SSZ hash_tree_root of a fixed-size byte vector of 33 to 64 bytes: two chunks, the second
-// zero-padded.
-func bytesRoot(b []byte) [32]byte {
-	var chunks [64]byte
-	copy(chunks[:], b)
-
-	return sha256.Sum256(chunks[:])
-}
-
-// merkleize returns the SSZ root of three chunks, padded to four.
-func merkleize(a, b, c [32]byte) [32]byte {
-	left := sha256.Sum256(append(a[:], b[:]...))
-	right := sha256.Sum256(append(c[:], make([]byte, 32)...))
-
-	return sha256.Sum256(append(left[:], right[:]...))
 }
 
 func isZero(b []byte) bool {

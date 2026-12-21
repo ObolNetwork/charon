@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"testing"
 
-	dynssz "github.com/pk910/dynamic-ssz"
 	"github.com/stretchr/testify/require"
 
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
@@ -122,29 +121,7 @@ func TestVerifierCalldata(t *testing.T) {
 	require.Equal(t, sigAt(0), cd[0xc4:0xc4+2264])
 }
 
-// prereg is the provisional signing container, hashed by dynamic-ssz as a cross-check of the hand-written root.
-type prereg struct {
-	Pubkey      []byte `ssz-size:"40"`
-	Credentials []byte `ssz-size:"32"`
-	VRFRoot     []byte `ssz-size:"40"`
-}
-
-type forkData struct {
-	CurrentVersion        []byte `ssz-size:"4"`
-	GenesisValidatorsRoot []byte `ssz-size:"32"`
-}
-
-type signingData struct {
-	ObjectRoot []byte `ssz-size:"32"`
-	Domain     []byte `ssz-size:"32"`
-}
-
-func TestPreregistrationMessage(t *testing.T) {
-	xmss := [40]byte{0x11, 39: 0x12}
-	vrf := [40]byte{0x21, 39: 0x22}
-	gvr := [32]byte{0x31}
-	fv := [4]byte{0x10, 0x00, 0x09, 0x10}
-
+func TestExecutionCredentials(t *testing.T) {
 	creds, err := pqreg.ExecutionCredentials(0x02, [20]byte{0x41})
 	require.NoError(t, err)
 	require.Equal(t, byte(0x02), creds[0])
@@ -152,32 +129,19 @@ func TestPreregistrationMessage(t *testing.T) {
 
 	_, err = pqreg.ExecutionCredentials(0x00, [20]byte{})
 	require.Error(t, err)
+}
 
-	msg := pqreg.PreregistrationMessage(xmss, creds, vrf, fv, gvr)
-	require.Equal(t, make([]byte, 8), msg[32:])
+func TestFormatLeafIndex(t *testing.T) {
+	sig := sigAt(1)
 
-	root := func(v any) [32]byte {
-		r, err := dynssz.GetGlobalDynSsz().HashTreeRoot(v)
-		require.NoError(t, err)
-
-		return r
-	}
-
-	objectRoot := root(&prereg{Pubkey: xmss[:], Credentials: creds[:], VRFRoot: vrf[:]})
-	forkRoot := root(&forkData{CurrentVersion: fv[:], GenesisValidatorsRoot: gvr[:]})
-	domain := append(append([]byte{}, pqreg.DomainPreregistration[:]...), forkRoot[:28]...)
-	require.Equal(t, pqreg.ComputeDomain(pqreg.DomainPreregistration, fv, gvr), [32]byte(domain))
-
-	signingRoot := root(&signingData{ObjectRoot: objectRoot[:], Domain: domain})
-	require.Equal(t, signingRoot[:], msg[:32])
-
-	cd, err := pqreg.PreregistrationCalldata(xmss, creds, vrf, sigAt(1))
+	leaf, err := pqreg.FormatLeanVM.LeafIndex(sig)
 	require.NoError(t, err)
-	require.Len(t, cd, 2376)
-	require.Equal(t, xmss[:], cd[:40])
-	require.Equal(t, creds[:], cd[40:72])
-	require.Equal(t, vrf[:], cd[72:112])
+	require.Equal(t, uint32(1), leaf)
 
-	_, err = pqreg.PreregistrationCalldata(xmss, [32]byte{}, vrf, sigAt(1))
+	leaf, err = pqreg.FormatLeanXMSSSpec.LeafIndex(sig)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1<<24), leaf, "big-endian")
+
+	_, err = pqreg.ParseFormat("other")
 	require.Error(t, err)
 }

@@ -179,6 +179,8 @@ type regEL struct {
 	revert       string
 	fee          *big.Int
 	verifierSays string
+	keyWord      string // eth_getStorageAt of the EIP-8394 registry.
+	capacity     int64
 	calls        atomic.Int32
 }
 
@@ -223,6 +225,12 @@ func (m *regEL) handler(t *testing.T) http.HandlerFunc {
 			}
 		case "eth_getBalance":
 			result("0x" + m.balance.Text(16))
+		case "eth_getStorageAt":
+			if m.keyWord == "" {
+				result("0x" + strings.Repeat("0", 64))
+			} else {
+				result(m.keyWord)
+			}
 		case "eth_call", "eth_estimateGas":
 			var tx map[string]string
 			require.NoError(t, json.Unmarshal(req.Params[0], &tx))
@@ -233,6 +241,10 @@ func (m *regEL) handler(t *testing.T) http.HandlerFunc {
 			case tx["data"] == "0x":
 				w := make([]byte, 32)
 				m.fee.FillBytes(w)
+				result("0x" + hex.EncodeToString(w))
+			case tx["data"] == "0x04":
+				w := make([]byte, 32)
+				big.NewInt(m.capacity).FillBytes(w)
 				result("0x" + hex.EncodeToString(w))
 			case m.revert != "":
 				rpcErr(m.revert)
@@ -270,6 +282,7 @@ func newRegEL() *regEL {
 		senderCode:   "0x",
 		balance:      big.NewInt(1e18),
 		fee:          pqreg.FeeWei,
+		capacity:     32,
 		verifierSays: "0x" + strings.Repeat("0", 63) + "1",
 	}
 }
@@ -508,33 +521,185 @@ func TestRegistrationConsolidationAndWrite(t *testing.T) {
 	require.Contains(t, entries[0], "charon_version")
 }
 
-func TestRegistrationPreregistration(t *testing.T) {
+// fakeDepositSig is a stand-in signature at leaf 1; the tests that use it leave out SignatureVerify.
+func fakeDepositSig() string {
+	sig := bytes.Repeat([]byte{0xaa}, pqreg.SignatureSize)
+	copy(sig, []byte{1, 0, 0, 0})
+
+	return "0x" + hex.EncodeToString(sig)
+}
+
+func TestRegistrationDeposit(t *testing.T) {
 	e := loadRegVector(t)
 
-	res, err := runTestRegistration(t.Context(), io.Discard, testRegistrationConfig{
+	base := testRegistrationConfig{
 		Quiet: true, Timeout: time.Minute,
-		Request:               regKindPreregistration,
-		XMSSPubkey:            e.XMSSPubkey,
-		VRFRoot:               e.VRFRoot,
-		WithdrawalHex:         regTestSender,
-		CredsPrefix:           "0x02",
-		GenesisForkVersion:    "0x10000910",
-		GenesisValidatorsRoot: "0x" + strings.Repeat("21", 32),
-	})
+		Request:         regKindDeposit,
+		XMSSPubkey:      e.XMSSPubkey,
+		VRFRoot:         e.VRFRoot,
+		WithdrawalHex:   regTestSender,
+		CredsPrefix:     "0x02",
+		ChainID:         31337,
+		Network:         "devnet",
+		AmountETH:       32,
+		SweepETH:        2048,
+		Format:          string(pqreg.PinnedFormat),
+		DepositContract: regTestContract,
+	}
+
+	// No signature: the message is computed, nothing is signed.
+	res, err := runTestRegistration(t.Context(), io.Discard, base)
 	require.NoError(t, err)
 	require.Equal(t, testVerdictOk, findResult(t, res, "KeyMaterial").Verdict)
-	require.Equal(t, "provisional format", findResult(t, res, "KeyMaterial").Measurement)
-	// No signature: the message is computed, nothing is signed.
 	require.Equal(t, testVerdictSkipped, findResult(t, res, "Signature").Verdict)
 
-	// --sign-pop never signs a preregistration.
+	// No contract address: it is signed, so there is no message.
+	noContract := base
+	noContract.DepositContract = ""
+	res, err = runTestRegistration(t.Context(), io.Discard, noContract)
+	require.NoError(t, err)
+	require.Equal(t, testVerdictFail, findResult(t, res, "KeyMaterial").Verdict)
+
+	// --sign-pop never signs a deposit binding.
 	_, err = runTestRegistration(t.Context(), io.Discard, testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute,
-		Request:    regKindPreregistration,
-		SignPoP:    true,
-		RecordsDir: t.TempDir(),
+		Quiet: true, Timeout: time.Minute, Request: regKindDeposit, SignPoP: true, RecordsDir: t.TempDir(),
+		Format: string(pqreg.PinnedFormat),
 	})
 	require.ErrorContains(t, err, "never signed here")
+
+	el := newRegEL()
+	srv := httptest.NewServer(el.handler(t))
+	t.Cleanup(srv.Close)
+
+	signed := base
+	signed.Signature = fakeDepositSig()
+	signed.ExecutionEndpoint = srv.URL
+	signed.WriteDir = t.TempDir()
+	signed.TestCases = []string{"KeyMaterial", "ChainID", "Signature", "Calldata", "RegistrationFile", "ELContract", "ELFee", "ELSender", "ELSimulate", "ELKeyRegistry", "CLValidator"}
+
+	res, err = runTestRegistration(t.Context(), io.Discard, signed)
+	require.NoError(t, err)
+
+	for _, name := range []string{"ChainID", "Signature", "Calldata", "ELContract", "ELFee", "ELSimulate", "ELKeyRegistry"} {
+		r := findResult(t, res, name)
+		require.Equal(t, testVerdictOk, r.Verdict, "%s: %v", name, r.Error)
+	}
+
+	require.Equal(t, "deposit 2393 B, preregister 2385 B, finalize 129 B", findResult(t, res, "Calldata").Measurement)
+	require.Equal(t, "no fee, capacity 32", findResult(t, res, "ELFee").Measurement)
+	require.Equal(t, "preregister 120000 gas", findResult(t, res, "ELSimulate").Measurement)
+	require.Equal(t, "unused", findResult(t, res, "ELKeyRegistry").Measurement)
+	require.Equal(t, testVerdictSkipped, findResult(t, res, "ELSender").Verdict)
+	require.Equal(t, testVerdictSkipped, findResult(t, res, "CLValidator").Verdict)
+
+	files, err := filepath.Glob(filepath.Join(signed.WriteDir, "deposits", "deposit_data-*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	var entries []depositEntry
+
+	b, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &entries))
+	require.Len(t, entries, 1)
+	require.Equal(t, uint64(2048_000_000_000), entries[0].SweepThreshold)
+	require.Equal(t, uint64(32_000_000_000), entries[0].Amount)
+	require.Equal(t, "leanvm-0.24", entries[0].LeanXMSSFormat)
+
+	// The file checks on its own, entry by entry.
+	fromFile := testRegistrationConfig{
+		Quiet: true, Timeout: time.Minute, Request: regKindDeposit, CheckFile: files[0], Format: string(pqreg.PinnedFormat),
+		TestCases: []string{"KeyMaterial", "Signature", "Calldata", "RegistrationFile"},
+	}
+	res, err = runTestRegistration(t.Context(), io.Discard, fromFile)
+	require.NoError(t, err)
+
+	for _, name := range fromFile.TestCases {
+		r := findResult(t, res, name)
+		require.Equal(t, testVerdictOk, r.Verdict, "%s: %v", name, r.Error)
+	}
+
+	// A tampered calldata in the file fails.
+	entries[0].FinalizeCalldata = entries[0].FinalizeCalldata[:len(entries[0].FinalizeCalldata)-2] + "ff"
+	tampered := filepath.Join(t.TempDir(), "deposit_data.json")
+	b, err = json.Marshal(entries)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tampered, b, 0o600))
+
+	fromFile.CheckFile = tampered
+	res, err = runTestRegistration(t.Context(), io.Discard, fromFile)
+	require.NoError(t, err)
+	require.Equal(t, testVerdictFail, findResult(t, res, "Calldata").Verdict)
+
+	// A signature at another leaf works on chain, but is not charon's layout.
+	other := signed
+	other.WriteDir = ""
+	other.Signature = "0x07" + fakeDepositSig()[4:]
+	res, err = runTestRegistration(t.Context(), io.Discard, other)
+	require.NoError(t, err)
+	require.Equal(t, testVerdictAvg, findResult(t, res, "Signature").Verdict)
+
+	// The lean-xmss spec format reads the leaf index big-endian.
+	spec := other
+	spec.Format = string(pqreg.FormatLeanXMSSSpec)
+	spec.Signature = "0x00000001" + fakeDepositSig()[10:]
+	res, err = runTestRegistration(t.Context(), io.Discard, spec)
+	require.NoError(t, err)
+	require.Equal(t, testVerdictOk, findResult(t, res, "Signature").Verdict)
+}
+
+// TestRegistrationDepositKeyRegistry reads the three states of the key's registry word.
+func TestRegistrationDepositKeyRegistry(t *testing.T) {
+	e := loadRegVector(t)
+
+	el := newRegEL()
+	srv := httptest.NewServer(el.handler(t))
+	t.Cleanup(srv.Close)
+
+	cfg := testRegistrationConfig{
+		Quiet: true, Timeout: time.Minute,
+		Request: regKindDeposit, XMSSPubkey: e.XMSSPubkey, VRFRoot: e.VRFRoot, WithdrawalHex: regTestSender,
+		CredsPrefix: "0x02", ChainID: 31337, AmountETH: 32, Format: string(pqreg.PinnedFormat),
+		DepositContract: regTestContract, ExecutionEndpoint: srv.URL, Signature: fakeDepositSig(),
+		TestCases: []string{"ELSimulate", "ELKeyRegistry"},
+	}
+
+	run := func(word string) (testResult, testResult) {
+		t.Helper()
+
+		el.keyWord = word
+		res, err := runTestRegistration(t.Context(), io.Discard, cfg)
+		require.NoError(t, err)
+
+		return findResult(t, res, "ELKeyRegistry"), findResult(t, res, "ELSimulate")
+	}
+
+	reg, sim := run("0x" + strings.Repeat("0", 63) + "1")
+	require.Equal(t, testVerdictFail, reg.Verdict, "occupied")
+	require.Contains(t, reg.Suggestion, "top-up")
+	require.Equal(t, testVerdictSkipped, sim.Verdict)
+
+	reg, _ = run("0x" + strings.Repeat("ab", 32))
+	require.Equal(t, testVerdictFail, reg.Verdict, "preregistered with another binding")
+
+	// The commitment of this binding.
+	var xmss, vrf [40]byte
+	copy(xmss[:], mustHex(t, e.XMSSPubkey))
+	copy(vrf[:], mustHex(t, e.VRFRoot))
+
+	var addr [20]byte
+	copy(addr[:], mustHex(t, regTestSender))
+
+	creds, err := pqreg.ExecutionCredentials(0x02, addr)
+	require.NoError(t, err)
+
+	digest, err := pqreg.Eip8394Digest(big.NewInt(31337), [20]byte(mustHex(t, regTestContract)), pqreg.Eip8394Deposit{XMSSPubkey: xmss, VRFMaterial: vrf, Credentials: creds})
+	require.NoError(t, err)
+
+	reg, _ = run("0x" + hex.EncodeToString(digest[:]))
+	require.Equal(t, testVerdictOk, reg.Verdict)
+	require.Equal(t, "preregistered with this binding", reg.Measurement)
+	require.Contains(t, reg.Suggestion, "finalize")
 }
 
 func TestRegistrationBench(t *testing.T) {
@@ -605,43 +770,6 @@ func TestRegistrationPublishAndOutput(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body.Bytes(), &posted))
 	require.Equal(t, registrationCategory, posted.Data.Registration.CategoryName)
 	require.Empty(t, posted.Data.Infra.CategoryName)
-}
-
-func TestRegistrationPreregistrationState(t *testing.T) {
-	e := loadRegVector(t)
-
-	r := &regRequest{Kind: regKindPreregistration, XMSSPubkey: [40]byte(mustHex(t, e.XMSSPubkey)), VRFRoot: [40]byte(mustHex(t, e.VRFRoot))}
-	r.Credentials[0] = 0x02
-
-	type prereg = struct {
-		Pubkey                string `json:"pubkey"`
-		WithdrawalCredentials string `json:"withdrawal_credentials"`
-		VRFRoot               string `json:"vrf_root"`
-		ExpiryEpoch           string `json:"expiry_epoch"`
-	}
-
-	hx := func(b []byte) string { return "0x" + hex.EncodeToString(b) }
-	base := testResult{Name: "CLRegistrationState"}
-
-	empty := []prereg{}
-
-	require.Equal(t, testVerdictSkipped, regPreregistrationState(base, regState{}, r).Verdict, "not pq-orbit")
-	require.Equal(t, "not preregistered", regPreregistrationState(base, regState{Preregistrations: &empty}, r).Measurement)
-
-	same := []prereg{{Pubkey: e.XMSSPubkey, WithdrawalCredentials: hx(r.Credentials[:]), VRFRoot: e.VRFRoot, ExpiryEpoch: "9000"}}
-	got := regPreregistrationState(base, regState{Preregistrations: &same}, r)
-	require.Equal(t, testVerdictOk, got.Verdict)
-	require.Contains(t, got.Suggestion, "do not resend")
-
-	other := []prereg{{Pubkey: e.XMSSPubkey, WithdrawalCredentials: hx(make([]byte, 32)), VRFRoot: e.VRFRoot, ExpiryEpoch: "9000"}}
-	require.Equal(t, testVerdictFail, regPreregistrationState(base, regState{Preregistrations: &other}, r).Verdict)
-
-	st := regState{Preregistrations: &empty}
-	st.PendingDeposits = append(st.PendingDeposits, struct {
-		Pubkey                string `json:"pubkey"`
-		WithdrawalCredentials string `json:"withdrawal_credentials"`
-	}{Pubkey: "0x0000000000000000" + strings.TrimPrefix(e.XMSSPubkey, "0x")})
-	require.Equal(t, testVerdictFail, regPreregistrationState(base, st, r).Verdict, "pending deposit")
 }
 
 // TestRegistrationFromLocks takes the BLS key and withdrawal address from a v1 lock and the leanXMSS key and VRF root
