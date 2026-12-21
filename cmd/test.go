@@ -107,6 +107,8 @@ func listTestCases(cmd *cobra.Command) []string {
 		testCaseNames = slices.Collect(maps.Keys(supportedMEVTestCases()))
 	case infraTestCategory:
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
+	case pqTestCategory:
+		testCaseNames = slices.Collect(maps.Keys(supportedPQTestCases()))
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
@@ -222,6 +224,7 @@ type allCategoriesResult struct {
 	Validator testCategoryResult `json:"validator_client"`
 	MEV       testCategoryResult `json:"mev"`
 	Infra     testCategoryResult `json:"infra"`
+	PQ        testCategoryResult `json:"pq,omitzero"`
 }
 
 // hash returns the hash root of the JSON-encoded result.
@@ -354,6 +357,8 @@ func writeResultToFile(res testCategoryResult, path string) error {
 		file.MEV = res
 	case infraTestCategory:
 		file.Infra = res
+	case pqTestCategory:
+		file.PQ = res
 	default:
 		return errors.New("unknown category", z.Str("category", res.CategoryName))
 	}
