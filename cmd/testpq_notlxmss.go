@@ -14,5 +14,5 @@ import (
 const pqSupported = false
 
 func measurePQCeremony(int, time.Duration) (pqSpeed, error) {
-	return pqSpeed{}, errors.New("charon is built without the pq build tag")
+	return pqSpeed{}, errors.New(pqUnsupportedMsg)
 }

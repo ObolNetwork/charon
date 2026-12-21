@@ -36,6 +36,10 @@ func measurePQCeremony(operators int, duration time.Duration) (pqSpeed, error) {
 		reason        [512]C.char
 	)
 
+	if operators < pqMinOperators || operators > pqMaxOperators || duration <= 0 {
+		return pqSpeed{}, errors.New("invalid dry run", z.Int("operators", operators), z.Any("duration", duration))
+	}
+
 	code := C.tlxmss_dkg_dry_run(C.uint32_t(operators), 0, C.uint64_t(duration.Milliseconds()),
 		&leaves, &bytes, &reason[0], C.size_t(len(reason)))
 	if code != 0 {

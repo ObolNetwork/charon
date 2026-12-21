@@ -22,9 +22,17 @@ import (
 
 const (
 	pqTestCategory = "pq"
-	// pqMaxOperators is the largest cluster the test accepts.
+	// pqMinOperators and pqMaxOperators are the smallest and the largest cluster the test accepts.
+	pqMinOperators = 2
 	pqMaxOperators = 10
+
+	pqUnsupportedMsg = "charon is built without post-quantum support, build it with the pq build tag and the tlxmss library"
 )
+
+func errPQOperators(operators int) error {
+	return errors.New("unsupported number of operators",
+		z.Int("operators", operators), z.Int("min", pqMinOperators), z.Int("max", pqMaxOperators))
+}
 
 // pqSpeed is the speed of this machine as one operator of a key ceremony, with its peers and the network not
 // limiting it.
@@ -52,6 +60,11 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			// Zero operators stand for no flag, so a zero from the flag is refused here.
+			if cmd.Flags().Changed("operators") && config.Operators == 0 {
+				return errPQOperators(config.Operators)
+			}
+
 			return mustOutputToFileOnQuiet(cmd)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -81,12 +94,17 @@ func supportedPQTestCases() map[testCaseName]func(int, pqSpeed) testResult {
 func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCategoryResult, err error) {
 	log.Info(ctx, "Starting post-quantum key ceremony test")
 
+	if !pqSupported {
+		return res, errors.New(pqUnsupportedMsg)
+	}
+
 	if cfg.Publish {
 		return res, errors.New("publishing the post-quantum test results is not supported yet")
 	}
 
-	if cfg.Duration > cfg.Timeout {
-		return res, errors.New("the duration is longer than the timeout",
+	// The test ends the batches it is in, so it takes longer than the duration.
+	if cfg.Duration <= 0 || cfg.Duration >= cfg.Timeout {
+		return res, errors.New("the duration must be positive and shorter than the timeout",
 			z.Any("duration", cfg.Duration), z.Any("timeout", cfg.Timeout))
 	}
 
@@ -95,12 +113,8 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 		return res, err
 	}
 
-	if operators < 2 || operators > pqMaxOperators {
-		return res, errors.New("unsupported number of operators", z.Int("operators", operators), z.Int("max", pqMaxOperators))
-	}
-
-	if !pqSupported {
-		return res, errors.New("charon is built without post-quantum support, build it with the pq build tag and the tlxmss library")
+	if operators < pqMinOperators || operators > pqMaxOperators {
+		return res, errPQOperators(operators)
 	}
 
 	testCases := supportedPQTestCases()
@@ -188,12 +202,7 @@ func loadPQOperators(ctx context.Context, cfg testPQConfig) (int, error) {
 	}
 
 	if cfg.DefinitionFile != "" {
-		def, err := loadDefinition(ctx, cfg.DefinitionFile, "")
-		if err != nil {
-			return 0, errors.Wrap(err, "read definition file", z.Str("path", cfg.DefinitionFile))
-		}
-
-		return len(def.Operators), nil
+		return loadPQDefinitionOperators(ctx, cfg.DefinitionFile)
 	}
 
 	f, err := os.ReadFile(cfg.LockFile)
@@ -209,6 +218,33 @@ func loadPQOperators(ctx context.Context, cfg testPQConfig) (int, error) {
 	}
 
 	return len(lock.Operators), nil
+}
+
+// loadPQDefinitionOperators returns the number of operators of the definition at the path or URL. It does not verify
+// the definition, so one that its operators have not signed yet is fine.
+func loadPQDefinitionOperators(ctx context.Context, file string) (int, error) {
+	var def cluster.Definition
+
+	if validURI(file) {
+		var err error
+
+		def, err = cluster.FetchDefinition(ctx, file)
+		if err != nil {
+			return 0, errors.Wrap(err, "fetch definition", z.Str("url", file))
+		}
+	} else {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return 0, errors.Wrap(err, "read definition file", z.Str("path", file))
+		}
+
+		err = json.Unmarshal(b, &def)
+		if err != nil {
+			return 0, errors.Wrap(err, "unmarshal definition json", z.Str("path", file))
+		}
+	}
+
+	return len(def.Operators), nil
 }
 
 // pqCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
