@@ -249,6 +249,7 @@ func FlagValues(s Settings) map[string][]string {
 	}
 
 	b := flattenBuilder(s.Builder)
+	slices.Sort(b.urls) // The order the same builders are listed in is no difference.
 	vals["proposer-config-builder-urls"] = b.urls
 	vals["proposer-config-builder-min-bid"] = []string{b.minBid}
 	vals["proposer-config-builder-boost-factor"] = []string{b.boostFactor}
@@ -263,15 +264,10 @@ func (s Seed) Builder() *Builder {
 		return nil
 	}
 
-	entries := make([]BuilderEntry, 0, len(s.BuilderURLs))
-	for _, u := range s.BuilderURLs {
-		entries = append(entries, BuilderEntry{URL: u})
-	}
-
 	return &Builder{
 		MinBid:              strconv.FormatUint(s.BuilderMinBid, 10),
 		BuilderBoostFactor:  strconv.FormatUint(s.BuilderBoostFactor, 10),
 		MaxExecutionPayment: strconv.FormatUint(s.BuilderMaxExecutionPayment, 10),
-		Builders:            entries,
+		Builders:            builderEntries(s.BuilderURLs),
 	}
 }
