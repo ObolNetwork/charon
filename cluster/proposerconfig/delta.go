@@ -166,11 +166,11 @@ func applyBuilder(b *Builder, d Delta) (*Builder, error) {
 			return nil, err
 		}
 
-		res.Builders = make([]BuilderEntry, 0, len(d.BuilderURLs))
-		for _, u := range d.BuilderURLs {
-			res.Builders = append(res.Builders, BuilderEntry{URL: u})
-		}
+		res.Builders = builderEntries(d.BuilderURLs)
 	}
+
+	// Sorted even when the URLs are unchanged, so that bases listing them in another order give the same result.
+	sortBuilderEntries(res.Builders)
 
 	if d.BuilderMinBid != nil {
 		res.MinBid = strconv.FormatUint(*d.BuilderMinBid, 10)

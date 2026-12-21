@@ -258,6 +258,26 @@ func TestConfigAgreementNormalisesAddresses(t *testing.T) {
 	}
 }
 
+func TestConfigAgreementBuilderOrder(t *testing.T) {
+	newConfig := func(urls ...string) *proposerconfig.Config {
+		builder := &proposerconfig.Builder{MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0"}
+		for _, u := range urls {
+			builder.Builders = append(builder.Builders, proposerconfig.BuilderEntry{URL: u})
+		}
+
+		return &proposerconfig.Config{DefaultConfig: proposerconfig.Settings{FeeRecipient: testFeeAddr, GasLimit: "1", Builder: builder}}
+	}
+
+	a := newConfig("https://b.example", "https://a.example")
+	b := newConfig("https://a.example", "https://b.example")
+
+	results, errs := runAgreement(t, cluster.Lock{}, []*proposerconfig.Config{a, b, a})
+	for i, err := range errs {
+		require.NoError(t, err)
+		require.Equal(t, b.DefaultConfig.Builder, results[i].DefaultConfig.Builder) // Sorted.
+	}
+}
+
 func TestConfigAgreementHostileConfig(t *testing.T) {
 	lock, _, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)))
 	a := testProposerConfig(t, lock, proposerconfig.DefaultGasLimit)
