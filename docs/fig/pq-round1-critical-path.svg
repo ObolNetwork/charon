@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 482" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="Critical path of a PQ attestation duty: round-1 randomness on COMMIT versus in duty-fetch headers">
+<rect width="980" height="482" fill="#ffffff"/>
+<text x="490.0" y="30" text-anchor="middle" font-size="19" font-weight="700" fill="#0b0b0b">A PQ attestation duty: where round 1 sits on the critical path</text>
+<text x="490.0" y="52" text-anchor="middle" font-size="13" fill="#52514e">Illustrative timings at 35–70 ms cluster RTT. The attestation is due at 3 s (Gloas, 2500 bps). Time from slot start.</text>
+<line x1="170" y1="410" x2="940.0" y2="410" stroke="#52514e" stroke-width="1.5"/>
+<line x1="170" y1="406" x2="170" y2="414" stroke="#52514e"/><text x="170" y="430" text-anchor="middle" font-size="12" fill="#52514e">0 s</text>
+<line x1="280.0" y1="406" x2="280.0" y2="414" stroke="#52514e"/><text x="280.0" y="430" text-anchor="middle" font-size="12" fill="#52514e">0.5 s</text>
+<line x1="390" y1="406" x2="390" y2="414" stroke="#52514e"/><text x="390" y="430" text-anchor="middle" font-size="12" fill="#52514e">1 s</text>
+<line x1="500.0" y1="406" x2="500.0" y2="414" stroke="#52514e"/><text x="500.0" y="430" text-anchor="middle" font-size="12" fill="#52514e">1.5 s</text>
+<line x1="610" y1="406" x2="610" y2="414" stroke="#52514e"/><text x="610" y="430" text-anchor="middle" font-size="12" fill="#52514e">2 s</text>
+<line x1="720.0" y1="406" x2="720.0" y2="414" stroke="#52514e"/><text x="720.0" y="430" text-anchor="middle" font-size="12" fill="#52514e">2.5 s</text>
+<line x1="830" y1="406" x2="830" y2="414" stroke="#52514e"/><text x="830" y="430" text-anchor="middle" font-size="12" fill="#52514e">3 s</text>
+<line x1="940.0" y1="406" x2="940.0" y2="414" stroke="#52514e"/><text x="940.0" y="430" text-anchor="middle" font-size="12" fill="#52514e">3.5 s</text>
+<line x1="830" y1="72" x2="830" y2="410" stroke="#c0392b" stroke-width="2" stroke-dasharray="6 4"/><text x="824" y="86" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">attestation due</text>
+<text x="16" y="126" font-size="14" font-weight="700" fill="#0b0b0b">A. Round 1 on COMMIT</text><text x="16" y="143" font-size="12" fill="#52514e">baseline: the hot path</text>
+<rect x="170.0" y="110" width="220.0" height="30" rx="4" fill="#d9e4df" stroke="#ffffff" stroke-width="1.5"/>
+<text x="280.0" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">1</text>
+<rect x="390.0" y="110" width="26.400000000000034" height="30" rx="4" fill="#2fe4ab" stroke="#ffffff" stroke-width="1.5"/>
+<text x="403.20000000000005" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">2</text>
+<rect x="416.40000000000003" y="110" width="28.599999999999966" height="30" rx="4" fill="#9fd8c4" stroke="#ffffff" stroke-width="1.5"/>
+<text x="430.70000000000005" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">3</text>
+<rect x="445.0" y="110" width="44.0" height="30" rx="4" fill="#c9d3ce" stroke="#ffffff" stroke-width="1.5"/>
+<text x="467.0" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">4</text>
+<rect x="489.0" y="110" width="11.0" height="30" rx="4" fill="#0f8a66" stroke="#ffffff" stroke-width="1.5"/>
+<text x="494.5" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">5</text>
+<text x="621.0" y="130" font-size="13" font-weight="700" fill="#0f8a66">published ≈ 1.5 s</text>
+<rect x="170" y="152" width="12" height="12" rx="2" fill="#d9e4df"/><text x="188" y="162" font-size="12" fill="#2b2b28">1. fetch and QBFT; the VC's shares ride COMMIT</text>
+<rect x="500" y="152" width="12" height="12" rx="2" fill="#2fe4ab"/><text x="518" y="162" font-size="12" fill="#2b2b28">2. ρ is ready: the VC fetches data and ρ</text>
+<rect x="170" y="169" width="12" height="12" rx="2" fill="#9fd8c4"/><text x="188" y="179" font-size="12" fill="#2b2b28">3. grind and sign round 2</text>
+<rect x="500" y="169" width="12" height="12" rx="2" fill="#c9d3ce"/><text x="518" y="179" font-size="12" fill="#2b2b28">4. partials exchanged</text>
+<rect x="170" y="186" width="12" height="12" rx="2" fill="#0f8a66"/><text x="188" y="196" font-size="12" fill="#2b2b28">5. combine and publish</text>
+<text x="16" y="271" font-size="14" font-weight="700" fill="#0b0b0b">B. Round 1 in fetch headers</text><text x="16" y="288" font-size="12" fill="#52514e">alternative</text>
+<rect x="170.0" y="255" width="220.0" height="30" rx="4" fill="#d9e4df" stroke="#ffffff" stroke-width="1.5"/>
+<text x="280.0" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">1</text>
+<rect x="390.0" y="255" width="22.0" height="30" rx="4" fill="#f5c26b" stroke="#ffffff" stroke-width="1.5"/>
+<text x="401.0" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">2</text>
+<rect x="412.0" y="255" width="77.0" height="30" rx="4" fill="#f0a04b" stroke="#ffffff" stroke-width="1.5"/>
+<text x="450.5" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">3</text>
+<rect x="489.0" y="255" width="28.600000000000023" height="30" rx="4" fill="#9fd8c4" stroke="#ffffff" stroke-width="1.5"/>
+<text x="503.3" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">4</text>
+<rect x="517.6" y="255" width="44.0" height="30" rx="4" fill="#c9d3ce" stroke="#ffffff" stroke-width="1.5"/>
+<text x="539.6" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">5</text>
+<rect x="561.6" y="255" width="11.0" height="30" rx="4" fill="#0f8a66" stroke="#ffffff" stroke-width="1.5"/>
+<text x="567.1" y="249" text-anchor="middle" font-size="11" font-weight="700" fill="#2b2b28">6</text>
+<text x="621.0" y="275" font-size="13" font-weight="700" fill="#0f8a66">published ≈ 1.8–2.1 s</text>
+<rect x="170" y="297" width="12" height="12" rx="2" fill="#d9e4df"/><text x="188" y="307" font-size="12" fill="#2b2b28">1. fetch and QBFT; nothing on COMMIT</text>
+<rect x="500" y="297" width="12" height="12" rx="2" fill="#f5c26b"/><text x="518" y="307" font-size="12" fill="#2b2b28">2. the VC's fetch carries its shares</text>
+<rect x="170" y="314" width="12" height="12" rx="2" fill="#f0a04b"/><text x="188" y="324" font-size="12" fill="#2b2b28">3. wait for t VCs, one p2p exchange, then ρ</text>
+<rect x="500" y="314" width="12" height="12" rx="2" fill="#9fd8c4"/><text x="518" y="324" font-size="12" fill="#2b2b28">4. grind and sign round 2</text>
+<rect x="170" y="331" width="12" height="12" rx="2" fill="#c9d3ce"/><text x="188" y="341" font-size="12" fill="#2b2b28">5. partials exchanged</text>
+<rect x="500" y="331" width="12" height="12" rx="2" fill="#0f8a66"/><text x="518" y="341" font-size="12" fill="#2b2b28">6. combine and publish</text>
+<text x="16" y="452" font-size="12" fill="#52514e">B adds one post-decision exchange and waits for a quorum of VCs to fetch: about 0.3–0.6 s of the slack.</text>
+<text x="16" y="470" font-size="12" fill="#52514e">In return there is no epoch-ahead POST, and ρ forms only after the decision.</text>
+</svg>

@@ -95,3 +95,18 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
 16. **Orbit membership is fixed one epoch ahead.** The attesting set of E + 1 is fixed at the start of E, so round 1
     at slot 20 of E sees it. At the fork the upgrade epoch and the next are drawn late, and their round 1 runs just
     in time or the duty is skipped.
+17. **Round 1 stays on QBFT COMMIT; carrying it in duty-fetch headers is a documented alternative.**
+    ![Critical path of a PQ attestation duty](fig/pq-round1-critical-path.svg)
+    - **The alternative:** the VC sends its round-1 shares as a request header on `GET attestation_data`. Charon
+      exchanges them after the decision, and returns ρ, the leaf, the quorums and the commitment proof in response
+      headers.
+    - **What it gains:**
+      - no epoch-ahead selections POST and no state carried between epochs, which makes it simpler for VC teams;
+      - ρ forms only after the decision, so there's no early-ρ question;
+      - headers stay small in pq-orbit, at about 3 signatures per slot for 100 validators.
+    - **What it costs:** one post-decision p2p exchange on the critical path, plus waiting for a quorum of VCs to have
+      fetched. That's about 0.3–0.6 s of the slot's slack, against the baseline's ρ being ready the moment the
+      decision lands.
+    - **Why it isn't the default:** we don't spend hot-path time we can avoid. Charon can serve both, since the
+      round-0 post-decision exchange already exists as the fallback. A VC may use the header path as its first
+      integration, and measuring both on the same duty traces is part of the first devnet trial.
