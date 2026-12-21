@@ -193,8 +193,11 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return errors.New("only v1.6.0 and newer cluster definition versions supported")
 	}
 
-	if err := checkThreshold(ctx, def.Threshold, len(def.Operators)); err != nil {
-		return err
+	// Only a new cluster's threshold is checked: an existing one keeps the threshold it was created with.
+	if conf.AppendConfig == nil {
+		if err := checkThreshold(ctx, def.Threshold, len(def.Operators)); err != nil {
+			return err
+		}
 	}
 
 	if err := validateKeymanagerFlags(ctx, conf.KeymanagerAddr, conf.KeymanagerAuthToken); err != nil {
@@ -1409,14 +1412,9 @@ func publishProposerConfig(ctx context.Context, publishAddr string, timeout time
 // checkThreshold returns an error if the threshold is out of bounds and
 // logs a warning if it differs from the recommended value for the number of operators.
 func checkThreshold(ctx context.Context, threshold, numOperators int) error {
-	const minThreshold = 2
-
-	if threshold < minThreshold {
-		return errors.New("threshold below minimum", z.Int("threshold", threshold), z.Int("min", minThreshold))
-	}
-
-	if threshold > numOperators {
-		return errors.New("threshold exceeds number of operators", z.Int("threshold", threshold), z.Int("operators", numOperators))
+	err := cluster.ValidateThreshold(threshold, numOperators)
+	if err != nil {
+		return err
 	}
 
 	if safe := cluster.Threshold(numOperators); threshold != safe {
