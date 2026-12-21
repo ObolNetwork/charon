@@ -110,6 +110,8 @@ func listTestCases(cmd *cobra.Command) []string {
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
 	case registrationCategory:
 		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationTestCases()))
+	case pqTestCategory:
+		testCaseNames = slices.Collect(maps.Keys(supportedPQTestCases()))
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
@@ -227,6 +229,7 @@ type allCategoriesResult struct {
 	Infra     testCategoryResult `json:"infra"`
 	// Registration is omitted when empty, so the results of the other suites hash as before.
 	Registration testCategoryResult `json:"pq_registration,omitzero"`
+	PQ           testCategoryResult `json:"pq,omitzero"`
 }
 
 // hash returns the hash root of the JSON-encoded result.
@@ -361,6 +364,8 @@ func writeResultToFile(res testCategoryResult, path string) error {
 		file.Infra = res
 	case registrationCategory:
 		file.Registration = res
+	case pqTestCategory:
+		file.PQ = res
 	default:
 		return errors.New("unknown category", z.Str("category", res.CategoryName))
 	}
