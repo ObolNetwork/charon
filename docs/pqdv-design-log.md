@@ -104,9 +104,11 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       - no epoch-ahead selections POST and no state carried between epochs, which makes it simpler for VC teams;
       - ρ forms only after the decision, so there's no early-ρ question;
       - headers stay small in pq-orbit, at about 3 signatures per slot for 100 validators.
-    - **What it costs:** one post-decision p2p exchange on the critical path, plus waiting for a quorum of VCs to have
-      fetched. That's about 0.3–0.6 s of the slot's slack, against the baseline's ρ being ready the moment the
-      decision lands.
+    - **What it costs:** since Gloas, charon starts attester consensus at slot start, so the decision usually lands
+      around 1 s, before VCs ask at about 3 s. On COMMIT, ρ is ready with the decision and served at once. In
+      headers, the shares arrive only with the VC's fetch, so the extra exchange (a quorum of VCs, one p2p round)
+      starts at about 3 s and lands on the publish time: about 0.4–0.7 s later, which gives back the head start
+      that starting at slot start buys.
     - **Why it isn't the default:** we don't spend hot-path time we can avoid. Charon can serve both, since the
       round-0 post-decision exchange already exists as the fallback. A VC may use the header path as its first
       integration, and measuring both on the same duty traces is part of the first devnet trial.
