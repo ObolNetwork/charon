@@ -1,0 +1,655 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package validatormock
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+
+	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+)
+
+// PQSigner is a VC's handle on one operator's leanXMSS key share: pqdv.Signer with the `pq` build tag.
+type PQSigner interface {
+	Index() int
+	Round1Share(leaf uint32, quorum []int, context [32]byte) ([pqdv.ShareSize]byte, error)
+	Round2Shares(leaf uint32, root [pqdv.RootSize]byte, quorum []int, rho [pqdv.ShareSize]byte) ([]byte, error)
+	AddProof(leaf uint32, proof pqdv.CommitmentProof) error
+}
+
+// PQKey is a DV of the VC: its validator index, its round-1 key context (the 40-byte group public key) and the share.
+type PQKey struct {
+	Index   eth2p0.ValidatorIndex
+	Context [pqdv.PublicKeySize]byte
+	Signer  PQSigner
+}
+
+// PQAttesterConfig configures RunPQAttester.
+type PQAttesterConfig struct {
+	// URL returns the base URL of charon's PQ validator API; it may change when charon restarts.
+	URL func() string
+	// Duties returns the attester duties of an epoch for the indices, as the VC's beacon node serves them: up to the
+	// next epoch, whose attesting set is fixed from the start of the current one.
+	Duties func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error)
+	// SigningRoot returns the 32-byte signing root of attestation data (DOMAIN_BEACON_ATTESTER).
+	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
+	Keys        []PQKey
+	Layout      dvlayout.Layout
+	Operators   int
+	Threshold   int
+	// Rounds is K of attester duties: the VC posts shares for rounds 0..K.
+	Rounds        int
+	Genesis       time.Time
+	SlotDuration  time.Duration
+	SlotsPerEpoch uint64
+	// AskOffset returns when the VC asks for attestation data after its slot start: the attestation due time
+	// (ATTESTATION_DUE_BPS_GLOAS, 2500 bps from gloas), core.SlotOffsetFunc of DutyAttester.
+	AskOffset func(slot uint64) time.Duration
+	// Deadline returns the duty's usefulness deadline (pqdv.DeadlineFunc): the VC gives up on a slot after it.
+	Deadline func(slot uint64) time.Time
+	// PostSlot is the slot of the epoch at which the VC posts the next epoch's round-1 shares; 0 is two thirds of the
+	// epoch (slot 21 of 32), after the next epoch's attesting set is fixed.
+	PostSlot uint64
+	// Report receives the outcome of every duty of the VC.
+	Report func(PQReport)
+	// Post receives the outcome of every round-1 post.
+	Post func(PQPost)
+}
+
+// PQReport is the outcome of one attestation duty of a PQ VC. The offsets are from the slot start.
+type PQReport struct {
+	Slot      uint64
+	Validator eth2p0.ValidatorIndex
+	Leaf      uint32
+	// Root is the signing root the VC opened its leaf for (zero if it opened nothing).
+	Root [32]byte
+	// Served is when attestation_data with the Eth-DV-Selections header was served, Submitted when the partials
+	// were accepted.
+	Asked, Served, Submitted time.Duration
+	// Quorums is the number of quorums signed; JustInTime is true if the VC posted round 0 after the selection had
+	// no rho.
+	Quorums    int
+	JustInTime bool
+	Err        error
+}
+
+// PQPost is the outcome of one round-1 post of a PQ VC.
+type PQPost struct {
+	Epoch   uint64
+	At      time.Time
+	Entries int
+	Proofs  int
+	Err     error
+}
+
+// RunPQAttester runs a PQ DV validator client's attester loop until the context is cancelled:
+//
+//   - at start, it posts the round-1 shares of its remaining duties of the current epoch, and of the next epoch if
+//     its post slot has passed;
+//   - at the post slot of every epoch, it fetches the next epoch's duties and posts their round-1 shares for rounds
+//     0..K to distributed_validator_selections, and gives each commitment proof of the reply to the signer;
+//   - for every duty, at the attestation due time it fetches attestation_data with the Eth-DV-Selections header,
+//     checks the header's signing root against the body, posts round 0 just in time for a selection without rho,
+//     runs round 2 for every listed quorum (refetching a missing commitment proof at most pqdv.ProofRefetchMax
+//     times) and submits the PQ partials to the attestation pool endpoint.
+func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
+	if conf.PostSlot == 0 {
+		conf.PostSlot = conf.SlotsPerEpoch * 2 / 3
+	}
+
+	vc := &pqVC{conf: conf, keys: make(map[eth2p0.ValidatorIndex]PQKey), duties: make(map[uint64][]*eth2v1.AttesterDuty), posted: make(map[uint64]bool)}
+	for _, k := range conf.Keys {
+		vc.keys[k.Index] = k
+	}
+
+	slot := vc.currentSlot()
+	epoch := slot / conf.SlotsPerEpoch
+
+	vc.post(ctx, epoch, slot)
+
+	if slot%conf.SlotsPerEpoch >= conf.PostSlot {
+		vc.post(ctx, epoch+1, slot)
+	}
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	for {
+		slot++
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(vc.slotStart(slot))):
+		}
+
+		if slot%conf.SlotsPerEpoch == conf.PostSlot {
+			wg.Go(func() { vc.post(ctx, slot/conf.SlotsPerEpoch+1, slot) })
+		}
+
+		wg.Go(func() { vc.attest(ctx, slot) })
+	}
+}
+
+type pqVC struct {
+	conf PQAttesterConfig
+	keys map[eth2p0.ValidatorIndex]PQKey
+
+	mu     sync.Mutex
+	duties map[uint64][]*eth2v1.AttesterDuty // By epoch.
+	posted map[uint64]bool
+}
+
+func (vc *pqVC) slotStart(slot uint64) time.Time {
+	return vc.conf.Genesis.Add(time.Duration(slot) * vc.conf.SlotDuration)
+}
+
+func (vc *pqVC) currentSlot() uint64 {
+	if time.Now().Before(vc.conf.Genesis) {
+		return 0
+	}
+
+	return uint64(time.Since(vc.conf.Genesis) / vc.conf.SlotDuration)
+}
+
+func (vc *pqVC) indices() []eth2p0.ValidatorIndex {
+	var resp []eth2p0.ValidatorIndex
+	for idx := range vc.keys {
+		resp = append(resp, idx)
+	}
+
+	slices.Sort(resp)
+
+	return resp
+}
+
+// epochDuties returns the VC's duties of an epoch, fetched once.
+func (vc *pqVC) epochDuties(ctx context.Context, epoch uint64) ([]*eth2v1.AttesterDuty, error) {
+	vc.mu.Lock()
+	duties, ok := vc.duties[epoch]
+	vc.mu.Unlock()
+
+	if ok {
+		return duties, nil
+	}
+
+	duties, err := vc.conf.Duties(ctx, eth2p0.Epoch(epoch), vc.indices())
+	if err != nil {
+		return nil, err
+	}
+
+	vc.mu.Lock()
+	defer vc.mu.Unlock()
+
+	vc.duties[epoch] = duties
+	delete(vc.duties, epoch-3)
+
+	return duties, nil
+}
+
+// entry returns the round-1 shares entry of a duty: round 0 alone, or rounds 0..K.
+func (vc *pqVC) entry(key PQKey, slot uint64, roundZeroOnly bool) (pqdv.SharesEntry, uint32, error) {
+	leaf, err := vc.conf.Layout.AttestationLeaf(slot / vc.conf.SlotsPerEpoch)
+	if err != nil {
+		return pqdv.SharesEntry{}, 0, err
+	}
+
+	e := pqdv.SharesEntry{
+		ValidatorIndex: strconv.FormatUint(uint64(key.Index), 10),
+		Duty:           "ATTESTATION",
+		Slot:           strconv.FormatUint(slot, 10),
+		LeafIndex:      strconv.FormatUint(uint64(leaf), 10),
+	}
+
+	rounds := vc.conf.Rounds
+	if roundZeroOnly {
+		rounds = 0
+	}
+
+	for r := 0; r <= rounds; r++ {
+		mask := pqdv.Round1Context(key.Context, pqdv.DutyAttestation, slot, uint32(r))
+
+		var b []byte
+
+		for _, set := range pqdv.Quorums(vc.conf.Operators, vc.conf.Threshold, key.Signer.Index()) {
+			share, err := key.Signer.Round1Share(leaf, pqdv.Members(set), mask)
+			if err != nil {
+				return pqdv.SharesEntry{}, 0, err
+			}
+
+			b = append(b, share[:]...)
+		}
+
+		e.RandomnessShares = append(e.RandomnessShares, "0x"+hex.EncodeToString(b))
+	}
+
+	return e, leaf, nil
+}
+
+// post posts the round-1 shares of the VC's duties of an epoch after the slot now, once per epoch.
+func (vc *pqVC) post(ctx context.Context, epoch, now uint64) {
+	vc.mu.Lock()
+	done := vc.posted[epoch]
+	vc.posted[epoch] = true
+	vc.mu.Unlock()
+
+	if done {
+		return
+	}
+
+	report := PQPost{Epoch: epoch, At: time.Now()}
+
+	defer func() {
+		if vc.conf.Post != nil {
+			vc.conf.Post(report)
+		}
+	}()
+
+	duties, err := vc.epochDuties(ctx, epoch)
+	if err != nil {
+		report.Err = err
+		return
+	}
+
+	var entries []pqdv.SharesEntry
+
+	for _, duty := range duties {
+		key, ok := vc.keys[duty.ValidatorIndex]
+		if !ok || uint64(duty.Slot) <= now {
+			continue
+		}
+
+		e, _, err := vc.entry(key, uint64(duty.Slot), false)
+		if err != nil {
+			report.Err = err
+			return
+		}
+
+		entries = append(entries, e)
+	}
+
+	report.Entries = len(entries)
+	if len(entries) == 0 {
+		return
+	}
+
+	report.Proofs, report.Err = vc.postShares(ctx, entries)
+}
+
+// postShares posts entries and gives the signer the commitment proof of each result that matches the entry at its
+// position. It returns the proofs added.
+func (vc *pqVC) postShares(ctx context.Context, entries []pqdv.SharesEntry) (int, error) {
+	body, err := json.Marshal(entries)
+	if err != nil {
+		return 0, errors.Wrap(err, "marshal entries")
+	}
+
+	status, resp, _, err := vc.do(ctx, http.MethodPost, "/eth/v1/validator/distributed_validator_selections", body)
+	if err != nil {
+		return 0, err
+	}
+
+	if status != http.StatusOK && status != http.StatusBadRequest {
+		return 0, errors.New("selections post failed", z.Int("status", status), z.Str("body", string(resp)))
+	}
+
+	var reply struct {
+		Data []pqdv.SharesResult `json:"data"`
+	}
+
+	if err := json.Unmarshal(resp, &reply); err != nil || len(reply.Data) != len(entries) {
+		return 0, errors.New("malformed selections reply", z.Str("body", string(resp)))
+	}
+
+	var proofs int
+
+	for i, res := range reply.Data {
+		if res.ValidatorIndex != entries[i].ValidatorIndex || res.LeafIndex != entries[i].LeafIndex {
+			continue
+		}
+
+		proof, ok, err := res.CommitmentProof()
+		if err != nil || !ok {
+			continue
+		}
+
+		idx, _ := strconv.ParseUint(res.ValidatorIndex, 10, 64)
+		leaf, _ := strconv.ParseUint(res.LeafIndex, 10, 32)
+
+		// A refused proof (unsolicited, or already held) is ignored; round 2 refetches a missing one.
+		if err := vc.keys[eth2p0.ValidatorIndex(idx)].Signer.AddProof(uint32(leaf), proof); err == nil {
+			proofs++
+		}
+	}
+
+	if status == http.StatusBadRequest {
+		return proofs, errors.New("some selections entries failed", z.Str("body", string(resp)))
+	}
+
+	return proofs, nil
+}
+
+// headerSelection is an entry of the Eth-DV-Selections header.
+type headerSelection struct {
+	ValidatorIndex string   `json:"validator_index"`
+	Leaf           string   `json:"leaf_index"`
+	Rho            *string  `json:"rho"`
+	Quorums        []string `json:"quorums"`
+}
+
+// attestationData fetches the attestation data of a slot and its selections by validator index, after checking the
+// header's signing root against the body.
+func (vc *pqVC) attestationData(ctx context.Context, slot uint64) (eth2p0.AttestationData, [32]byte, map[string]headerSelection, error) {
+	status, body, header, err := vc.do(ctx, http.MethodGet, fmt.Sprintf("/eth/v1/validator/attestation_data?slot=%d&committee_index=0", slot), nil)
+	if err != nil {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, err
+	}
+
+	if status != http.StatusOK {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, errors.New("attestation data failed", z.Int("status", status), z.Str("body", string(body)))
+	}
+
+	var resp struct {
+		Data eth2p0.AttestationData `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, errors.Wrap(err, "unmarshal attestation data")
+	}
+
+	var sels struct {
+		SigningRoot string            `json:"signing_root"`
+		Selections  []headerSelection `json:"selections"`
+	}
+
+	if err := json.Unmarshal([]byte(header.Get(pqdv.HeaderSelections)), &sels); err != nil {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, errors.Wrap(err, "unmarshal selections header")
+	}
+
+	root, err := vc.conf.SigningRoot(ctx, resp.Data)
+	if err != nil {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, err
+	}
+
+	// The VC refuses the whole header if its signing root is not the body's.
+	padded := pqdv.PadRoot(root)
+	if sels.SigningRoot != "0x"+hex.EncodeToString(padded[:]) {
+		return eth2p0.AttestationData{}, [32]byte{}, nil, errors.New("selections header for another signing root")
+	}
+
+	byIndex := make(map[string]headerSelection)
+	for _, s := range sels.Selections {
+		byIndex[s.ValidatorIndex] = s
+	}
+
+	return resp.Data, root, byIndex, nil
+}
+
+// attest runs the VC's attestations of a slot.
+func (vc *pqVC) attest(ctx context.Context, slot uint64) {
+	duties, err := vc.epochDuties(ctx, slot/vc.conf.SlotsPerEpoch)
+	if err != nil {
+		vc.report(PQReport{Slot: slot, Err: err})
+		return
+	}
+
+	var mine []*eth2v1.AttesterDuty
+
+	for _, d := range duties {
+		if uint64(d.Slot) == slot {
+			if _, ok := vc.keys[d.ValidatorIndex]; ok {
+				mine = append(mine, d)
+			}
+		}
+	}
+
+	if len(mine) == 0 {
+		return
+	}
+
+	start := vc.slotStart(slot)
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Until(start.Add(vc.conf.AskOffset(slot)))):
+	}
+
+	ctx, cancel := context.WithDeadline(ctx, vc.conf.Deadline(slot))
+	defer cancel()
+
+	asked := time.Since(start)
+
+	data, root, sels, err := vc.attestationData(ctx, slot)
+	if err != nil {
+		for _, d := range mine {
+			vc.report(PQReport{Slot: slot, Validator: d.ValidatorIndex, Asked: asked, Err: err})
+		}
+
+		return
+	}
+
+	served := time.Since(start)
+
+	var (
+		reports []PQReport
+		body    []string
+	)
+
+	for _, d := range mine {
+		r := PQReport{Slot: slot, Validator: d.ValidatorIndex, Asked: asked, Served: served}
+
+		sigs, err := vc.sign(ctx, &r, data, root, sels)
+		if err != nil {
+			r.Err = err
+			vc.report(r)
+
+			continue
+		}
+
+		dataJSON, err := json.Marshal(&data)
+		if err != nil {
+			r.Err = err
+			vc.report(r)
+
+			continue
+		}
+
+		for _, sig := range sigs {
+			body = append(body, fmt.Sprintf(`{"committee_index":"%d","attester_index":"%d","data":%s,"signature":"0x%s"}`,
+				d.CommitteeIndex, d.ValidatorIndex, dataJSON, hex.EncodeToString(sig)))
+		}
+
+		reports = append(reports, r)
+	}
+
+	if len(body) == 0 {
+		return
+	}
+
+	status, resp, _, err := vc.do(ctx, http.MethodPost, "/eth/v2/beacon/pool/attestations", []byte("["+strings.Join(body, ",")+"]"))
+	if err == nil && status != http.StatusOK {
+		err = errors.New("submit attestations failed", z.Int("status", status), z.Str("body", string(resp)))
+	}
+
+	submitted := time.Since(start)
+
+	for _, r := range reports {
+		r.Submitted, r.Err = submitted, err
+		vc.report(r)
+	}
+}
+
+// sign returns the PQ partials of a validator's attestation: round 2 for every listed quorum, as many quorums per
+// partial as fit, in the header's order.
+func (vc *pqVC) sign(ctx context.Context, r *PQReport, data eth2p0.AttestationData, root [32]byte, sels map[string]headerSelection) ([][]byte, error) {
+	key := vc.keys[r.Validator]
+	idx := strconv.FormatUint(uint64(r.Validator), 10)
+
+	sel, ok := sels[idx]
+	if !ok {
+		return nil, errors.New("no selection")
+	}
+
+	if sel.Rho == nil {
+		// A selection without rho: post round 0 just in time, then ask again.
+		r.JustInTime = true
+
+		e, _, err := vc.entry(key, r.Slot, true)
+		if err != nil {
+			return nil, err
+		}
+
+		_, _ = vc.postShares(ctx, []pqdv.SharesEntry{e})
+
+		_, _, again, err := vc.attestationData(ctx, r.Slot)
+		if err != nil {
+			return nil, err
+		}
+
+		if sel, ok = again[idx]; !ok || sel.Rho == nil {
+			return nil, errors.New("no rho")
+		}
+	}
+
+	leaf, err := strconv.ParseUint(sel.Leaf, 10, 32)
+	if err != nil {
+		return nil, errors.Wrap(err, "parse leaf")
+	}
+
+	if want, err := vc.conf.Layout.AttestationLeaf(r.Slot / vc.conf.SlotsPerEpoch); err != nil || want != uint32(leaf) {
+		return nil, errors.New("selection for another leaf")
+	}
+
+	rhoBytes, err := hex.DecodeString(strings.TrimPrefix(*sel.Rho, "0x"))
+	if err != nil || len(rhoBytes) != pqdv.ShareSize {
+		return nil, errors.New("malformed rho")
+	}
+
+	r.Leaf = uint32(leaf)
+
+	var (
+		resp [][]byte
+		p    = pqdv.Partial{Operator: key.Signer.Index(), Leaf: uint32(leaf)}
+	)
+
+	flush := func() error {
+		if len(p.Blocks) == 0 {
+			return nil
+		}
+
+		b, err := pqdv.EncodePartial(p)
+		if err != nil {
+			return err
+		}
+
+		resp = append(resp, b)
+		p.Blocks = nil
+
+		return nil
+	}
+
+	for _, q := range sel.Quorums {
+		set, err := strconv.ParseUint(q, 10, 16)
+		if err != nil {
+			return nil, errors.Wrap(err, "parse quorum")
+		}
+
+		if !slices.Contains(pqdv.Members(uint16(set)), key.Signer.Index()) {
+			continue
+		}
+
+		out, err := vc.round2(ctx, key, r.Slot, uint32(leaf), root, uint16(set), [pqdv.ShareSize]byte(rhoBytes))
+		if err != nil {
+			return nil, err
+		}
+
+		r.Root = root
+		r.Quorums++
+
+		p.Chains = len(out) / pqdv.ShareSize
+		if len(p.Blocks) == pqdv.PartialCapacity(p.Chains) {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+
+		p.Blocks = append(p.Blocks, pqdv.QuorumBlock{Quorum: uint16(set), Shares: out})
+	}
+
+	if err := flush(); err != nil {
+		return nil, err
+	}
+
+	if len(resp) == 0 {
+		return nil, errors.New("no quorum to sign")
+	}
+
+	return resp, nil
+}
+
+// round2 returns the round-2 output of a quorum. Without a verified commitment it refetches the proof by posting the
+// duty's round-0 entry alone, at most pqdv.ProofRefetchMax times.
+func (vc *pqVC) round2(ctx context.Context, key PQKey, slot uint64, leaf uint32, root [32]byte, set uint16, rho [pqdv.ShareSize]byte) ([]byte, error) {
+	for n := 0; ; n++ {
+		out, err := key.Signer.Round2Shares(leaf, pqdv.PadRoot(root), pqdv.Members(set), rho)
+		if !errors.Is(err, pqdv.ErrNoCommitment) || n >= pqdv.ProofRefetchMax {
+			return out, err
+		}
+
+		e, _, err := vc.entry(key, slot, true)
+		if err != nil {
+			return nil, err
+		}
+
+		_, _ = vc.postShares(ctx, []pqdv.SharesEntry{e})
+	}
+}
+
+func (vc *pqVC) report(r PQReport) {
+	if vc.conf.Report != nil {
+		vc.conf.Report(r)
+	}
+}
+
+// do sends a request to charon's PQ validator API and returns the status, body and headers.
+func (vc *pqVC) do(ctx context.Context, method, path string, body []byte) (int, []byte, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, method, vc.conf.URL()+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, nil, errors.Wrap(err, "new request")
+	}
+
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Eth-Consensus-Version", "gloas")
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, nil, errors.Wrap(err, "request", z.Str("path", path))
+	}
+	defer resp.Body.Close()
+
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, nil, errors.Wrap(err, "read response")
+	}
+
+	return resp.StatusCode, b, resp.Header, nil
+}
