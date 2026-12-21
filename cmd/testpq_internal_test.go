@@ -52,7 +52,7 @@ func TestPQTestCmd(t *testing.T) {
 	speed, upload := res.Targets["local"][0], res.Targets["local"][1]
 	require.Equal(t, "CeremonySpeed", speed.Name)
 	require.Equal(t, testVerdictOk, speed.Verdict)
-	require.Regexp(t, `^\d+\.\d leaves/s at 3-of-4$`, speed.Measurement)
+	require.Regexp(t, `^\d+\.\d leaves/s with 4 operators$`, speed.Measurement)
 	require.Equal(t, "CeremonyUpload", upload.Name)
 	require.Regexp(t, `^\d+ Mb/s needed$`, upload.Measurement)
 
@@ -64,9 +64,9 @@ func TestPQTestCmd(t *testing.T) {
 	require.Equal(t, res.Targets, file.PQ.Targets)
 }
 
-func TestPQTestCmdUnsupportedThreshold(t *testing.T) {
+func TestPQTestCmdOperators(t *testing.T) {
 	cfg := testPQConfig{
-		LockFile: writePQLock(t, 5, 7), Duration: time.Millisecond,
+		Operators: 7, Duration: time.Millisecond,
 		Timeout:   time.Minute,
 		TestCases: []string{"CeremonySpeed"},
 	}
@@ -74,7 +74,7 @@ func TestPQTestCmdUnsupportedThreshold(t *testing.T) {
 	res, err := runTestPQ(t.Context(), io.Discard, cfg)
 	require.NoError(t, err)
 	require.Len(t, res.Targets["local"], 1)
-	require.Contains(t, res.Targets["local"][0].Measurement, "leaves/s at 4-of-7")
+	require.Contains(t, res.Targets["local"][0].Measurement, "leaves/s with 7 operators")
 }
 
 func TestPQTestCmdErrors(t *testing.T) {
@@ -98,6 +98,17 @@ func TestPQTestCmdErrors(t *testing.T) {
 	require.ErrorContains(t, err, "read lock file")
 }
 
+func TestPQTestCmdExclusiveFlags(t *testing.T) {
+	cmd := newTestPQCmd(func(context.Context, io.Writer, testPQConfig) (testCategoryResult, error) {
+		return testCategoryResult{}, nil
+	})
+	cmd.SetArgs([]string{"--operators=4", "--lock-file=cluster-lock.json"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	require.ErrorContains(t, cmd.Execute(), "none of the others can be")
+}
+
 // TestPQOtherSuitesJSON checks that the pq category does not change the result file of the other suites.
 func TestPQOtherSuitesJSON(t *testing.T) {
 	b, err := json.Marshal(allCategoriesResult{})
@@ -105,71 +116,47 @@ func TestPQOtherSuitesJSON(t *testing.T) {
 	require.NotContains(t, string(b), `"pq"`)
 }
 
-func TestNearestPQShape(t *testing.T) {
-	tests := []struct {
-		n, threshold, want int
-	}{
-		{n: 2, threshold: 2, want: 2},
-		{n: 3, threshold: 2, want: 2},
-		{n: 4, threshold: 3, want: 3},
-		{n: 4, threshold: 1, want: 2},
-		{n: 5, threshold: 4, want: 3},
-		{n: 7, threshold: 5, want: 4},
-		{n: 10, threshold: 7, want: 6},
-		{n: 10, threshold: 5, want: 5},
-	}
-
-	for _, test := range tests {
-		s, ok := nearestPQShape(test.n, test.threshold)
-		require.True(t, ok)
-		require.Equal(t, pqShape{n: test.n, t: test.want}, s)
-	}
-
-	_, ok := nearestPQShape(1, 1)
-	require.False(t, ok)
-}
-
 // TestPQTraffic checks the modelled traffic against the figures tlxmss measured or modelled.
 func TestPQTraffic(t *testing.T) {
 	tests := []struct {
-		shape        pqShape
+		operators    int
 		bytesPerLeaf float64
 	}{
-		{shape: pqShape{n: 3, t: 2}, bytesPerLeaf: 1_128_437},
-		{shape: pqShape{n: 4, t: 3}, bytesPerLeaf: 1_423_845},
-		{shape: pqShape{n: 5, t: 3}, bytesPerLeaf: 1_365_913},
+		{operators: 3, bytesPerLeaf: 1_128_437},
+		{operators: 4, bytesPerLeaf: 1_423_845},
+		{operators: 5, bytesPerLeaf: 1_365_913},
 	}
 
 	for _, test := range tests {
-		require.InEpsilon(t, test.bytesPerLeaf, test.shape.bytesPerLeaf(), 0.02)
+		require.InEpsilon(t, test.bytesPerLeaf, pqBytesPerLeaf(test.operators), 0.02)
 	}
 }
 
 func TestPQSim(t *testing.T) {
 	// The time of a run does not depend on the size of the cluster.
-	for _, s := range []pqShape{{n: 4, t: 3}, {n: 7, t: 4}, {n: 10, t: 6}, {n: 31, t: 16}, {n: 255, t: 128}} {
+	for _, n := range []int{2, 4, 7, 10, 31} {
 		start := time.Now()
 
-		res, err := runPQSim(t.Context(), s, 10*time.Millisecond)
+		res, err := runPQSim(t.Context(), n, 10*time.Millisecond)
 		require.NoError(t, err)
 		require.Less(t, time.Since(start), 10*time.Second)
 		require.Positive(t, res.LeavesPerSecond)
 		require.False(t, math.IsInf(res.LeavesPerSecond, 0))
-		require.Equal(t, s.n <= 5 || s.n == 7, res.Measured)
+		require.Equal(t, n == 3 || n == 4 || n == 5 || n == 7, res.Measured)
 	}
 
-	for _, s := range []pqShape{{n: 1, t: 1}, {n: 7, t: 5}, {n: 6, t: 5}, {n: 4, t: 5}} {
-		_, err := runPQSim(t.Context(), s, time.Second)
-		require.ErrorContains(t, err, "unsupported cluster shape")
+	for _, n := range []int{-1, 0, 1, 32} {
+		_, err := runPQSim(t.Context(), n, time.Second)
+		require.ErrorContains(t, err, "unsupported number of operators")
 	}
 
-	_, err := runPQSim(t.Context(), pqShape{n: 4, t: 3}, 0)
+	_, err := runPQSim(t.Context(), 4, 0)
 	require.ErrorContains(t, err, "simulation needs a duration")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = runPQSim(ctx, pqShape{n: 4, t: 3}, time.Minute)
+	_, err = runPQSim(ctx, 4, time.Minute)
 	require.ErrorContains(t, err, "simulation interrupted")
 }
 
@@ -183,13 +170,13 @@ func TestPQSimSpeed(t *testing.T) {
 
 	var rates [pqNumStages]float64
 
-	for _, s := range []pqShape{{n: 3, t: 2}, {n: 4, t: 3}, {n: 5, t: 3}, {n: 7, t: 4}} {
-		res, err := runPQSim(t.Context(), s, time.Duration(seconds)*time.Second)
+	for _, n := range []int{3, 4, 5, 7} {
+		res, err := runPQSim(t.Context(), n, time.Duration(seconds)*time.Second)
 		require.NoError(t, err)
 
 		rates = res.Rates
 
-		t.Logf("%d-of-%d leaves/s=%.1f", s.t, s.n, res.LeavesPerSecond)
+		t.Logf("%d operators leaves/s=%.1f", n, res.LeavesPerSecond)
 	}
 
 	t.Logf("rates: %.0f", rates)
