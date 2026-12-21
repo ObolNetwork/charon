@@ -57,9 +57,9 @@ func (s PQOrbitSet) Attesting(epoch eth2p0.Epoch) []eth2p0.ValidatorIndex {
 }
 
 // Duties returns the attester duties of an epoch of the requested indices in its attesting set: one slot each, spread
-// over the epoch by a per-epoch hash. pq-orbit attestations are not aggregated and carry no committee index from
-// gloas, so every duty is in committee 0, with the slot's attesters in index order as the committee. PubKey is empty:
-// the beacon API duty has no field for a 40-byte leanXMSS key.
+// over the epoch by a per-epoch hash. Each slot has one committee, 0, of its attesters in index order: a simplification
+// of the spec's get_beacon_committee over the attesting set, enough since attestation data doesn't depend on the
+// committee from gloas. PubKey is empty: the beacon API duty has no field for a 40-byte leanXMSS key.
 func (s PQOrbitSet) Duties(epoch eth2p0.Epoch, slotsPerEpoch uint64, indices []eth2p0.ValidatorIndex) []*eth2v1.AttesterDuty {
 	attesting := s.Attesting(epoch)
 	slotOf := func(idx eth2p0.ValidatorIndex) eth2p0.Slot {

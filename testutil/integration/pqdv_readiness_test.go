@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
@@ -148,19 +149,37 @@ func TestPQDVReadiness(t *testing.T) {
 	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
 	restarting := (offline + 2) % pqOperators
 
+	// The peers hold their COMMITs of the restart slot until the restarted process runs the slot's instance, so the
+	// instance is still undecided when the node comes back.
+	h.hold = pqHold{slot: restartSlot, node: restarting, release: make(chan struct{}), observing: make(chan struct{}), once: new(sync.Once)}
+	defer h.hold.releaseOnce()
+
 	for i := range pqOperators {
 		h.start(t, i)
 		h.startVC(t, i)
 	}
 
-	// The restart: crash right after the node's first message in the slot's instance (its participation fence is on
-	// disk), stay down 0.5 s, restart with the same data directory. The restarted node is fenced in that slot.
+	// The restart: crash 50 ms after the node's first message in the slot's instance (its PREPARE, then its round-1
+	// COMMIT with randomness shares), stay down 0.5 s, restart with the same data directory.
 	h.waitParticipating(t, restarting, restartSlot)
 	time.Sleep(50 * time.Millisecond)
+	_, err = os.Stat(filepath.Join(h.dataDir[restarting], "pq-fence.json"))
+	require.NoError(t, err, "no participation fence on disk before the crash")
 	h.stop(restarting)
 	time.Sleep(500 * time.Millisecond)
 	h.start(t, restarting)
+
+	// Both fences cover the slot: the persisted participation mark, and the clock (its instance can start 1 s before
+	// the slot). TestAttesterRestart in core/pqdv isolates the persisted one.
 	require.True(t, h.node(restarting).comp.Observer(core.NewAttesterDuty(restartSlot)), "restarted node not fenced in the slot it voted in")
+
+	select {
+	case <-h.hold.observing:
+	case <-time.After(time.Until(h.deadline(restartSlot))):
+		t.Fatal("the restarted node did not run the restart slot's instance")
+	}
+
+	h.hold.releaseOnce()
 
 	// The offline node: down for the whole next epoch.
 	h.sleepUntil(t, h.slotStart((firstEpoch+1)*pqSlotsPerEpoch))
@@ -334,9 +353,13 @@ type pqHarness struct {
 	addrs   []multiaddr.Multiaddr
 	dataDir []string // The fence file's directory of each node, kept across restarts.
 
-	mu    sync.Mutex
-	nodes []*pqNode // nil while down.
-	urls  []atomic.Value
+	// hold is set before the nodes start, and read only after.
+	hold pqHold
+
+	mu      sync.Mutex
+	nodes   []*pqNode // nil while down.
+	started map[int]bool
+	urls    []atomic.Value
 	// participating is closed before each node's first message of a slot, by (node, slot).
 	participating map[[2]uint64]chan struct{}
 	// messages counts the messages of each node process by (node, boot time in ns, slot).
@@ -402,6 +425,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 		t: t, ctx: ctx, bmock: bmock, forks: forks, slotOffset: slotOffset, genesis: genesis, slotDuration: slotDuration,
 		layout: layout, set: set, p2pKeys: p2pKeys,
 		nodes:         make([]*pqNode, pqOperators),
+		started:       make(map[int]bool),
 		urls:          make([]atomic.Value, pqOperators),
 		participating: make(map[[2]uint64]chan struct{}),
 		messages:      make(map[[3]int64]int),
@@ -554,14 +578,59 @@ func (h *pqHarness) participated(i int, slot uint64) chan struct{} {
 	return h.participating[k]
 }
 
+// pqHold holds the peers' COMMITs of a slot until a restarted node runs the slot's instance as an observer.
+type pqHold struct {
+	slot      uint64
+	node      int
+	release   chan struct{}
+	observing chan struct{}
+	once      *sync.Once
+}
+
+func (p *pqHold) releaseOnce() {
+	if p.release != nil {
+		p.once.Do(func() { close(p.release) })
+	}
+}
+
 // pqHook counts the messages of a node process and signals its first of each slot. The consensus calls Participating
-// before every message, after the Observer check, so a fenced instance counts none.
+// before every message, after the Observer check, so a fenced instance counts none. It also applies the harness's
+// hold.
 type pqHook struct {
 	*pqdv.Component
 
-	h      *pqHarness
-	idx    int
-	booted time.Time
+	h         *pqHarness
+	idx       int
+	booted    time.Time
+	restarted bool
+}
+
+func (k pqHook) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
+	if hold := k.h.hold; hold.release != nil && duty.Slot == hold.slot && k.idx != hold.node {
+		select {
+		case <-hold.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	return k.Component.CommitShares(ctx, duty, round, value)
+}
+
+func (k pqHook) Observer(duty core.Duty) bool {
+	resp := k.Component.Observer(duty)
+
+	if hold := k.h.hold; hold.release != nil && duty.Slot == hold.slot && k.idx == hold.node && resp && k.restarted {
+		k.h.mu.Lock()
+		select {
+		case <-hold.observing:
+		default:
+			close(hold.observing)
+		}
+		k.h.mu.Unlock()
+	}
+
+	return resp
 }
 
 func (k pqHook) Participating(ctx context.Context, duty core.Duty) error {
@@ -666,7 +735,12 @@ func (h *pqHarness) start(t *testing.T, i int) {
 
 	db := dutydb.NewMemDB(deadliner)
 
-	consensus.RegisterPQHook(pqHook{Component: n.comp, h: h, idx: i, booted: n.booted})
+	h.mu.Lock()
+	restarted := h.started[i]
+	h.started[i] = true
+	h.mu.Unlock()
+
+	consensus.RegisterPQHook(pqHook{Component: n.comp, h: h, idx: i, booted: n.booted, restarted: restarted})
 	pqdv.RegisterRound0P2P(hst, h.peerIDs, n.comp)
 	consensus.Subscribe(db.Store)
 	consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
@@ -1049,14 +1123,43 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		}
 	}
 
-	// The restarted process ran the instance of the fenced slot: instances started after its boot, before the next slot.
-	var fencedRuns int
+	// The peers saw only the crashed process's votes of the restart slot, none from the restarted one, and decided it
+	// after the restarted node came back; so did the restarted node, as an observer.
+	var peerInstances int
 
 	for _, inst := range h.instances {
-		at := inst.GetStartedAt().AsTime()
-		if inst.GetPeerIdx() == int64(restarting) && at.After(restarted.booted) && at.Before(h.slotStart(restartSlot+1)) {
-			fencedRuns++
+		if inst.GetPeerIdx() == int64(restarting) {
+			continue
 		}
+
+		var slot uint64
+
+		var fromRestarting int
+
+		for _, m := range inst.GetMsgs() {
+			msg := m.GetMsg().GetMsg()
+			slot = msg.GetDuty().GetSlot()
+
+			if msg.GetPeerIdx() == int64(restarting) {
+				fromRestarting++
+			}
+		}
+
+		if slot != restartSlot {
+			continue
+		}
+
+		peerInstances++
+
+		require.LessOrEqual(t, fromRestarting, oldVotes, "peer %d got more messages from node %d in slot %d than its crashed process sent", inst.GetPeerIdx(), restarting, restartSlot)
+	}
+
+	require.Equal(t, pqOperators-1, peerInstances, "the peers' instances of the restart slot")
+
+	for i := range pqOperators {
+		at, ok := h.decided[[2]uint64{uint64(i), restartSlot}]
+		require.True(t, ok, "node %d did not decide the restart slot", i)
+		require.True(t, at.After(restarted.booted), "node %d decided the restart slot before the restart", i)
 	}
 
 	require.Positive(t, offlineLed, "no duty slot led by the offline node")
@@ -1075,8 +1178,8 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 
 	sort.Strings(failed)
 
-	t.Logf("slot %s, epochs %d-%d: %d attestations expected, all combined; restart of node %d in slot %d (%d old-process messages, fenced instances ended %d), node %d offline in epoch %d",
-		h.slotDuration, first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, restarting, restartSlot, oldVotes, fencedRuns, offline, last/pqSlotsPerEpoch)
+	t.Logf("slot %s, epochs %d-%d: %d attestations expected, all combined; restart of node %d in slot %d (the crashed process sent %d messages, decided at all nodes after the restart), node %d offline in epoch %d",
+		h.slotDuration, first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, restarting, restartSlot, oldVotes, offline, last/pqSlotsPerEpoch)
 	t.Logf("latency from slot start, p50/p95/max: decided %s, VC served %s, VC submitted %s, combined %s (deadline %s); "+
 		"decided after round 1 (%d slots led by the offline node): %s",
 		pqStats(decideLat), pqStats(servedLat), pqStats(submitLat), pqStats(combLat), h.deadline(0).Sub(h.genesis),

@@ -38,8 +38,10 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   - runs round 2 for every listed quorum and submits `PQ_PARTIAL_V1` partials.
 - **Scenario.**
   1. The tail of the anchor epoch warms up.
-  2. In the next epoch, one node crashes right after its first message in a duty slot (its fence is on disk) and
-     restarts 0.5 s later with the same data directory.
+  2. In the next epoch, one node crashes 50 ms after its first message in a duty slot and restarts 0.5 s later with
+     the same data directory. By then it has sent its PREPARE and its round-1 COMMIT, and its fence is on disk. The
+     peers hold their COMMITs of that slot until the restarted process runs the slot's instance, so the instance is
+     still in flight when the node returns.
   3. In the epoch after, another node is offline. It is the round-1 leader of some of that epoch's duty slots, so
      those slots decide in round 2.
 - **Assertions.** For every duty of those two epochs:
@@ -47,8 +49,13 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   - the signature verifies with tlxmss at the epoch's leaf;
   - all nodes hold the same bytes.
 
-  Across the run, every (key, leaf) is opened for one signing root, across all VCs. The crashed process sent messages
-  in the restart slot; the restarted process observes that slot and sends none.
+  Across the run, every (key, leaf) is opened for one signing root, across all VCs. In the restart slot:
+  - the crashed process sent messages;
+  - the peers' instances received from that node no more messages than the crashed process sent;
+  - all four nodes decided after the restart, the restarted one as an observer.
+
+  The slot is covered by both fences: the persisted participation mark, and the clock (its instance can start 1 s
+  before the slot). `TestAttesterRestart` in `core/pqdv` isolates the persisted one.
 
 ## Measured
 
@@ -60,18 +67,19 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
 
   | Step | Latency |
   |---|---|
-  | decided | 739 ms / 3.03 s / 3.03 s |
+  | decided | 739 ms / 3.02 s / 3.03 s |
   | VC served (data and selections) | 2.00 s / 3.03 s / 3.03 s |
-  | VC submitted | 2.07 s / 3.13 s / 3.20 s |
-  | combined | 2.09 s / 3.18 s / 3.21 s |
+  | VC submitted | 2.08 s / 3.12 s / 3.20 s |
+  | combined | 2.11 s / 3.12 s / 3.22 s |
 
   The deadline is 4.4 s and the release cutoff 3.8 s.
   - The head event comes at 667 ms, so the round-1 decision takes about 70 ms with the beacon node's 20–60 ms.
-  - On the happy path, the VC asks at 2.0 s (2500 bps) and its attestation combines about 90 ms later.
-  - Round-2 slots decide 25 ms after round 1 times out at 3.0 s, and combine by 3.21 s.
-- **The restart.** The crashed node had sent 2 messages in the restart slot; the restarted process sent none and
-  missed that slot's duty (its VC's request timed out). The 3 other nodes signed it, and the restarted node signed
-  every later slot.
+  - On the happy path, the VC asks at 2.0 s (2500 bps) and its attestation combines about 110 ms later.
+  - Round-2 slots decide 25 ms after round 1 times out at 3.0 s, and combine by 3.22 s.
+- **The restart.** The crashed node had sent its 2 messages (PREPARE and COMMIT) in the restart slot. The peers got
+  nothing more from it. Released once the restarted process ran the slot's instance, all four nodes decided after the
+  restart. The restarted node, as an observer, even combined that slot's signature in time, and it signed every later
+  slot.
 - **Cost.** The DKG of 32 keys takes 34 s, and the whole test 11 minutes.
 
 ## What was stale
@@ -104,12 +112,16 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
 
 ## Gaps
 
-- **Keys come from the DKG, not a dealer.** tlxmss's dealer (`src/dealer.rs`) is internal and writes no ERC
-  keystores, and `pq.ReadLock(…, ImportDealer)` refuses dealer locks by design. All keys are core-role; the orbit
+- **Keys come from the DKG, not a dealer.** tlxmss has no dealer entry point:
+  - `src/dealer.rs` is a private module, the reference the DKG tests compare against;
+  - its CLI (`Command::Dkg`, the `Keygen` session), its C ABI and `examples/charon-spike/genkeys.sh` all run the DKG;
+  - the ERC keystore export only follows a ceremony;
+  - `pq.ReadLock(…, ImportDealer)` refuses dealer locks by design. All keys are core-role; the orbit
   shape comes only from the duties. Counted orbit attestations (class 4) aren't signed by charon yet.
 - **The gloas attester round timer is fixed in seconds, not scaled to the slot.** It anchors 3 s before the due time
-  and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: 3.0 s at
-  8 s slots (cutoff 3.8 s). At 6 s it lands about 0.2 s before the cutoff, and below that after it. At 12 s it decides about 4.1 s in, against a 6.0 s cutoff.
+  and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: measured
+  3.03 s at 8 s slots, against a 3.8 s cutoff. Derived, not measured: at 6 s it lands about 0.2 s before the
+  cutoff, and below that after it. At 12 s it would decide about 4.0 s in, against a 6.0 s cutoff (derived).
 - **Still stood in:**
   - charon's scheduler, which keys duties by BLS pubkey;
   - the head-event stream (a timed `HandleHeadEvent`);
@@ -117,7 +129,8 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - duties go to the VC straight from the beaconmock, since charon's duty endpoints don't map PQ keys.
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
   epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs
-  or round 0. A VC could re-post the current epoch when its charon's process changes.
+  or round 0. A restart after slot 21 also loses the next epoch's shares, so the node contributes none for two
+  epochs. A VC could re-post the current and next epoch when its charon's process changes.
 - **Not covered:** proposals, PTC, sync committees, the fork-boundary just-in-time round 1, latency between nodes, and
   a VC restart.
 
