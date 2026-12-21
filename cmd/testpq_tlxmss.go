@@ -10,7 +10,7 @@ package cmd
 #include <stdint.h>
 
 // From include/tlxmss.h of https://github.com/ObolNetwork/tlxmss.
-int tlxmss_dkg_bench_operator(uint32_t n, uint32_t threads, uint64_t millis, double *leaves_per_second,
+int tlxmss_dkg_operator_speed(uint32_t n, uint32_t threads, uint64_t millis, double *leaves_per_second,
                               double *bytes_per_leaf, char *err, size_t err_len);
 */
 import "C"
@@ -36,10 +36,10 @@ func measurePQCeremony(operators int, duration time.Duration) (pqSpeed, error) {
 		reason        [512]C.char
 	)
 
-	code := C.tlxmss_dkg_bench_operator(C.uint32_t(operators), 0, C.uint64_t(duration.Milliseconds()),
+	code := C.tlxmss_dkg_operator_speed(C.uint32_t(operators), 0, C.uint64_t(duration.Milliseconds()),
 		&leaves, &bytes, &reason[0], C.size_t(len(reason)))
 	if code != 0 {
-		return pqSpeed{}, errors.New("tlxmss benchmark", z.Int("code", int(code)), z.Str("reason", C.GoString(&reason[0])))
+		return pqSpeed{}, errors.New("tlxmss operator speed", z.Int("code", int(code)), z.Str("reason", C.GoString(&reason[0])))
 	}
 
 	return pqSpeed{LeavesPerSecond: float64(leaves), BytesPerLeaf: float64(bytes)}, nil
