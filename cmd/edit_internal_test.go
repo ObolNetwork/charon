@@ -41,3 +41,20 @@ func TestLogProposerConfigOutput(t *testing.T) {
 		require.NotContains(t, logs.String(), "re-signed")
 	})
 }
+
+func TestAlphaEditAlias(t *testing.T) {
+	root := New()
+
+	for _, name := range []string{"add-validators", "add-operators", "remove-operators", "replace-operator", "recreate-private-keys"} {
+		stable, _, err := root.Find([]string{"edit", name})
+		require.NoError(t, err)
+		require.Equal(t, name, stable.Name())
+		require.Empty(t, stable.Deprecated)
+
+		alias, _, err := root.Find([]string{"alpha", "edit", name})
+		require.NoError(t, err)
+		require.Equal(t, name, alias.Name())
+		require.Equal(t, "use 'charon edit "+name+"' instead", alias.Deprecated)
+		require.True(t, alias.Parent().Hidden)
+	}
+}
