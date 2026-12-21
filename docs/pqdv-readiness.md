@@ -81,6 +81,8 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   restart. The restarted node, as an observer, even combined that slot's signature in time, and it signed every later
   slot.
 - **Cost.** The DKG of 32 keys takes 34 s, and the whole test 11 minutes.
+- **Under `-race`.** It passes with no data race. The DKG takes 70 s, decisions 783 ms at p50 and 3.11 s at most, and
+  the last combine lands at 3.24 s.
 
 ## What was stale
 

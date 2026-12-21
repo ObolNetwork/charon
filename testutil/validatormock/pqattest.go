@@ -130,8 +130,8 @@ func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	for {
-		slot++
+	for next := slot + 1; ; next++ {
+		slot := next
 
 		select {
 		case <-ctx.Done():
