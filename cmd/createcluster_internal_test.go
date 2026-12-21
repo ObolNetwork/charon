@@ -467,6 +467,14 @@ func TestValidateDef(t *testing.T) {
 	remoteDef, err := loadDefinition(context.Background(), defPath, "")
 	require.NoError(t, err)
 
+	t.Run("threshold of half the nodes", func(t *testing.T) {
+		def := definition
+		def.Threshold = 2
+
+		err = validateDef(ctx, conf.KeymanagerAddrs, def, eth2util.Goerli.Name, nil)
+		require.ErrorContains(t, err, "threshold below minimum")
+	})
+
 	t.Run("zero address", func(t *testing.T) {
 		def := definition
 		gnosis, err := hex.DecodeString(strings.TrimPrefix(eth2util.Gnosis.GenesisForkVersionHex, "0x"))
@@ -1047,7 +1055,7 @@ func TestKeymanager(t *testing.T) {
 		SplitKeysDir:         keyDir,
 		SplitKeys:            true,
 		NumNodes:             minNodes,
-		Threshold:            minThreshold,
+		Threshold:            2,
 		TargetGasLimit:       30000000,
 		KeymanagerAddrs:      addrs,
 		KeymanagerAuthTokens: authTokens,
@@ -1133,7 +1141,7 @@ func TestPublish(t *testing.T) {
 	conf := clusterConfig{
 		Name:              t.Name(),
 		NumNodes:          minNodes,
-		Threshold:         minThreshold,
+		Threshold:         2,
 		NumDVs:            1,
 		TargetGasLimit:    30000000,
 		Network:           eth2util.Goerli.Name,
@@ -1187,6 +1195,16 @@ func TestClusterCLI(t *testing.T) {
 			feeRecipient:  feeRecipientArg,
 			withdrawal:    withdrawalArg,
 			threshold:     "--threshold=1",
+			expectedErr:   "threshold below minimum",
+		},
+		{
+			name:          "threshold of half the nodes",
+			nodes:         "--nodes=4",
+			network:       "--network=hoodi",
+			numValidators: "--num-validators=1",
+			feeRecipient:  feeRecipientArg,
+			withdrawal:    withdrawalArg,
+			threshold:     "--threshold=2",
 			expectedErr:   "threshold below minimum",
 		},
 		{
