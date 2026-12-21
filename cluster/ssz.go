@@ -8,6 +8,7 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/core"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 	sszMaxValidators     = 65536
 	sszMaxDepositAmounts = 256
 	sszMaxK1Sigs         = 32
+	sszMaxBuilders       = 32
 	sszLenForkVersion    = 4
 	sszLenK1Sig          = 65
 	sszLenBLSSig         = 96
@@ -44,8 +46,8 @@ func getDefinitionHashFunc(version string) (func(Definition, sszutils.HashWalker
 		return hashDefinitionV1x9, nil
 	case isAnyVersion(version, v1_10):
 		return hashDefinitionV1x10, nil
-	case isAnyVersion(version, v1_11):
-		return hashDefinitionV1x11, nil
+	case isAnyVersion(version, v1_11, v1_12):
+		return hashDefinitionV1x11to12, nil
 	default:
 		return nil, errors.New("unknown version", z.Str("version", version))
 	}
@@ -508,8 +510,8 @@ func hashDefinitionV1x10(d Definition, hh sszutils.HashWalker, configOnly bool) 
 	})
 }
 
-// hashDefinitionV1x11 hashes the new definition.
-func hashDefinitionV1x11(d Definition, hh sszutils.HashWalker, configOnly bool) error {
+// hashDefinitionV1x11to12 hashes the new definition, v1.12 adding the builders.
+func hashDefinitionV1x11to12(d Definition, hh sszutils.HashWalker, configOnly bool) error {
 	indx := hh.Index()
 
 	// Field (0) 'UUID' ByteList[64]
@@ -646,7 +648,25 @@ func hashDefinitionV1x11(d Definition, hh sszutils.HashWalker, configOnly bool) 
 	// Field (14) 'Compounding' bool
 	hh.PutBool(d.Compounding)
 
-	// Field (15) 'ConfigHash' Bytes32 (only for full definition hash)
+	// Field (15) 'Builders' List[ByteList[2048], 32] of the builder URLs (v1.12 only)
+	if SupportBuilders(d.Version) {
+		subIndx := hh.Index()
+
+		num := uint64(len(d.BuilderURLs))
+		if num > sszMaxBuilders {
+			return errors.New("incorrect list size", z.Str("field", "builders"))
+		}
+
+		for _, u := range d.BuilderURLs {
+			if err := putByteList(hh, []byte(u), core.MaxBuilderURLSize, "builder_url"); err != nil {
+				return err
+			}
+		}
+
+		hh.MerkleizeWithMixin(subIndx, num, sszMaxBuilders)
+	}
+
+	// Field (last) 'ConfigHash' Bytes32 (only for full definition hash)
 	if !configOnly {
 		if err := putBytesRaw(hh, d.ConfigHash, sszLenHash, "config_hash"); err != nil {
 			return err
@@ -663,7 +683,7 @@ func hashLock(l Lock) ([32]byte, error) {
 	var hashFunc func(Lock, sszutils.HashWalker) error
 	if isAnyVersion(l.Version, v1_0, v1_1, v1_2) {
 		hashFunc = hashLockLegacy
-	} else if isAnyVersion(l.Version, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9, v1_10, v1_11) {
+	} else if isAnyVersion(l.Version, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12) {
 		hashFunc = hashLockV1x3orLater
 	} else {
 		return [32]byte{}, errors.New("unknown version")
@@ -728,7 +748,7 @@ func getValidatorHashFunc(version string) (func(DistValidator, sszutils.HashWalk
 		return hashValidatorV1x3Or4, nil
 	} else if isAnyVersion(version, v1_5, v1_6, v1_7) {
 		return hashValidatorV1x5to7, nil
-	} else if isAnyVersion(version, v1_8, v1_9, v1_10, v1_11) {
+	} else if isAnyVersion(version, v1_8, v1_9, v1_10, v1_11, v1_12) {
 		return hashValidatorV1x8OrLater, nil
 	}
 
@@ -935,7 +955,7 @@ func getDepositDataHashFunc(version string) (func(DepositData, sszutils.HashWalk
 		return func(DepositData, sszutils.HashWalker) error { return nil }, nil
 	} else if isAnyVersion(version, v1_6) {
 		return hashDepositDataV1x6, nil
-	} else if isAnyVersion(version, v1_7, v1_8, v1_9, v1_10, v1_11) {
+	} else if isAnyVersion(version, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12) {
 		return hashDepositDataV1x7OrLater, nil
 	}
 
@@ -947,7 +967,7 @@ func getRegistrationHashFunc(version string) (func(BuilderRegistration, sszutils
 	if isAnyVersion(version, v1_0, v1_1, v1_2, v1_3, v1_4, v1_5, v1_6) {
 		// Noop hash function for v1.0 to v1.6 that do not support builder registration.
 		return func(BuilderRegistration, sszutils.HashWalker) error { return nil }, nil
-	} else if isAnyVersion(version, v1_7, v1_8, v1_9, v1_10, v1_11) {
+	} else if isAnyVersion(version, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12) {
 		return hashBuilderRegistration, nil
 	}
 

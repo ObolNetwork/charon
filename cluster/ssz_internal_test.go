@@ -347,3 +347,41 @@ func TestHashBuilderRegistration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, eth2hash, clusterRegHash)
 }
+
+func TestHashDefinitionV1x12(t *testing.T) {
+	tests := []struct {
+		name       string
+		d          Definition
+		configOnly bool
+	}{
+		{name: "v1.12_config_no_builders", d: baseDef(v1_12), configOnly: true},
+		{
+			name: "v1.12_config_builders",
+			d: func() Definition {
+				d := baseDef(v1_12)
+				d.BuilderURLs = []string{"https://builder-a.example", "https://builder-b.example"}
+
+				return d
+			}(),
+			configOnly: true,
+		},
+		{
+			name: "v1.12_full_builders",
+			d: func() Definition {
+				d := baseDef(v1_12)
+				d.BuilderURLs = []string{"https://builder-a.example"}
+				d.ConfigHash = bytes.Repeat([]byte{0x0f}, 32)
+
+				return d
+			}(),
+			configOnly: false,
+		},
+	}
+
+	roots := make(map[string]string)
+	for _, tt := range tests {
+		roots[tt.name] = runHashDef(t, tt.d, tt.configOnly)
+	}
+
+	testutil.RequireGoldenJSON(t, roots)
+}
