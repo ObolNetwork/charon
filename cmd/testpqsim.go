@@ -16,7 +16,7 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 )
 
-// This file estimates the speed of one operator in a threshold leanXMSS key ceremony without the tlxmss library.
+// This file estimates the speed of one operator in a leanXMSS key ceremony without the tlxmss library.
 // It measures how fast this machine does stand-in work for each stage of the ceremony, and scales the CPU time
 // tlxmss needs per leaf on a reference machine by it. It is a first attempt, compared with tlxmss on one machine.
 
@@ -25,7 +25,7 @@ const (
 	// pqHashesPerLeaf are the hashes the operators evaluate jointly per leaf: 80 chains of 3 steps and one commitment.
 	pqHashesPerLeaf = 80*3 + 1
 	pqANDsPerHash   = 36992
-	// pqTrafficOverhead is the measured traffic over the traffic of the AND gates alone, at 3-of-4.
+	// pqTrafficOverhead is the measured traffic over the traffic of the AND gates alone, with 4 operators.
 	pqTrafficOverhead = 1.022
 	// pqScratchSize is the size of the buffers the stand-in work runs over.
 	pqScratchSize = 1 << 20
@@ -44,42 +44,30 @@ const (
 	pqNumStages
 )
 
-// pqShape is a t-of-n cluster.
-type pqShape struct {
-	n, t int
+// pqMaxOperators is the largest cluster the ceremony supports.
+const pqMaxOperators = 31
+
+// pqTermSize is the size of an MPC term, the number of operators the MPC stays private against.
+func pqTermSize(n int) int {
+	return (n - 1) / 2
 }
 
-// validate returns an error unless the ceremony supports the shape (tlxmss doc/dkg.md, 4.1).
-func (s pqShape) validate() error {
-	m := s.m()
-	if s.n < 2 || s.t < 1 || s.t > s.n || s.t-1 < m || s.n-s.t+1 <= m {
-		return errors.New("unsupported cluster shape", z.Int("operators", s.n), z.Int("threshold", s.t))
-	}
-
-	return nil
+// pqHeld is the number of MPC terms one of n operators holds.
+func pqHeld(n int) float64 {
+	return pqBinom(n-1, pqTermSize(n))
 }
 
-// m is the size of an MPC term, the number of operators the MPC stays private against.
-func (s pqShape) m() int {
-	return (s.n - 1) / 2
+// pqPairs is the number of term pairs one of n operators multiplies at each AND gate.
+func pqPairs(n int) float64 {
+	terms := pqBinom(n, pqTermSize(n))
+
+	return terms * terms / float64(n)
 }
 
-// held is the number of MPC terms one operator holds.
-func (s pqShape) held() float64 {
-	return pqBinom(s.n-1, s.m())
-}
-
-// pairs is the number of term pairs one operator multiplies at each AND gate.
-func (s pqShape) pairs() float64 {
-	terms := pqBinom(s.n, s.m())
-
-	return terms * terms / float64(s.n)
-}
-
-// bytesPerLeaf is the traffic one operator sends per leaf in collector mode. Per AND gate it sends its
+// pqBytesPerLeaf is the traffic one of n operators sends per leaf in collector mode. Per AND gate it sends its
 // contribution to the collector, and as the collector the result to the other holders of the term.
-func (s pqShape) bytesPerLeaf() float64 {
-	bitsPerAND := float64(2*s.n-s.m()-2) / float64(s.n)
+func pqBytesPerLeaf(n int) float64 {
+	bitsPerAND := float64(2*n-pqTermSize(n)-2) / float64(n)
 
 	return pqHashesPerLeaf * pqANDsPerHash * bitsPerAND / 8 * pqTrafficOverhead
 }
@@ -93,16 +81,16 @@ var pqMeasuredCost = map[int][pqNumStages]float64{
 	7: {7.43, 85.28, 58.60, 135.94, 2.80, 45.00},
 }
 
-// cost returns the CPU time of one operator per leaf in each stage on the reference machine, in milliseconds, and
-// whether it was measured. Without a measurement it is a fit of the measured ones to the held terms, the pairs and
+// pqCost returns the CPU time one of n operators spends per leaf in each stage on the reference machine, in
+// milliseconds, and whether it was measured. Without a measurement it is a fit of the measured ones to the held terms, the pairs and
 // the peers, which grows less certain with every operator beyond the measured 7.
-func (s pqShape) cost() ([pqNumStages]float64, bool) {
-	c, ok := pqMeasuredCost[s.n]
+func pqCost(n int) ([pqNumStages]float64, bool) {
+	c, ok := pqMeasuredCost[n]
 	if ok {
 		return c, true
 	}
 
-	held, pairs, peers := s.held(), s.pairs(), float64(s.n-1)
+	held, pairs, peers := pqHeld(n), pqPairs(n), float64(n-1)
 
 	return [pqNumStages]float64{
 		pqStageStreams:    0.286 * (held + peers),
@@ -140,18 +128,17 @@ type pqSimResult struct {
 	LeavesPerSecond float64
 	// BytesPerLeaf is the traffic the operator sends to all its peers together for one leaf.
 	BytesPerLeaf float64
-	// Measured is false if the cost of the shape is extrapolated from smaller clusters.
+	// Measured is false if the cost of the cluster is extrapolated from smaller clusters.
 	Measured bool
 	// Rates are the bytes one thread processed per millisecond in the stand-in work of each stage.
 	Rates [pqNumStages]float64
 }
 
 // runPQSim measures the stand-in work of each stage on all threads, in turns, for about the duration in all, and
-// returns the speed the shape's ceremony would have at those rates.
-func runPQSim(ctx context.Context, s pqShape, duration time.Duration) (pqSimResult, error) {
-	err := s.validate()
-	if err != nil {
-		return pqSimResult{}, err
+// returns the speed the ceremony of n operators would have at those rates.
+func runPQSim(ctx context.Context, n int, duration time.Duration) (pqSimResult, error) {
+	if n < 2 || n > pqMaxOperators {
+		return pqSimResult{}, errors.New("unsupported number of operators", z.Int("operators", n), z.Int("max", pqMaxOperators))
 	}
 
 	if duration <= 0 {
@@ -181,8 +168,8 @@ func runPQSim(ctx context.Context, s pqShape, duration time.Duration) (pqSimResu
 		}
 	}
 
-	cost, measured := s.cost()
-	res := pqSimResult{BytesPerLeaf: s.bytesPerLeaf(), Measured: measured}
+	cost, measured := pqCost(n)
+	res := pqSimResult{BytesPerLeaf: pqBytesPerLeaf(n), Measured: measured}
 
 	// The time of a leaf on one thread of this machine: the reference time of each stage, scaled by how much
 	// slower or faster this machine does the stage's stand-in work.

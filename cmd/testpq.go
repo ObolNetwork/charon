@@ -25,6 +25,7 @@ const pqTestCategory = "pq"
 type testPQConfig struct {
 	testConfig
 
+	Operators      int
 	LockFile       string
 	DefinitionFile string
 	Duration       time.Duration
@@ -36,7 +37,7 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	cmd := &cobra.Command{
 		Use:   pqTestCategory,
 		Short: "Run post-quantum key ceremony tests",
-		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a threshold leanXMSS key as one operator of the cluster. Experimental: the ceremony is simulated, no key is created and the results cannot be published yet.`,
+		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster. Experimental: the ceremony is simulated, no key is created.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return mustOutputToFileOnQuiet(cmd)
@@ -48,15 +49,18 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	}
 
 	bindTestFlags(cmd, &config.testConfig)
+	cmd.Flags().IntVar(&config.Operators, "operators", 0, "The number of operators in the cluster, instead of a definition or lock file.")
 	cmd.Flags().StringVar(&config.LockFile, "lock-file", ".charon/cluster-lock.json", "The path to the cluster lock file defining the distributed validator cluster.")
-	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL. Takes precedence over the lock file.")
-	cmd.Flags().DurationVar(&config.Duration, "duration", 2*time.Minute, "Time to run the simulated key ceremony for.")
+	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL, instead of a lock file.")
+	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the simulated key ceremony for.")
+
+	cmd.MarkFlagsMutuallyExclusive("operators", "definition-file", "lock-file")
 
 	return cmd
 }
 
-func supportedPQTestCases() map[testCaseName]func(pqShape, pqSimResult) testResult {
-	return map[testCaseName]func(pqShape, pqSimResult) testResult{
+func supportedPQTestCases() map[testCaseName]func(int, pqSimResult) testResult {
+	return map[testCaseName]func(int, pqSimResult) testResult{
 		{name: "CeremonySpeed", order: 1}:  pqCeremonySpeedTest,
 		{name: "CeremonyUpload", order: 2}: pqCeremonyUploadTest,
 	}
@@ -74,7 +78,7 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 			z.Any("duration", cfg.Duration), z.Any("timeout", cfg.Timeout))
 	}
 
-	shape, err := loadPQShape(ctx, cfg)
+	operators, err := loadPQOperators(ctx, cfg)
 	if err != nil {
 		return res, err
 	}
@@ -94,9 +98,9 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 	startTime := time.Now()
 
 	log.Info(ctx, "Simulating the key ceremony...",
-		z.Int("operators", shape.n), z.Int("threshold", shape.t), z.Any("duration", cfg.Duration))
+		z.Int("operators", operators), z.Any("duration", cfg.Duration))
 
-	sim, err := runPQSim(timeoutCtx, shape, cfg.Duration)
+	sim, err := runPQSim(timeoutCtx, operators, cfg.Duration)
 
 	var results []testResult
 
@@ -106,7 +110,7 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 			continue
 		}
 
-		results = append(results, testCases[t](shape, sim))
+		results = append(results, testCases[t](operators, sim))
 	}
 
 	// No score: the speeds of a good, an average and a poor verdict are not decided yet.
@@ -133,75 +137,41 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 	return res, nil
 }
 
-// loadPQShape returns the shape of the cluster of the definition or lock file, with the nearest threshold the
-// key ceremony supports.
-func loadPQShape(ctx context.Context, cfg testPQConfig) (pqShape, error) {
-	var def cluster.Definition
+// loadPQOperators returns the number of operators of the flag, else of the definition file, else of the lock file.
+// The speed of the ceremony depends on the number of operators only.
+func loadPQOperators(ctx context.Context, cfg testPQConfig) (int, error) {
+	if cfg.Operators != 0 {
+		return cfg.Operators, nil
+	}
 
 	if cfg.DefinitionFile != "" {
-		var err error
-
-		def, err = loadDefinition(ctx, cfg.DefinitionFile, "")
+		def, err := loadDefinition(ctx, cfg.DefinitionFile, "")
 		if err != nil {
-			return pqShape{}, errors.Wrap(err, "read definition file", z.Str("path", cfg.DefinitionFile))
-		}
-	} else {
-		f, err := os.ReadFile(cfg.LockFile)
-		if err != nil {
-			return pqShape{}, errors.Wrap(err, "read lock file", z.Str("path", cfg.LockFile))
+			return 0, errors.Wrap(err, "read definition file", z.Str("path", cfg.DefinitionFile))
 		}
 
-		var lock cluster.Lock
-
-		err = json.Unmarshal(f, &lock)
-		if err != nil {
-			return pqShape{}, errors.Wrap(err, "unmarshal lock json", z.Str("path", cfg.LockFile))
-		}
-
-		def = lock.Definition
+		return len(def.Operators), nil
 	}
 
-	shape, ok := nearestPQShape(len(def.Operators), def.Threshold)
-	if !ok {
-		return pqShape{}, errors.New("the key ceremony supports no threshold for the cluster", z.Int("operators", len(def.Operators)))
+	f, err := os.ReadFile(cfg.LockFile)
+	if err != nil {
+		return 0, errors.Wrap(err, "read lock file", z.Str("path", cfg.LockFile))
 	}
 
-	if shape.t != def.Threshold {
-		log.Warn(ctx, "The key ceremony does not support the cluster threshold, testing the nearest supported one", nil,
-			z.Int("cluster_threshold", def.Threshold), z.Int("tested_threshold", shape.t), z.Int("operators", shape.n))
+	var lock cluster.Lock
+
+	err = json.Unmarshal(f, &lock)
+	if err != nil {
+		return 0, errors.Wrap(err, "unmarshal lock json", z.Str("path", cfg.LockFile))
 	}
 
-	return shape, nil
-}
-
-// nearestPQShape returns the supported shape of n operators whose threshold is nearest to the threshold, and false if
-// there is none.
-func nearestPQShape(n, threshold int) (pqShape, bool) {
-	var (
-		best  pqShape
-		found bool
-	)
-
-	for t := 1; t <= n; t++ {
-		s := pqShape{n: n, t: t}
-		if s.validate() != nil {
-			continue
-		}
-
-		// The supported thresholds are consecutive, so the nearest is the last one not above the threshold, or the
-		// first one at all.
-		if !found || t <= threshold {
-			best, found = s, true
-		}
-	}
-
-	return best, found
+	return len(lock.Operators), nil
 }
 
 // pqCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
-func pqCeremonySpeedTest(shape pqShape, sim pqSimResult) testResult {
-	measurement := strconv.FormatFloat(sim.LeavesPerSecond, 'f', 1, 64) + " leaves/s at " +
-		strconv.Itoa(shape.t) + "-of-" + strconv.Itoa(shape.n)
+func pqCeremonySpeedTest(operators int, sim pqSimResult) testResult {
+	measurement := strconv.FormatFloat(sim.LeavesPerSecond, 'f', 1, 64) + " leaves/s with " +
+		strconv.Itoa(operators) + " operators"
 	if !sim.Measured {
 		measurement += " (extrapolated)"
 	}
@@ -210,7 +180,7 @@ func pqCeremonySpeedTest(shape pqShape, sim pqSimResult) testResult {
 }
 
 // pqCeremonyUploadTest reports the upload speed the operator needs to sustain the speed of pqCeremonySpeedTest.
-func pqCeremonyUploadTest(_ pqShape, sim pqSimResult) testResult {
+func pqCeremonyUploadTest(_ int, sim pqSimResult) testResult {
 	mbps := sim.LeavesPerSecond * sim.BytesPerLeaf * 8 / 1e6
 
 	return testResult{
