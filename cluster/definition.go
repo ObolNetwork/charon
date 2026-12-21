@@ -54,6 +54,13 @@ func WithDKGAlgorithm(algorithm string) func(*Definition) {
 	}
 }
 
+// WithBuilderURLs returns an option to set the builder URLs in the new definition.
+func WithBuilderURLs(urls []string) func(*Definition) {
+	return func(d *Definition) {
+		d.BuilderURLs = urls
+	}
+}
+
 // WithLegacyVAddrs returns an option to set single feeRecipient address and withdrawal address to validator addresses.
 func WithLegacyVAddrs(feeRecipientAddress, withdrawalAddress string) func(*Definition) {
 	return func(d *Definition) {
@@ -104,9 +111,9 @@ func NewDefinition(name string, numVals int, threshold int, feeRecipientAddresse
 		Compounding:       compounding,
 	}
 
-	for i := range numVals {
+	for i, feeRecipientAddress := range feeRecipientAddresses {
 		def.ValidatorAddresses = append(def.ValidatorAddresses, ValidatorAddresses{
-			FeeRecipientAddress: feeRecipientAddresses[i],
+			FeeRecipientAddress: feeRecipientAddress,
 			WithdrawalAddress:   withdrawalAddresses[i],
 		})
 	}
@@ -130,6 +137,10 @@ func NewDefinition(name string, numVals int, threshold int, feeRecipientAddresse
 
 	if def.Compounding && !supportCompounding(def.Version) {
 		return Definition{}, errors.New("version does not support compounding", z.Str("version", def.Version))
+	}
+
+	if len(def.BuilderURLs) != 0 && !SupportBuilders(def.Version) {
+		return Definition{}, errors.New("version does not support builders", z.Str("version", def.Version))
 	}
 
 	if def.TargetGasLimit == 0 && supportTargetGasLimit(def.Version) {
@@ -193,8 +204,11 @@ type Definition struct {
 	// Compounding flag enables compounding rewards for validators by using 0x02 withdrawal credentials.
 	Compounding bool `config_hash:"14" definition_hash:"14" json:"compounding" ssz:"bool"`
 
+	// BuilderURLs are the URLs of the cluster's initial builders (v1.12 only), the proposer config holds the current ones.
+	BuilderURLs []string `config_hash:"15" definition_hash:"15" json:"builders" ssz:"List[ByteList[2048],32]"`
+
 	// ConfigHash uniquely identifies a cluster definition excluding operator ENRs and signatures.
-	ConfigHash []byte `config_hash:"-" definition_hash:"15" json:"config_hash" ssz:"Bytes32"`
+	ConfigHash []byte `config_hash:"-" definition_hash:"16" json:"config_hash" ssz:"Bytes32"`
 
 	// DefinitionHash uniquely identifies a cluster definition including operator ENRs and signatures.
 	DefinitionHash []byte `config_hash:"-" definition_hash:"-" json:"definition_hash" ssz:"Bytes32"`
@@ -351,9 +365,9 @@ func validateSignatureLength(version string, sig []byte, fieldName string) error
 		return nil // Empty signatures are valid.
 	}
 
-	// Variable-length (Safe multisig) signatures are only represented by the v1.11 schema; earlier
+	// Variable-length (Safe multisig) signatures are only represented from the v1.11 schema; earlier
 	// versions hash via fixed Bytes65 and must therefore be exactly one 65-byte signature.
-	if !isAnyVersion(version, v1_11) {
+	if !isAnyVersion(version, v1_11, v1_12) {
 		if len(sig) != sszLenK1Sig {
 			return errors.New("signature must be 65 bytes",
 				z.Str("field", fieldName),
@@ -505,8 +519,8 @@ func (d Definition) MarshalJSON() ([]byte, error) {
 		return marshalDefinitionV1x8(d2)
 	case isAnyVersion(d2.Version, v1_9):
 		return marshalDefinitionV1x9(d2)
-	case isAnyVersion(d2.Version, v1_10, v1_11):
-		return marshalDefinitionV1x10to11(d2)
+	case isAnyVersion(d2.Version, v1_10, v1_11, v1_12):
+		return marshalDefinitionV1x10to12(d2)
 	default:
 		return nil, errors.New("unsupported version")
 	}
@@ -562,8 +576,8 @@ func (d *Definition) UnmarshalJSON(data []byte) error {
 		if err != nil {
 			return err
 		}
-	case isAnyVersion(version.Version, v1_10, v1_11):
-		def, err = unmarshalDefinitionV1x10to11(data)
+	case isAnyVersion(version.Version, v1_10, v1_11, v1_12):
+		def, err = unmarshalDefinitionV1x10to12(data)
 		if err != nil {
 			return err
 		}
@@ -881,8 +895,8 @@ func marshalDefinitionV1x9(def Definition) ([]byte, error) {
 	return resp, nil
 }
 
-func marshalDefinitionV1x10to11(def Definition) ([]byte, error) {
-	resp, err := json.Marshal(definitionJSONv1x10to11{
+func marshalDefinitionV1x10to12(def Definition) ([]byte, error) {
+	resp, err := json.Marshal(definitionJSONv1x10to12{
 		Name:               def.Name,
 		UUID:               def.UUID,
 		Version:            def.Version,
@@ -903,6 +917,7 @@ func marshalDefinitionV1x10to11(def Definition) ([]byte, error) {
 		ConsensusProtocol: def.ConsensusProtocol,
 		TargetGasLimit:    def.TargetGasLimit,
 		Compounding:       def.Compounding,
+		Builders:          buildersToJSON(def),
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "marshal definition", z.Str("version", def.Version))
@@ -1112,10 +1127,10 @@ func unmarshalDefinitionV1x9(data []byte) (def Definition, err error) {
 	}, nil
 }
 
-func unmarshalDefinitionV1x10to11(data []byte) (def Definition, err error) {
-	var defJSON definitionJSONv1x10to11
+func unmarshalDefinitionV1x10to12(data []byte) (def Definition, err error) {
+	var defJSON definitionJSONv1x10to12
 	if err := json.Unmarshal(data, &defJSON); err != nil {
-		return Definition{}, errors.Wrap(err, "unmarshal definition v1.10 to v1.11")
+		return Definition{}, errors.Wrap(err, "unmarshal definition v1.10 to v1.12")
 	}
 
 	if len(defJSON.ValidatorAddresses) != defJSON.NumValidators {
@@ -1147,7 +1162,13 @@ func unmarshalDefinitionV1x10to11(data []byte) (def Definition, err error) {
 		ConsensusProtocol: defJSON.ConsensusProtocol,
 		TargetGasLimit:    defJSON.TargetGasLimit,
 		Compounding:       defJSON.Compounding,
+		BuilderURLs:       builderURLsFromJSON(defJSON.Version, defJSON.Builders),
 	}, nil
+}
+
+// SupportBuilders returns true if the provided definition version supports builders.
+func SupportBuilders(version string) bool {
+	return !isAnyVersion(version, v1_0, v1_1, v1_2, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9, v1_10, v1_11)
 }
 
 // supportEIP712Sigs returns true if the provided definition version supports EIP712 signatures.
@@ -1287,8 +1308,8 @@ type definitionJSONv1x9 struct {
 	DefinitionHash     ethHex                    `json:"definition_hash"`
 }
 
-// definitionJSONv1x10to11 is the json formatter of Definition for versions v1.10 and v1.11.
-type definitionJSONv1x10to11 struct {
+// definitionJSONv1x10to12 is the json formatter of Definition for versions v1.10 to v1.12.
+type definitionJSONv1x10to12 struct {
 	Name               string                    `json:"name,omitempty"`
 	Creator            creatorJSON               `json:"creator"`
 	Operators          []operatorJSONv1x2orLater `json:"operators"`
@@ -1304,8 +1325,43 @@ type definitionJSONv1x10to11 struct {
 	ConsensusProtocol  string                    `json:"consensus_protocol"`
 	TargetGasLimit     uint                      `json:"target_gas_limit"`
 	Compounding        bool                      `json:"compounding"`
+	Builders           *[]builderJSON            `json:"builders,omitempty"` // v1.12 only
 	ConfigHash         ethHex                    `json:"config_hash"`
 	DefinitionHash     ethHex                    `json:"definition_hash"`
+}
+
+// builderJSON is the json formatter of a definition's builder.
+type builderJSON struct {
+	URL string `json:"url"`
+}
+
+// buildersToJSON returns the definition's builders, nil if its version has none.
+func buildersToJSON(def Definition) *[]builderJSON {
+	if !SupportBuilders(def.Version) {
+		return nil
+	}
+
+	builders := make([]builderJSON, 0, len(def.BuilderURLs))
+	for _, u := range def.BuilderURLs {
+		builders = append(builders, builderJSON{URL: u})
+	}
+
+	return &builders
+}
+
+// builderURLsFromJSON returns the builder URLs, none if the version has no builders. The proposer config
+// validates them.
+func builderURLsFromJSON(version string, builders *[]builderJSON) []string {
+	if !SupportBuilders(version) || builders == nil {
+		return nil
+	}
+
+	var urls []string
+	for _, b := range *builders {
+		urls = append(urls, b.URL)
+	}
+
+	return urls
 }
 
 // Creator identifies the creator of a cluster definition.

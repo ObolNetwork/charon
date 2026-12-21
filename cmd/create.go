@@ -10,6 +10,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/eth2util"
 )
 
@@ -126,4 +127,18 @@ func checksumAddrs(ctx context.Context, addrs []string, kind string, network str
 	}
 
 	return resp, nil
+}
+
+// createBuilderURLsFlag is the flag setting the builders of a new cluster definition.
+const createBuilderURLsFlag = "proposer-config-builder-urls"
+
+// bindBuilderURLsFlag binds the flag setting the builders of a new cluster definition.
+func bindBuilderURLsFlag(cmd *cobra.Command, urls *[]string) {
+	cmd.Flags().StringSliceVar(urls, createBuilderURLsFlag, nil, "Comma separated list of builder API URLs written into the cluster definition, "+
+		"to request execution payload bids from directly, from the gloas fork onwards. Other builder settings start at their defaults, "+
+		"change them later with charon alpha proposer edit.")
+
+	wrapPreRunE(cmd, func(*cobra.Command, []string) error {
+		return proposerconfig.ValidateBuilderURLs(createBuilderURLsFlag, *urls)
+	})
 }
