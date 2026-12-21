@@ -36,6 +36,7 @@ on ethresear.ch.
 | leanXMSS at leanVM bindings-v0.24.0-beta.1 (`pq-orbit` eda0e51e): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
+| Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process with mock VCs |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
 | Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
 | One deadline per duty; late signatures are never published | works |
@@ -156,6 +157,7 @@ The keystore for one operator's share is a draft ERC:
 | `core/validatorapi/` | the selections endpoint, header and PQ submit routing |
 | `eth2util/dvlayout/` | the `gasper-v0` and `orbit-v0` leaf layouts |
 | `p2p/hybrid.go` | the hybrid post-quantum TLS transport |
+| `testutil/validatormock/pqattest.go`, `testutil/beaconmock/pqorbit.go` | the mock PQ VC and pq-orbit duties for the readiness test |
 
 ## Build and test
 

@@ -1,0 +1,1134 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+//go:build pq
+
+package integration_test
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"maps"
+	"math/rand"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	eth2api "github.com/attestantio/go-eth2-client/api"
+	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/libp2p/go-libp2p"
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/obolnetwork/charon/app/eth2wrap"
+	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/core/consensus/qbft"
+	"github.com/obolnetwork/charon/core/consensus/timer"
+	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
+	"github.com/obolnetwork/charon/core/dutydb"
+	"github.com/obolnetwork/charon/core/fetcher"
+	coremocks "github.com/obolnetwork/charon/core/mocks"
+	"github.com/obolnetwork/charon/core/parsigex"
+	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/core/validatorapi"
+	"github.com/obolnetwork/charon/dkg/pq"
+	"github.com/obolnetwork/charon/eth2util"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
+	"github.com/obolnetwork/charon/eth2util/enr"
+	"github.com/obolnetwork/charon/eth2util/signing"
+	"github.com/obolnetwork/charon/p2p"
+	"github.com/obolnetwork/charon/testutil"
+	"github.com/obolnetwork/charon/testutil/beaconmock"
+	"github.com/obolnetwork/charon/testutil/relay"
+	"github.com/obolnetwork/charon/testutil/validatormock"
+)
+
+// pqSlotDuration is the slot duration of the readiness test, whole seconds (SECONDS_PER_SLOT). A slot whose round-1
+// leader is offline decides in round 2, 1 s after the 2500 bps due time, since the gloas attester round timer is not
+// scaled to the slot, while the release cutoff is 11/20 of the slot minus 600 ms: 3.0 s against 3.8 s at 8 s slots,
+// 2.5 s against 2.7 s at 6 s, and too late below.
+var pqSlotDuration = flag.Duration("pq-slot-duration", 8*time.Second, "Slot duration of the PQ DV readiness test")
+
+const (
+	pqOperators     = 4
+	pqThreshold     = 3
+	pqSlotsPerEpoch = 32
+	pqValidators    = 32
+	pqRounds        = 3
+	pqAnchorEpoch   = 1
+	pqLifetime      = 8 // Attestation epochs of each key from the anchor.
+	pqOrbitSize     = 8 // Of the 16 orbit candidates, each epoch.
+	pqFirstIndex    = 1000
+	pqBlockDelay    = 12 // The head event arrives 1/12 of the slot after its start (1 s at 12 s).
+)
+
+// TestPQDVReadiness runs a 3-of-4 PQ DV cluster (orbit-v0 keys of 32 validators from the PQ DKG, 16 core and 16 orbit
+// candidates of which 8 attest per epoch) through full 32-slot epochs on the wall clock with gloas timing, each node with charon's fetcher, QBFT
+// consensus with PQ randomness shares on COMMIT, dutydb, parsigex and the PQ validator API, and a mock PQ VC
+// (validatormock.RunPQAttester) holding the operator's tlxmss shares:
+//
+//   - the tail of the anchor epoch warms up;
+//   - in the next epoch, a node crashes right after it voted in a slot and restarts 0.5 s later: the restarted node only
+//     observes that slot (the persisted participation fence) and votes again from the next;
+//   - in the epoch after, another node is offline, the round-1 leader of some of its duties.
+//
+// Every attestation of the beacon node's duties in those two epochs combines and verifies with tlxmss before its
+// deadline at every node that was up for the whole duty, every (key, leaf) opens one signing root cluster-wide, and
+// the restarted node sends no message in the instance it fenced.
+func TestPQDVReadiness(t *testing.T) {
+	skipIfDisabled(t)
+
+	if testing.Short() {
+		t.Skip("minutes of wall clock")
+	}
+
+	slotDuration := pqSlotDuration.Truncate(time.Second)
+	require.GreaterOrEqual(t, slotDuration, 2*time.Second)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	random := rand.New(rand.NewSource(1))
+	lock, p2pKeys, _ := cluster.NewForT(t, pqValidators, pqThreshold, pqOperators, 1, random)
+
+	start := time.Now()
+	keys := pqKeys(t, lock.Definition, p2pKeys)
+	t.Logf("PQ DKG of %d orbit-v0 keys: %s", pqValidators, time.Since(start).Round(time.Millisecond))
+
+	// Start 3 slots before slot 21 of the anchor epoch, the VCs' epoch-ahead post.
+	// Whole seconds, as the beacon API's genesis_time: charon's timers and the harness share one clock.
+	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(pqAnchorEpoch*pqSlotsPerEpoch+18) * slotDuration)
+
+	set := beaconmock.PQOrbitSet{OrbitSize: pqOrbitSize}
+	for v := range pqValidators {
+		if v < pqValidators/2 {
+			set.Core = append(set.Core, eth2p0.ValidatorIndex(pqFirstIndex+v))
+		} else {
+			set.Candidates = append(set.Candidates, eth2p0.ValidatorIndex(pqFirstIndex+v))
+		}
+	}
+
+	bmock, err := beaconmock.New(ctx,
+		beaconmock.WithGenesisTime(genesis),
+		beaconmock.WithSlotDuration(slotDuration),
+		beaconmock.WithSlotsPerEpoch(pqSlotsPerEpoch),
+		beaconmock.WithSpecOverride("GLOAS_FORK_VERSION", "0x07000000"),
+		beaconmock.WithSpecOverride("GLOAS_FORK_EPOCH", "0"),
+		beaconmock.WithPQOrbitAttesterDuties(set),
+		beaconmock.WithAttestationDataLatency(func(slot eth2p0.Slot) time.Duration {
+			return 20*time.Millisecond + time.Duration(uint64(slot)%5)*10*time.Millisecond
+		}),
+	)
+	require.NoError(t, err)
+
+	h := newPQHarness(t, ctx, bmock, lock, p2pKeys, keys, genesis, slotDuration, set)
+
+	firstEpoch := uint64(pqAnchorEpoch + 1)
+	restartSlot := h.firstDutySlot(t, firstEpoch*pqSlotsPerEpoch+4)
+	// The offline node leads round 1 of the first duty slot of its epoch, so that slot decides in round 2.
+	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
+	restarting := (offline + 2) % pqOperators
+
+	for i := range pqOperators {
+		h.start(t, i)
+		h.startVC(t, i)
+	}
+
+	// The restart: crash right after the node's first message in the slot's instance (its participation fence is on
+	// disk), stay down 0.5 s, restart with the same data directory. The restarted node is fenced in that slot.
+	h.waitParticipating(t, restarting, restartSlot)
+	time.Sleep(50 * time.Millisecond)
+	h.stop(restarting)
+	time.Sleep(500 * time.Millisecond)
+	h.start(t, restarting)
+	require.True(t, h.node(restarting).comp.Observer(core.NewAttesterDuty(restartSlot)), "restarted node not fenced in the slot it voted in")
+
+	// The offline node: down for the whole next epoch.
+	h.sleepUntil(t, h.slotStart((firstEpoch+1)*pqSlotsPerEpoch))
+	h.stop(offline)
+
+	lastSlot := (firstEpoch+2)*pqSlotsPerEpoch - 1
+	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(slotDuration))
+
+	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
+}
+
+// pqLeader is the QBFT leader of a round of the attester duty of a slot (core/consensus/qbft).
+func pqLeader(slot uint64, round int64) int {
+	return int((int64(slot) + int64(core.DutyAttester) + round) % pqOperators)
+}
+
+// pqKeyFiles are the PQ key files of one operator and validator.
+type pqKeyFiles struct {
+	keystore, cache, public string
+	password                []byte
+	pin                     pqdv.Pin
+}
+
+// pqKeys runs the PQ DKG of the cluster: orbit-v0 core keys with the one-off leaves, pqLifetime attestation epochs from
+// the anchor and one leaf per class. It returns the files by validator, then operator.
+func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) [][]pqKeyFiles {
+	t.Helper()
+
+	root := t.TempDir()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	relayAddr := relay.StartRelay(ctx, t)
+
+	var (
+		eg   errgroup.Group
+		mu   sync.Mutex
+		hs   []host.Host
+		dirs []string
+	)
+
+	connect := func(h host.Host) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		for _, o := range hs {
+			go func() { _ = h.Connect(ctx, peer.AddrInfo{ID: o.ID(), Addrs: o.Addrs()}) }()
+		}
+
+		hs = append(hs, h)
+	}
+
+	for i := range def.Operators {
+		dir := filepath.Join(root, fmt.Sprintf("node%d", i))
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+
+		dirs = append(dirs, dir)
+		defCopy := def
+
+		conf := pq.Config{
+			DataDir:          dir,
+			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
+			Log:              log.DefaultConfig(),
+			Layout:           dvlayout.OrbitV0,
+			Role:             dvlayout.RoleCore,
+			AnchorEpoch:      pqAnchorEpoch,
+			StartEpoch:       pqAnchorEpoch,
+			LifetimeEpochs:   pqLifetime,
+			ClassLeaves:      1,
+			PTCLeaves:        1,
+			Threads:          2,
+			CeremonyTimeout:  10 * time.Minute,
+			ProgressInterval: time.Minute,
+			TestConfig: pq.TestConfig{
+				Def:             &defCopy,
+				P2PKey:          p2pKeys[i],
+				FastKDF:         true,
+				P2PNodeCallback: connect,
+			},
+		}
+
+		eg.Go(func() error {
+			err := pq.Run(ctx, conf)
+			if err != nil {
+				cancel()
+			}
+
+			return err
+		})
+	}
+
+	err := eg.Wait()
+	testutil.SkipIfBindErr(t, err)
+	require.NoError(t, err)
+
+	resp := make([][]pqKeyFiles, pqValidators)
+
+	for _, dir := range dirs {
+		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"), pq.ImportDKG)
+		require.NoError(t, err)
+		require.Len(t, lock.Validators, pqValidators)
+
+		for v := range pqValidators {
+			vdir := filepath.Join(dir, "pq", fmt.Sprintf("validator_%d", v))
+			password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
+			require.NoError(t, err)
+
+			pin, err := lock.Validators[v].Pin()
+			require.NoError(t, err)
+
+			keystore := filepath.Join(vdir, "keystore.json")
+			resp[v] = append(resp[v], pqKeyFiles{
+				keystore: keystore,
+				password: password,
+				cache:    filepath.Join(vdir, "cache.ssz"),
+				public:   pqPublicKeystore(t, keystore),
+				pin:      pin,
+			})
+		}
+	}
+
+	return resp
+}
+
+// pqPublicKeystore writes the keystore without its crypto section next to it, all that charon's combiner gets.
+func pqPublicKeystore(t *testing.T, keystore string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(keystore)
+	require.NoError(t, err)
+
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(b, &fields))
+	delete(fields, "crypto")
+
+	b, err = json.Marshal(fields)
+	require.NoError(t, err)
+
+	public := filepath.Join(filepath.Dir(keystore), "keystore-public.json")
+	require.NoError(t, os.WriteFile(public, b, 0o600))
+
+	return public
+}
+
+// pqValidator is a DV of the cluster.
+type pqValidator struct {
+	index  eth2p0.ValidatorIndex
+	pubkey core.PubKey
+	xmss   [pqdv.PublicKeySize]byte
+	files  []pqKeyFiles // By operator.
+}
+
+// pqHarness runs the in-process cluster on the wall clock.
+type pqHarness struct {
+	t            *testing.T
+	ctx          context.Context
+	bmock        beaconmock.Mock
+	forks        eth2wrap.ForkForkSchedule
+	slotOffset   core.SlotOffsetFunc
+	genesis      time.Time
+	slotDuration time.Duration
+	layout       dvlayout.Layout
+	set          beaconmock.PQOrbitSet
+	vals         []pqValidator
+
+	p2pKeys []*k1.PrivateKey
+	peers   []p2p.Peer
+	peerIDs []peer.ID
+	peerMap map[peer.ID]cluster.NodeIdx
+	addrs   []multiaddr.Multiaddr
+	dataDir []string // The fence file's directory of each node, kept across restarts.
+
+	mu    sync.Mutex
+	nodes []*pqNode // nil while down.
+	urls  []atomic.Value
+	// participating is closed before each node's first message of a slot, by (node, slot).
+	participating map[[2]uint64]chan struct{}
+	// messages counts the messages of each node process by (node, boot time in ns, slot).
+	messages map[[3]int64]int
+
+	evMu      sync.Mutex
+	decided   map[[2]uint64]time.Time         // (node, slot) → decision time.
+	rounds    map[[2]uint64]int64             // (node, slot) → decided round.
+	combined  map[pqDutyKey]map[int]pqCombine // Per node.
+	vcReports []validatormock.PQReport
+	vcPosts   []validatormock.PQPost
+	instances []*pbv1.SniffedConsensusInstance
+	downs     map[int][]pqWindow // When each node was down.
+}
+
+type pqDutyKey struct {
+	slot      uint64
+	validator eth2p0.ValidatorIndex
+}
+
+type pqCombine struct {
+	at   time.Time
+	leaf uint32
+	root [32]byte
+	sig  [pqdv.SignatureSize]byte
+}
+
+type pqWindow struct{ from, to time.Time }
+
+// pqNode is a running charon process of the cluster.
+type pqNode struct {
+	idx       int
+	cancel    context.CancelFunc
+	host      host.Host
+	comp      *pqdv.Component
+	combiners []*pqdv.Combiner
+	server    *httptest.Server
+	booted    time.Time
+}
+
+func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock cluster.Lock, p2pKeys []*k1.PrivateKey,
+	keys [][]pqKeyFiles, genesis time.Time, slotDuration time.Duration, set beaconmock.PQOrbitSet,
+) *pqHarness {
+	t.Helper()
+
+	bnGenesis, err := eth2wrap.FetchGenesisTime(ctx, bmock)
+	require.NoError(t, err)
+	require.True(t, bnGenesis.Equal(genesis), "beacon node genesis %s, harness %s", bnGenesis, genesis)
+
+	forks, err := eth2wrap.FetchForkConfig(ctx, bmock)
+	require.NoError(t, err)
+	require.True(t, forks.Active(eth2wrap.Gloas, 0))
+
+	slotOffset, err := core.NewSlotOffsetFunc(ctx, bmock, func() eth2wrap.ForkForkSchedule { return forks })
+	require.NoError(t, err)
+
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, pqAnchorEpoch, dvlayout.DevnetLifetimeEpochs)
+	require.NoError(t, err)
+	layout, err = layout.WithClassLeaves(1)
+	require.NoError(t, err)
+
+	h := &pqHarness{
+		t: t, ctx: ctx, bmock: bmock, forks: forks, slotOffset: slotOffset, genesis: genesis, slotDuration: slotDuration,
+		layout: layout, set: set, p2pKeys: p2pKeys,
+		nodes:         make([]*pqNode, pqOperators),
+		urls:          make([]atomic.Value, pqOperators),
+		participating: make(map[[2]uint64]chan struct{}),
+		messages:      make(map[[3]int64]int),
+		decided:       make(map[[2]uint64]time.Time),
+		rounds:        make(map[[2]uint64]int64),
+		combined:      make(map[pqDutyKey]map[int]pqCombine),
+		downs:         make(map[int][]pqWindow),
+		peerMap:       make(map[peer.ID]cluster.NodeIdx),
+	}
+
+	for v, files := range keys {
+		c, err := pqdv.OpenCombiner(files[0].public, files[0].cache, files[0].pin)
+		require.NoError(t, err)
+
+		xmss := c.PublicKey()
+		c.Close()
+
+		h.vals = append(h.vals, pqValidator{
+			index:  eth2p0.ValidatorIndex(pqFirstIndex + v),
+			pubkey: core.PubKey("0x" + hex.EncodeToString(xmss[:])),
+			xmss:   xmss,
+			files:  files,
+		})
+	}
+
+	for i := range pqOperators {
+		record, err := enr.Parse(lock.Operators[i].ENR)
+		require.NoError(t, err)
+
+		p, err := p2p.NewPeerFromENR(record, i)
+		require.NoError(t, err)
+
+		h.peers = append(h.peers, p)
+		h.peerIDs = append(h.peerIDs, p.ID)
+		h.peerMap[p.ID] = cluster.NodeIdx{PeerIdx: i, ShareIdx: i + 1}
+
+		addr := testutil.AvailableAddr(t)
+		maddr, err := multiaddr.NewMultiaddr(fmt.Sprintf("/ip4/%s/tcp/%d", addr.IP, addr.Port))
+		require.NoError(t, err)
+
+		h.addrs = append(h.addrs, maddr)
+		h.dataDir = append(h.dataDir, t.TempDir())
+		h.urls[i].Store("http://127.0.0.1:1") // Refused until the node starts.
+	}
+
+	t.Cleanup(func() {
+		for i := range pqOperators {
+			h.stop(i)
+		}
+	})
+
+	return h
+}
+
+func (h *pqHarness) slotStart(slot uint64) time.Time {
+	return h.genesis.Add(time.Duration(slot) * h.slotDuration)
+}
+
+func (h *pqHarness) currentSlot() uint64 {
+	return uint64(time.Since(h.genesis) / h.slotDuration)
+}
+
+func (h *pqHarness) deadline(slot uint64) time.Time {
+	return pqdv.DeadlineFunc(h.genesis, h.slotDuration)(core.NewAttesterDuty(slot))
+}
+
+func (h *pqHarness) sleepUntil(t *testing.T, at time.Time) {
+	t.Helper()
+
+	select {
+	case <-h.ctx.Done():
+		t.Fatal("context cancelled")
+	case <-time.After(time.Until(at)):
+	}
+}
+
+func (h *pqHarness) node(i int) *pqNode {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.nodes[i]
+}
+
+// duties returns the beacon node's attester duties of the cluster's validators at a slot.
+func (h *pqHarness) duties(slot uint64) []*eth2v1.AttesterDuty {
+	var indices []eth2p0.ValidatorIndex
+	for _, v := range h.vals {
+		indices = append(indices, v.index)
+	}
+
+	var resp []*eth2v1.AttesterDuty
+
+	for _, d := range h.set.Duties(eth2p0.Epoch(slot/pqSlotsPerEpoch), pqSlotsPerEpoch, indices) {
+		if uint64(d.Slot) == slot {
+			resp = append(resp, d)
+		}
+	}
+
+	return resp
+}
+
+// firstDutySlot returns the first slot from slot with a duty.
+func (h *pqHarness) firstDutySlot(t *testing.T, slot uint64) uint64 {
+	t.Helper()
+
+	for s := slot; s < slot+pqSlotsPerEpoch; s++ {
+		if len(h.duties(s)) > 0 {
+			return s
+		}
+	}
+
+	t.Fatal("no duty slot")
+
+	return 0
+}
+
+func (h *pqHarness) validator(idx eth2p0.ValidatorIndex) pqValidator {
+	return h.vals[int(idx)-pqFirstIndex]
+}
+
+func (h *pqHarness) signingRoot(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error) {
+	root, err := data.HashTreeRoot()
+	if err != nil {
+		return [32]byte{}, err
+	}
+
+	return signing.GetDataRoot(ctx, h.bmock, signing.DomainBeaconAttester, data.Target.Epoch, root)
+}
+
+// waitParticipating waits for node i's first consensus message of a slot.
+func (h *pqHarness) waitParticipating(t *testing.T, i int, slot uint64) {
+	t.Helper()
+
+	select {
+	case <-h.participated(i, slot):
+	case <-time.After(time.Until(h.deadline(slot))):
+		t.Fatalf("node %d did not take part in slot %d", i, slot)
+	}
+}
+
+func (h *pqHarness) participated(i int, slot uint64) chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	k := [2]uint64{uint64(i), slot}
+	if _, ok := h.participating[k]; !ok {
+		h.participating[k] = make(chan struct{})
+	}
+
+	return h.participating[k]
+}
+
+// pqHook counts the messages of a node process and signals its first of each slot. The consensus calls Participating
+// before every message, after the Observer check, so a fenced instance counts none.
+type pqHook struct {
+	*pqdv.Component
+
+	h      *pqHarness
+	idx    int
+	booted time.Time
+}
+
+func (k pqHook) Participating(ctx context.Context, duty core.Duty) error {
+	if err := k.Component.Participating(ctx, duty); err != nil {
+		return err
+	}
+
+	ch := k.h.participated(k.idx, duty.Slot)
+
+	k.h.mu.Lock()
+	defer k.h.mu.Unlock()
+
+	k.h.messages[[3]int64{int64(k.idx), k.booted.UnixNano(), int64(duty.Slot)}]++
+
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+
+	return nil
+}
+
+// start starts node i as a new process: a new host on its address and key, component, consensus, dutydb, parsigex,
+// fetcher, validator API and slot ticker. Its fence file persists across restarts.
+func (h *pqHarness) start(t *testing.T, i int) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(h.ctx)
+	n := &pqNode{idx: i, cancel: cancel, booted: time.Now()}
+
+	hst, err := libp2p.New(libp2p.Identity((*libp2pcrypto.Secp256k1PrivateKey)(h.p2pKeys[i])), libp2p.ListenAddrs(h.addrs[i]))
+	testutil.SkipIfBindErr(t, err)
+	require.NoError(t, err)
+
+	n.host = hst
+
+	h.mu.Lock()
+	for j, o := range h.nodes {
+		if o != nil && j != i {
+			go func() { _ = hst.Connect(ctx, peer.AddrInfo{ID: o.host.ID(), Addrs: o.host.Addrs()}) }()
+		}
+	}
+	h.mu.Unlock()
+
+	fencePath := filepath.Join(h.dataDir[i], "pq-fence.json")
+
+	mode := pqdv.FenceProvision
+	if _, err := os.Stat(fencePath); err == nil {
+		mode = pqdv.FenceResume
+	}
+
+	keys := make(map[core.PubKey]pqdv.ValidatorKey)
+
+	for _, v := range h.vals {
+		c, err := pqdv.OpenCombiner(v.files[i].public, v.files[i].cache, v.files[i].pin)
+		require.NoError(t, err)
+
+		n.combiners = append(n.combiners, c)
+		keys[v.pubkey] = pqdv.ValidatorKey{Key: c, Index: v.index, Context: v.xmss}
+	}
+
+	forks := func() eth2wrap.ForkForkSchedule { return h.forks }
+
+	n.comp, err = pqdv.New(pqdv.Config{
+		Operators:     pqOperators,
+		Threshold:     pqThreshold,
+		Index:         i,
+		Layout:        h.layout,
+		SlotsPerEpoch: pqSlotsPerEpoch,
+		Rounds:        map[core.DutyType]int{core.DutyAttester: pqRounds},
+		Keys:          keys,
+		SigningRoot:   h.signingRoot,
+		Verify:        pqdv.Verify,
+		Deadline:      pqdv.DeadlineFunc(h.genesis, h.slotDuration),
+		EarliestStart: pqdv.EarliestStartFunc(h.genesis, h.slotDuration, h.slotOffset, func(d core.Duty) time.Duration {
+			return timer.Lead(d, true, "")
+		}),
+		CurrentSlot:  h.currentSlot,
+		SlotDuration: h.slotDuration,
+		FencePath:    fencePath,
+		FenceMode:    mode,
+	})
+	require.NoError(t, err)
+
+	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
+		h.onCombined(i, s)
+	})
+
+	deadliner := coremocks.NewDeadliner(t)
+	deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled).Maybe()
+	deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty))).Maybe()
+
+	gater := func(core.Duty) bool { return true }
+
+	// As in charon run: one sender for consensus and parsigex, which sends asynchronously, so an unreachable peer
+	// doesn't hold up the others.
+	sender := new(p2p.Sender)
+
+	consensus, err := qbft.NewConsensus(ctx, h.bmock, forks, hst, sender, h.peers, h.p2pKeys[i], deadliner, gater, h.sniff, false)
+	require.NoError(t, err)
+
+	db := dutydb.NewMemDB(deadliner)
+
+	consensus.RegisterPQHook(pqHook{Component: n.comp, h: h, idx: i, booted: n.booted})
+	pqdv.RegisterRound0P2P(hst, h.peerIDs, n.comp)
+	consensus.Subscribe(db.Store)
+	consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
+		h.evMu.Lock()
+		defer h.evMu.Unlock()
+
+		h.rounds[[2]uint64{uint64(i), duty.Slot}] = round
+	})
+	consensus.Subscribe(func(_ context.Context, duty core.Duty, _ core.UnsignedDataSet) error {
+		h.evMu.Lock()
+		defer h.evMu.Unlock()
+
+		h.decided[[2]uint64{uint64(i), duty.Slot}] = time.Now()
+
+		return nil
+	})
+	consensus.Start(ctx)
+
+	psx := parsigex.NewParSigEx(hst, sender.SendAsync, i, h.peerIDs,
+		func(_ context.Context, sender peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
+			if err := parsigex.VerifyPeerShareIdx(h.peerMap, sender, data); err != nil {
+				return err
+			}
+
+			return pqdv.VerifyPeerPartial(data)
+		}, gater)
+	psx.Subscribe(n.comp.HandlePeerPartials)
+	n.comp.RegisterBroadcast(psx.Broadcast)
+
+	vapi, err := validatorapi.NewComponentInsecure(t, h.bmock, i+1)
+	require.NoError(t, err)
+	vapi.RegisterAwaitAttestation(db.AwaitAttestation)
+
+	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp))
+	require.NoError(t, err)
+
+	n.server = httptest.NewServer(router)
+
+	fetch, err := fetcher.New(ctx, h.bmock, nil, false, nil, forks, pqSlotsPerEpoch, nil, nil, false)
+	require.NoError(t, err)
+	fetch.Subscribe(consensus.Propose)
+
+	h.mu.Lock()
+	h.nodes[i] = n
+	h.mu.Unlock()
+	h.urls[i].Store(n.server.URL)
+
+	h.evMu.Lock()
+	if w := h.downs[i]; len(w) > 0 && w[len(w)-1].to.IsZero() {
+		w[len(w)-1].to = time.Now()
+	}
+	h.evMu.Unlock()
+
+	go h.schedule(ctx, fetch)
+}
+
+// schedule is the scheduler of a node for PQ attester duties from gloas: at each slot start it fetches the duties of
+// the slot from the beacon node and triggers the fetcher, which waits for the slot's head event (sent at
+// 1/pqBlockDelay of the slot, as the block arrives) or the attestation due time, then proposes to consensus. On start
+// it triggers the current slot if its data isn't due yet.
+func (h *pqHarness) schedule(ctx context.Context, fetch *fetcher.Fetcher) {
+	trigger := func(slot uint64) {
+		duties, err := h.bmock.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(slot / pqSlotsPerEpoch)})
+		if err != nil {
+			return
+		}
+
+		defSet := make(core.DutyDefinitionSet)
+
+		for _, d := range duties.Data {
+			if uint64(d.Slot) == slot {
+				defSet[h.validator(d.ValidatorIndex).pubkey] = core.NewAttesterDefinition(d)
+			}
+		}
+
+		if len(defSet) == 0 {
+			return
+		}
+
+		go func() { _ = fetch.Fetch(ctx, core.NewAttesterDuty(slot), defSet) }()
+
+		head := h.slotStart(slot).Add(h.slotDuration / pqBlockDelay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(head)):
+		}
+
+		root, err := eth2util.SlotHashRoot(eth2p0.Slot(slot))
+		if err != nil {
+			return
+		}
+
+		fetch.HandleHeadEvent(ctx, eth2p0.Slot(slot), root, "bmock")
+	}
+
+	slot := h.currentSlot()
+	if time.Now().Before(h.slotStart(slot).Add(h.slotOffset(core.NewAttesterDuty(slot)))) {
+		go trigger(slot)
+	}
+
+	for {
+		slot++
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(h.slotStart(slot))):
+		}
+
+		go trigger(slot)
+	}
+}
+
+// stop stops node i, as a crash: its context, validator API, combines and host.
+func (h *pqHarness) stop(i int) {
+	h.mu.Lock()
+	n := h.nodes[i]
+	h.nodes[i] = nil
+	h.mu.Unlock()
+
+	if n == nil {
+		return
+	}
+
+	h.urls[i].Store("http://127.0.0.1:1")
+	n.cancel()
+	n.server.Close()
+	_ = n.host.Close()
+	n.comp.Close()
+
+	for _, c := range n.combiners {
+		c.Close()
+	}
+
+	h.evMu.Lock()
+	h.downs[i] = append(h.downs[i], pqWindow{from: time.Now()})
+	h.evMu.Unlock()
+}
+
+// startVC starts operator i's mock PQ VC with its shares of every key: fresh leaf records, no cache (commitments by
+// proof), pointed at the node's validator API across restarts.
+func (h *pqHarness) startVC(t *testing.T, i int) {
+	t.Helper()
+
+	var keys []validatormock.PQKey
+
+	for _, v := range h.vals {
+		signer, err := pqdv.OpenProvedSigner(v.files[i].keystore, v.files[i].password, t.TempDir(), pqdv.OpenProvision, v.files[i].pin)
+		require.NoError(t, err)
+		t.Cleanup(signer.Close)
+
+		keys = append(keys, validatormock.PQKey{Index: v.index, Context: v.xmss, Signer: signer})
+	}
+
+	vcCtx, cancel := context.WithCancel(h.ctx)
+
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+
+	wg.Go(func() {
+		validatormock.RunPQAttester(vcCtx, validatormock.PQAttesterConfig{
+			URL: func() string { return h.urls[i].Load().(string) },
+			Duties: func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error) {
+				resp, err := h.bmock.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: epoch, Indices: indices})
+				if err != nil {
+					return nil, err
+				}
+
+				return resp.Data, nil
+			},
+			SigningRoot:   h.signingRoot,
+			Keys:          keys,
+			Layout:        h.layout,
+			Operators:     pqOperators,
+			Threshold:     pqThreshold,
+			Rounds:        pqRounds,
+			Genesis:       h.genesis,
+			SlotDuration:  h.slotDuration,
+			SlotsPerEpoch: pqSlotsPerEpoch,
+			AskOffset: func(slot uint64) time.Duration {
+				return h.slotOffset(core.NewAttesterDuty(slot))
+			},
+			Deadline: h.deadline,
+			Report: func(r validatormock.PQReport) {
+				h.evMu.Lock()
+				defer h.evMu.Unlock()
+
+				h.vcReports = append(h.vcReports, r)
+			},
+			Post: func(p validatormock.PQPost) {
+				h.evMu.Lock()
+				defer h.evMu.Unlock()
+
+				h.vcPosts = append(h.vcPosts, p)
+			},
+		})
+	})
+}
+
+func (h *pqHarness) sniff(inst *pbv1.SniffedConsensusInstance) {
+	h.evMu.Lock()
+	defer h.evMu.Unlock()
+
+	h.instances = append(h.instances, inst)
+}
+
+func (h *pqHarness) onCombined(i int, s pqdv.Signed) {
+	now := time.Now()
+
+	h.evMu.Lock()
+	defer h.evMu.Unlock()
+
+	idx := eth2p0.ValidatorIndex(0)
+	for _, v := range h.vals {
+		if v.pubkey == s.PubKey {
+			idx = v.index
+		}
+	}
+
+	k := pqDutyKey{slot: s.Duty.Slot, validator: idx}
+	if h.combined[k] == nil {
+		h.combined[k] = make(map[int]pqCombine)
+	}
+
+	h.combined[k][i] = pqCombine{at: now, leaf: s.Leaf, root: s.Root, sig: s.Signature}
+}
+
+// upThrough returns true if node i was up from the slot's start until its deadline.
+func (h *pqHarness) upThrough(i int, slot uint64) bool {
+	from, to := h.slotStart(slot), h.deadline(slot)
+
+	for _, w := range h.downs[i] {
+		end := w.to
+		if end.IsZero() {
+			end = to.Add(time.Hour)
+		}
+
+		if w.from.Before(to) && end.After(from) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// report asserts the outcome of the slots first..last and logs the latencies.
+func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, restartSlot uint64, offline int) {
+	t.Helper()
+
+	restarted := h.node(restarting)
+	require.NotNil(t, restarted)
+
+	// The crashed process voted in the restart slot; the restarted process sent no message in it.
+	h.mu.Lock()
+	var oldVotes, newVotes int
+	for k, n := range h.messages {
+		if k[0] != int64(restarting) || k[2] != int64(restartSlot) {
+			continue
+		}
+
+		if k[1] == restarted.booted.UnixNano() {
+			newVotes += n
+		} else {
+			oldVotes += n
+		}
+	}
+	h.mu.Unlock()
+
+	require.Positive(t, oldVotes, "the crashed process did not vote in slot %d", restartSlot)
+	require.Zero(t, newVotes, "the restarted process sent %d messages in the fenced slot %d", newVotes, restartSlot)
+
+	h.evMu.Lock()
+	defer h.evMu.Unlock()
+
+	var (
+		expected   int
+		decideLat  []time.Duration
+		laterLat   []time.Duration // Decisions after round 1.
+		offlineLed int
+		combLat    []time.Duration
+		servedLat  []time.Duration
+		submitLat  []time.Duration
+		roots      = make(map[[2]uint64]map[[32]byte]bool) // (validator, leaf) → roots opened by any VC.
+		rows       []string
+	)
+
+	for _, r := range h.vcReports {
+		if r.Root != ([32]byte{}) {
+			k := [2]uint64{uint64(r.Validator), uint64(r.Leaf)}
+			if roots[k] == nil {
+				roots[k] = make(map[[32]byte]bool)
+			}
+
+			roots[k][r.Root] = true
+		}
+
+		if r.Slot >= first && r.Slot <= last && r.Err == nil {
+			servedLat = append(servedLat, r.Served)
+			submitLat = append(submitLat, r.Submitted)
+		}
+	}
+
+	for k, rs := range roots {
+		require.Len(t, rs, 1, "validator %d leaf %d opened for %d roots", k[0], k[1], len(rs))
+	}
+
+	for slot := first; slot <= last; slot++ {
+		duties := h.duties(slot)
+		if len(duties) == 0 {
+			continue
+		}
+
+		start := h.slotStart(slot)
+		deadline := h.deadline(slot)
+
+		var round int64
+
+		for i := range pqOperators {
+			if at, ok := h.decided[[2]uint64{uint64(i), slot}]; ok && h.upThrough(i, slot) {
+				decideLat = append(decideLat, at.Sub(start))
+				round = max(round, h.rounds[[2]uint64{uint64(i), slot}])
+
+				if h.rounds[[2]uint64{uint64(i), slot}] > 1 {
+					laterLat = append(laterLat, at.Sub(start))
+				}
+			}
+		}
+
+		if pqLeader(slot, 1) == offline && slot/pqSlotsPerEpoch == last/pqSlotsPerEpoch {
+			offlineLed++
+
+			require.Greater(t, round, int64(1), "slot %d led by the offline node decided in round 1", slot)
+		}
+
+		for _, d := range duties {
+			expected++
+			v := h.validator(d.ValidatorIndex)
+			got := h.combined[pqDutyKey{slot: slot, validator: d.ValidatorIndex}]
+
+			leaf, err := h.layout.AttestationLeaf(slot / pqSlotsPerEpoch)
+			require.NoError(t, err)
+
+			var (
+				nodes []string
+				sig   *[pqdv.SignatureSize]byte
+			)
+
+			for i := range pqOperators {
+				c, ok := got[i]
+				if !ok {
+					require.False(t, h.upThrough(i, slot), "slot %d validator %d: node %d up but no signature; combined at %v, decided rounds %v, VC reports %v",
+						slot, d.ValidatorIndex, i, slices.Collect(maps.Keys(got)), h.slotRounds(slot), h.slotReports(slot, d.ValidatorIndex))
+
+					continue
+				}
+
+				require.True(t, c.at.Before(deadline), "slot %d validator %d node %d combined %s after the deadline", slot, d.ValidatorIndex, i, c.at.Sub(deadline))
+				require.Equal(t, leaf, c.leaf)
+				require.True(t, pqdv.Verify(v.xmss, pqdv.PadRoot(c.root), c.sig[:]), "slot %d validator %d node %d", slot, d.ValidatorIndex, i)
+				require.Equal(t, c.leaf, binary.LittleEndian.Uint32(c.sig[:4]))
+
+				if sig == nil {
+					sig = &c.sig
+				} else {
+					require.Equal(t, *sig, c.sig, "one signature per (leaf, root)")
+				}
+
+				combLat = append(combLat, c.at.Sub(start))
+				nodes = append(nodes, fmt.Sprintf("%d:%dms", i, c.at.Sub(start).Milliseconds()))
+			}
+
+			require.NotEmpty(t, nodes, "slot %d validator %d not signed", slot, d.ValidatorIndex)
+
+			rows = append(rows, fmt.Sprintf("slot %d (epoch %d +%2d) round %d val %d: combined %s", slot, slot/pqSlotsPerEpoch, slot%pqSlotsPerEpoch,
+				round, d.ValidatorIndex, strings.Join(nodes, " ")))
+		}
+	}
+
+	// The restarted process ran the instance of the fenced slot: instances started after its boot, before the next slot.
+	var fencedRuns int
+
+	for _, inst := range h.instances {
+		at := inst.GetStartedAt().AsTime()
+		if inst.GetPeerIdx() == int64(restarting) && at.After(restarted.booted) && at.Before(h.slotStart(restartSlot+1)) {
+			fencedRuns++
+		}
+	}
+
+	require.Positive(t, offlineLed, "no duty slot led by the offline node")
+
+	for _, r := range rows {
+		t.Log(r)
+	}
+
+	var failed []string
+
+	for _, r := range h.vcReports {
+		if r.Err != nil && r.Slot >= first && r.Slot <= last {
+			failed = append(failed, fmt.Sprintf("slot %d val %d: %v", r.Slot, r.Validator, r.Err))
+		}
+	}
+
+	sort.Strings(failed)
+
+	t.Logf("slot %s, epochs %d-%d: %d attestations expected, all combined; restart of node %d in slot %d (%d old-process messages, fenced instances ended %d), node %d offline in epoch %d",
+		h.slotDuration, first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, restarting, restartSlot, oldVotes, fencedRuns, offline, last/pqSlotsPerEpoch)
+	t.Logf("latency from slot start, p50/p95/max: decided %s, VC served %s, VC submitted %s, combined %s (deadline %s); "+
+		"decided after round 1 (%d slots led by the offline node): %s",
+		pqStats(decideLat), pqStats(servedLat), pqStats(submitLat), pqStats(combLat), h.deadline(0).Sub(h.genesis),
+		offlineLed, pqStats(laterLat))
+	t.Logf("VC duty failures (down or fenced nodes only): %d", len(failed))
+
+	for _, f := range failed {
+		t.Log("  " + f)
+	}
+
+	for _, p := range h.vcPosts {
+		if p.Err != nil {
+			t.Logf("round-1 post of epoch %d failed: %v", p.Epoch, p.Err)
+		}
+	}
+}
+
+// slotRounds returns the decided round of a slot by node. The caller holds evMu.
+func (h *pqHarness) slotRounds(slot uint64) map[int]int64 {
+	resp := make(map[int]int64)
+
+	for i := range pqOperators {
+		if r, ok := h.rounds[[2]uint64{uint64(i), slot}]; ok {
+			resp[i] = r
+		}
+	}
+
+	return resp
+}
+
+// slotReports returns the VC reports of a validator's duty at a slot. The caller holds evMu.
+func (h *pqHarness) slotReports(slot uint64, idx eth2p0.ValidatorIndex) []string {
+	var resp []string
+
+	for _, r := range h.vcReports {
+		if r.Slot == slot && r.Validator == idx {
+			resp = append(resp, fmt.Sprintf("{served %s submitted %s quorums %d jit %v err %v}", r.Served, r.Submitted, r.Quorums, r.JustInTime, r.Err))
+		}
+	}
+
+	return resp
+}
+
+func pqStats(d []time.Duration) string {
+	if len(d) == 0 {
+		return "-"
+	}
+
+	d = slices.Clone(d)
+	slices.Sort(d)
+
+	q := func(p float64) time.Duration { return d[int(p*float64(len(d)-1))].Round(time.Millisecond) }
+
+	return fmt.Sprintf("%s/%s/%s", q(0.5), q(0.95), d[len(d)-1].Round(time.Millisecond))
+}
