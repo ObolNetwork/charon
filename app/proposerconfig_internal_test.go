@@ -39,7 +39,8 @@ type pcFixture struct {
 func newPCFixture(t *testing.T) pcFixture {
 	t.Helper()
 
-	lock, keys, _ := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(0)))
+	// A lock older than v1.12: the seed flags seed its initial proposer config.
+	lock, keys, _ := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(0)), cluster.WithVersion("v1.11.0"))
 	path := filepath.Join(t.TempDir(), "vc-config", "proposer-config.json")
 
 	logs := new(zaptest.Buffer)
@@ -283,6 +284,25 @@ func TestNewProposerConfigServiceRevision0Drift(t *testing.T) {
 	})
 }
 
+// TestNewProposerConfigServiceUnsortedBuilders checks a file listing its builders unsorted, as an earlier version
+// wrote it, is served as it is and is no drift from flags listing the same builders.
+func TestNewProposerConfigServiceUnsortedBuilders(t *testing.T) {
+	f := newPCFixture(t)
+	f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://a.example.com", "https://b.example.com"}
+
+	fileBuilder := proposerconfig.Seed{BuilderURLs: f.conf.ProposerConfigSeed.BuilderURLs, BuilderBoostFactor: 100}.Builder()
+	slices.Reverse(fileBuilder.Builders)
+
+	want := f.doc(t, 0, proposerconfig.DefaultGasLimit, fileBuilder)
+	written := f.write(t, want)
+
+	doc, err := f.load(t, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://b.example.com", doc.Config.DefaultConfig.Builder.Builders[0].URL)
+	requireFile(t, f.path, written)
+	require.NotContains(t, f.logs.String(), "differs")
+}
+
 func TestNewProposerConfigServiceSigned(t *testing.T) {
 	f := newPCFixture(t)
 	f.conf.ProposerConfigSeed.BuilderURLs = []string{"https://user:secret@a.example.com", "https://user:pa,ss@b.example.com"}
@@ -302,7 +322,7 @@ func TestNewProposerConfigServiceSigned(t *testing.T) {
 	// Only explicitly set flags are compared: the default gas limit differs from the file but is not reported.
 	logs := f.logs.String()
 	require.Equal(t, 1, strings.Count(logs, "level=warn"), logs)
-	require.Contains(t, logs, `flags="proposer-config-builder-urls: file none, flag https://a.example.com (redacted),https://b.example.com (redacted); proposer-config-builder-min-bid: file none, flag 0"`)
+	require.Contains(t, logs, `flags="proposer-config-builder-urls: file none, flag https://b.example.com (redacted),https://a.example.com (redacted); proposer-config-builder-min-bid: file none, flag 0"`)
 	require.NotContains(t, logs, "secret")
 	require.NotContains(t, logs, "pa,ss")
 	require.NotContains(t, logs, "proposer-config-gas-limit")
@@ -578,4 +598,111 @@ func TestNewProposerConfigServiceTestLock(t *testing.T) {
 
 	_, err = os.Stat(f.path)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestInitialProposerConfigDefinitionSeed(t *testing.T) {
+	seed := proposerconfig.Seed{GasLimit: 30_000_000, BuilderURLs: []string{"https://flag.example"}, BuilderBoostFactor: 90}
+	noFeeRecipient := func(core.PubKey) string { return "" }
+
+	newLock := func(version string, opts ...func(*cluster.Definition)) cluster.Lock {
+		opts = append(opts, cluster.WithVersion(version), func(d *cluster.Definition) { d.TargetGasLimit = 60_000_000 })
+		lock, _, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(0)), opts...)
+
+		return lock
+	}
+
+	t.Run("v1.12 lock wins over the seed", func(t *testing.T) {
+		lock := newLock("v1.12.0", cluster.WithBuilderURLs([]string{"https://builder-a.example"}))
+
+		doc, err := InitialProposerConfig(lock, seed, noFeeRecipient)
+		require.NoError(t, err)
+		require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)
+		require.Equal(t, &proposerconfig.Builder{
+			MinBid:              "0",
+			BuilderBoostFactor:  "100",
+			MaxExecutionPayment: "0",
+			Builders:            []proposerconfig.BuilderEntry{{URL: "https://builder-a.example"}},
+		}, doc.Config.DefaultConfig.Builder)
+	})
+
+	t.Run("v1.12 lock without builders", func(t *testing.T) {
+		doc, err := InitialProposerConfig(newLock("v1.12.0"), seed, noFeeRecipient)
+		require.NoError(t, err)
+		require.Equal(t, "60000000", doc.Config.DefaultConfig.GasLimit)
+		require.Nil(t, doc.Config.DefaultConfig.Builder)
+	})
+
+	t.Run("v1.12 lock with an unusable builder", func(t *testing.T) {
+		lock := newLock("v1.12.0", cluster.WithBuilderURLs([]string{"https://:8080"}))
+
+		_, err := InitialProposerConfig(lock, seed, noFeeRecipient)
+		require.ErrorContains(t, err, "cluster lock builders entry has no usable host")
+	})
+
+	t.Run("v1.11 lock uses the seed", func(t *testing.T) {
+		doc, err := InitialProposerConfig(newLock("v1.11.0"), seed, noFeeRecipient)
+		require.NoError(t, err)
+		require.Equal(t, "30000000", doc.Config.DefaultConfig.GasLimit)
+		require.Equal(t, seed.Builder(), doc.Config.DefaultConfig.Builder)
+	})
+}
+
+func TestWarnLockOverridesFlags(t *testing.T) {
+	const warning = "Proposer config flags ignored, the cluster lock sets the gas limit and builders"
+
+	set := proposerconfig.Seed{NonDefault: []string{"proposer-config-gas-limit", "proposer-config-builder-urls"}}
+
+	tests := []struct {
+		name    string
+		version string
+		seed    proposerconfig.Seed
+		warns   bool
+	}{
+		{name: "v1.12 lock, flags set", version: "v1.12.0", seed: set, warns: true},
+		{name: "v1.12 lock, no flags", version: "v1.12.0"},
+		{name: "v1.11 lock, flags set", version: "v1.11.0", seed: set},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := new(zaptest.Buffer)
+			log.InitLogfmtForT(t, logs)
+
+			warnLockOverridesFlags(context.Background(), cluster.Lock{Version: tt.version}, tt.seed)
+
+			if !tt.warns {
+				require.NotContains(t, logs.String(), warning)
+				return
+			}
+
+			require.Contains(t, logs.String(), warning)
+			require.Contains(t, logs.String(), "proposer-config-gas-limit, proposer-config-builder-urls")
+		})
+	}
+}
+
+func TestWarnBuilderAPIWithoutBuildersHint(t *testing.T) {
+	const (
+		seedHint = "set proposer-config-builder-urls"
+		editHint = "add them with charon alpha proposer edit --builder-urls"
+	)
+
+	tests := []struct {
+		version string
+		want    string
+	}{
+		{version: "v1.11.0", want: seedHint},
+		{version: "v1.12.0", want: editHint}, // The lock seeds the file, the flag would change nothing.
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.version, func(t *testing.T) {
+			logs := new(zaptest.Buffer)
+			log.InitLogfmtForT(t, logs)
+
+			lock := cluster.Lock{Version: tt.version}
+			warnBuilderAPIWithoutBuilders(context.Background(), true, lock, &proposerConfigSnapshot{})
+			require.Contains(t, logs.String(), tt.want)
+		})
+	}
 }

@@ -258,6 +258,26 @@ func TestConfigAgreementNormalisesAddresses(t *testing.T) {
 	}
 }
 
+func TestConfigAgreementBuilderOrder(t *testing.T) {
+	newConfig := func(urls ...string) *proposerconfig.Config {
+		builder := &proposerconfig.Builder{MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0"}
+		for _, u := range urls {
+			builder.Builders = append(builder.Builders, proposerconfig.BuilderEntry{URL: u})
+		}
+
+		return &proposerconfig.Config{DefaultConfig: proposerconfig.Settings{FeeRecipient: testFeeAddr, GasLimit: "1", Builder: builder}}
+	}
+
+	a := newConfig("https://b.example", "https://a.example")
+	b := newConfig("https://a.example", "https://b.example")
+
+	results, errs := runAgreement(t, cluster.Lock{}, []*proposerconfig.Config{a, b, a})
+	for i, err := range errs {
+		require.NoError(t, err)
+		require.Equal(t, b.DefaultConfig.Builder, results[i].DefaultConfig.Builder) // Sorted.
+	}
+}
+
 func TestConfigAgreementHostileConfig(t *testing.T) {
 	lock, _, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)))
 	a := testProposerConfig(t, lock, proposerconfig.DefaultGasLimit)
@@ -336,7 +356,7 @@ func signOverride(t *testing.T, lock cluster.Lock, shares [][]tbls.PrivateKey, v
 }
 
 func TestInitialProposerConfig(t *testing.T) {
-	lock, _, shares := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(1)))
+	lock, _, shares := cluster.NewForT(t, 3, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.11.0")) // No builders in the lock: the default gas limit seeds.
 	lockFees := lock.FeeRecipientAddresses()
 
 	newer := bellatrix.ExecutionAddress{19: 0x99}
@@ -379,6 +399,22 @@ func TestInitialProposerConfig(t *testing.T) {
 		_, err := initialProposerConfig(t.Context(), lock, bad)
 		require.ErrorContains(t, err, "unmarshal builder registration overrides file")
 	})
+}
+
+// TestInitialProposerConfigLockBuilders checks a v1.12 lock without a file carries the lock's gas limit and builders.
+func TestInitialProposerConfigLockBuilders(t *testing.T) {
+	lock, _, _ := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.12.0"),
+		cluster.WithBuilderURLs([]string{"https://builder-a.example"}), func(d *cluster.Definition) { d.TargetGasLimit = 60_000_000 })
+	absent := filepath.Join(t.TempDir(), "absent.json")
+
+	cfg, err := initialProposerConfig(t.Context(), lock, absent)
+	require.NoError(t, err)
+	require.Equal(t, "60000000", cfg.DefaultConfig.GasLimit)
+	require.Equal(t, []proposerconfig.BuilderEntry{{URL: "https://builder-a.example"}}, cfg.DefaultConfig.Builder.Builders)
+
+	carried, err := loadCarriedProposerConfig(t.Context(), lock, cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1}, absent, absent)
+	require.NoError(t, err)
+	require.Equal(t, cfg, carried)
 }
 
 func TestInitialProposerConfigMatchesRun(t *testing.T) {
@@ -596,7 +632,7 @@ func TestLoadCarriedProposerConfig(t *testing.T) {
 // over them. Only the content counts: revisions are not compared and the overrides file is only read
 // by an operator without a proposer config file.
 func TestCarriedProposerConfigScenarios(t *testing.T) {
-	lock, keys, shares := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)))
+	lock, keys, shares := cluster.NewForT(t, 2, 3, 4, 0, rand.New(rand.NewSource(1)), cluster.WithVersion("v1.11.0")) // No builders in the lock: the default gas limit seeds.
 
 	const (
 		overrideFee = "0x0000000000000000000000000000000000000099"

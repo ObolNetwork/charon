@@ -52,7 +52,6 @@ import (
 const (
 	defaultNetwork = "mainnet"
 	minNodes       = 3
-	minThreshold   = 2
 )
 
 type clusterConfig struct {
@@ -93,10 +92,8 @@ type clusterConfig struct {
 
 	Zipped bool
 
-	// ProposerConfigSeed seeds the gas limit and builder of the proposer config signed at revision 1.
-	ProposerConfigSeed proposerconfig.Seed
-	// ProposerConfigSeedFile is the seed file path or URL, the alternative to the seeding flags.
-	ProposerConfigSeedFile string
+	// BuilderURLs are the builders of a new cluster definition.
+	BuilderURLs []string
 }
 
 func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig) error) *cobra.Command {
@@ -115,21 +112,13 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 	bindClusterFlags(cmd.Flags(), &conf)
 	bindInsecureFlags(cmd.Flags(), &conf.InsecureKeys)
 	bindNetworkFlags(cmd.Flags(), &conf.Network, &conf.testnetConfig)
-	bindProposerConfigSeedFlags(cmd, &conf.ProposerConfigSeed, proposerConfigSignedUsage)
-	bindProposerConfigSeedFileFlag(cmd, &conf.ProposerConfigSeedFile)
+	bindBuilderURLsFlag(cmd, &conf.BuilderURLs)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
 
 		if thresholdPresent {
-			if conf.Threshold < minThreshold {
-				return errors.New("threshold below minimum", z.Int("threshold", conf.Threshold), z.Int("min", minThreshold))
-			}
-
-			if conf.Threshold > conf.NumNodes {
-				return errors.New("threshold exceeds number of nodes",
-					z.Int("threshold", conf.Threshold), z.Int("nodes", conf.NumNodes))
-			}
+			return cluster.ValidateThreshold(conf.Threshold, conf.NumNodes)
 		}
 
 		return nil
@@ -155,7 +144,7 @@ func bindClusterFlags(flags *pflag.FlagSet, config *clusterConfig) {
 	flags.BoolVar(&config.Publish, "publish", false, "Publish the lock file and the signed proposer config to obol-api.")
 	flags.IntSliceVar(&config.DepositAmounts, "deposit-amounts", nil, "List of partial deposit amounts (integers) in ETH. Values must sum up to at least 32ETH.")
 	flags.StringVar(&config.ConsensusProtocol, "consensus-protocol", "", "Preferred consensus protocol name for the cluster. Selected automatically when not specified.")
-	flags.UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Target gas limit of the validators' builder registrations, used before the gloas fork only. From gloas, the proposer config sets the gas limit.")
+	flags.UintVar(&config.TargetGasLimit, "target-gas-limit", 200000000, "Target gas limit of the validators' builder registrations, and of the initial proposer config. From gloas, the proposer config sets the gas limit.")
 	flags.BoolVar(&config.Compounding, "compounding", false, "Enable compounding rewards for validators by using 0x02 withdrawal credentials.")
 	flags.StringVar(&config.ExecutionEngineAddr, "execution-client-rpc-endpoint", "", "The address of the execution engine JSON-RPC API.")
 	flags.BoolVar(&config.Zipped, "zipped", false, "Create a tar archive compressed with gzip of the cluster directory after creation.")
@@ -174,20 +163,16 @@ func bindInsecureFlags(flags *pflag.FlagSet, insecureKeys *bool) {
 }
 
 func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) error {
-	// Reject a bad seed before any work: it is signed by every operator.
-	seed, err := resolveProposerConfigSeed(ctx, conf.ProposerConfigSeedFile, conf.ProposerConfigSeed)
-	if err != nil {
-		return err
-	}
-
-	conf.ProposerConfigSeed = seed
-
 	// Map prater to goerli to ensure backwards compatibility with older cluster definitions and cluster locks.
 	if conf.Network == eth2util.Prater {
 		conf.Network = eth2util.Goerli.Name
 	}
 
-	var def cluster.Definition
+	var (
+		def cluster.Definition
+		err error
+	)
+
 	if conf.DefFile != "" { // Load definition from DefFile
 		def, err = loadDefinition(ctx, conf.DefFile, conf.ExecutionEngineAddr)
 		if err != nil {
@@ -271,6 +256,12 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 		}
 
 		depositAmounts = deposit.EthsToGweis(conf.DepositAmounts)
+	}
+
+	// Reject bad builders before any work: they are signed by every operator.
+	err = proposerconfig.ValidateBuilderURLs("definition builders", def.BuilderURLs)
+	if err != nil {
+		return err
 	}
 
 	if len(depositAmounts) == 0 {
@@ -369,7 +360,7 @@ func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) erro
 		return errors.Wrap(err, "invalid cluster lock contents")
 	}
 
-	proposerConfig, err := signProposerConfig(lock, def.FeeRecipientAddresses(), conf.ProposerConfigSeed, nodeKeys)
+	proposerConfig, err := signProposerConfig(lock, def.FeeRecipientAddresses(), proposerconfig.DefinitionSeed(def), nodeKeys)
 	if err != nil {
 		return err
 	}
@@ -1009,6 +1000,8 @@ func newDefFromConfig(ctx context.Context, conf clusterConfig) (cluster.Definiti
 
 	var opts []func(*cluster.Definition)
 
+	opts = append(opts, cluster.WithBuilderURLs(conf.BuilderURLs))
+
 	def, err := cluster.NewDefinition(conf.Name, conf.NumDVs, threshold, feeRecipientAddrs,
 		withdrawalAddrs, forkVersion, cluster.Creator{}, ops, conf.DepositAmounts,
 		conf.ConsensusProtocol, conf.TargetGasLimit, conf.Compounding, rand.Reader, opts...)
@@ -1111,6 +1104,11 @@ func validateDef(ctx context.Context, keymanagerAddrs []string, def cluster.Defi
 		return errors.New("insufficient number of nodes", z.Int("num_nodes", len(def.Operators)), z.Int("min", minNodes))
 	}
 
+	err := cluster.ValidateThreshold(def.Threshold, len(def.Operators))
+	if err != nil {
+		return err
+	}
+
 	if len(keymanagerAddrs) > 0 && (len(keymanagerAddrs) != len(def.Operators)) {
 		return errors.New("number of keymanager addresses does not match number of operators", z.Int("expected", len(def.Operators)), z.Int("got", len(keymanagerAddrs)))
 	}
@@ -1125,7 +1123,7 @@ func validateDef(ctx context.Context, keymanagerAddrs []string, def cluster.Defi
 		return errors.New("name not provided")
 	}
 
-	err := def.VerifyHashes()
+	err = def.VerifyHashes()
 	if err != nil {
 		return err
 	}

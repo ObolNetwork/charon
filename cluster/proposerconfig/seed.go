@@ -14,7 +14,9 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
+	"github.com/obolnetwork/charon/eth2util"
 )
 
 // Seed holds the flags seeding the initial (revision 0) proposer config.
@@ -28,11 +30,23 @@ type Seed struct {
 	NonDefault []string
 }
 
-// configFile is the file form shared by the seed file and the candidate proposer config file: the proposer config file without
-// revision hash and signatures. A seed file only sets the version and a default_config without a fee recipient:
-// it holds no fee recipient and no proposer_config, since fee recipients are per validator and come from the
-// cluster definition through the lock, joined with the seed's gas limit and builders when the initial config is
-// built. A candidate proposer config file is complete on its own and names the lock and the revision it proposes.
+// DefinitionSeed returns the seed of the initial proposer config held by the cluster definition: its target gas
+// limit, the default if it has none, and its builders with the default builder settings.
+func DefinitionSeed(def cluster.Definition) Seed {
+	gasLimit := uint64(def.TargetGasLimit)
+	if gasLimit == 0 {
+		gasLimit = DefaultGasLimit
+	}
+
+	return Seed{
+		GasLimit:           gasLimit,
+		BuilderURLs:        def.BuilderURLs,
+		BuilderBoostFactor: DefaultBuilderBoostFactor,
+	}
+}
+
+// configFile is the file form of the candidate proposer config file: the proposer config file without revision hash
+// and signatures. It is complete on its own and names the lock and the revision it proposes.
 type configFile struct {
 	Version        string              `json:"version"`
 	LockHash       string              `json:"lock_hash,omitempty"`
@@ -41,7 +55,7 @@ type configFile struct {
 	ProposerConfig map[string]Settings `json:"proposer_config,omitempty"`
 }
 
-// decodeConfigFile strictly decodes a seed or candidate proposer config file: unknown fields, trailing data and other major
+// decodeConfigFile strictly decodes a candidate proposer config file: unknown fields, trailing data and other major
 // versions are rejected.
 func decodeConfigFile(b []byte) (configFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -64,28 +78,6 @@ func decodeConfigFile(b []byte) (configFile, error) {
 	}
 
 	return file, nil
-}
-
-// ParseSeed returns the seed held by a seed file. Fields a seed cannot set, such as fee recipients, proposer_config
-// or per-builder overrides, are rejected.
-func ParseSeed(b []byte) (Seed, error) {
-	file, err := decodeConfigFile(b)
-	if err != nil {
-		return Seed{}, err
-	}
-
-	switch {
-	case file.LockHash != "":
-		return Seed{}, errors.New("lock_hash must not be set in a seed file")
-	case file.Revision != 0:
-		return Seed{}, errors.New("revision must not be set in a seed file")
-	case file.ProposerConfig != nil:
-		return Seed{}, errors.New("proposer_config must not be set in a seed file")
-	case file.DefaultConfig.FeeRecipient != "":
-		return Seed{}, errors.New("default_config.fee_recipient must not be set in a seed file, fee recipients come from the cluster definition")
-	}
-
-	return seedFromSettings(file.DefaultConfig)
 }
 
 // seedFromSettings returns the gas limit and builder of a default_config as a seed.
@@ -152,14 +144,6 @@ func parseSettingsUint(field, value string) (uint64, error) {
 	return v, nil
 }
 
-// MarshalSeed returns the seed file holding the seed.
-func MarshalSeed(seed Seed) ([]byte, error) {
-	return marshalConfigFile(configFile{
-		Version:       Version,
-		DefaultConfig: Settings{GasLimit: strconv.FormatUint(seed.GasLimit, 10), Builder: seed.Builder()},
-	})
-}
-
 func marshalConfigFile(file configFile) ([]byte, error) {
 	b, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
@@ -169,7 +153,7 @@ func marshalConfigFile(file configFile) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// WriteNewFile writes a seed or candidate proposer config file read-only for everybody, creating its directory; an existing file
+// WriteNewFile writes a candidate proposer config file read-only for everybody, creating its directory; an existing file
 // is not overwritten.
 func WriteNewFile(path string, data []byte) error {
 	// Best effort creation of the directory, but error when writing the file.
@@ -197,7 +181,7 @@ func WriteNewFile(path string, data []byte) error {
 
 // Validate checks the seed flags.
 func (s Seed) Validate() error {
-	err := validateBuilderURLs("proposer-config-builder-urls", s.BuilderURLs)
+	err := ValidateBuilderURLs("proposer-config-builder-urls", s.BuilderURLs)
 	if err != nil {
 		return err
 	}
@@ -219,9 +203,9 @@ func (s Seed) Validate() error {
 	return nil
 }
 
-// validateBuilderURLs checks there are at most 32 builder URLs, each a unique http(s) URL with a host that fits a
-// proposal; flag names the URLs' flag in errors.
-func validateBuilderURLs(flag string, urls []string) error {
+// ValidateBuilderURLs checks there are at most 32 builder URLs, each a unique http(s) URL that fits a proposal
+// and has a host charon run can derive; flag names the URLs' flag or field in errors.
+func ValidateBuilderURLs(flag string, urls []string) error {
 	if len(urls) > sszMaxBuilders {
 		return errors.New(flag+" has too many entries", z.Int("max", sszMaxBuilders))
 	}
@@ -245,6 +229,12 @@ func validateBuilderURLs(flag string, urls []string) error {
 		if len(u) > core.MaxBuilderURLSize {
 			return errors.New(flag+" entry is longer than the maximum", z.Int("max", core.MaxBuilderURLSize))
 		}
+
+		// charon run derives the builder's host with the same function.
+		_, err = eth2util.BuilderAuthData(u)
+		if err != nil {
+			return errors.Wrap(err, flag+" entry has no usable host")
+		}
 	}
 
 	return nil
@@ -259,6 +249,7 @@ func FlagValues(s Settings) map[string][]string {
 	}
 
 	b := flattenBuilder(s.Builder)
+	slices.Sort(b.urls) // The order the same builders are listed in is no difference.
 	vals["proposer-config-builder-urls"] = b.urls
 	vals["proposer-config-builder-min-bid"] = []string{b.minBid}
 	vals["proposer-config-builder-boost-factor"] = []string{b.boostFactor}
@@ -273,15 +264,10 @@ func (s Seed) Builder() *Builder {
 		return nil
 	}
 
-	entries := make([]BuilderEntry, 0, len(s.BuilderURLs))
-	for _, u := range s.BuilderURLs {
-		entries = append(entries, BuilderEntry{URL: u})
-	}
-
 	return &Builder{
 		MinBid:              strconv.FormatUint(s.BuilderMinBid, 10),
 		BuilderBoostFactor:  strconv.FormatUint(s.BuilderBoostFactor, 10),
 		MaxExecutionPayment: strconv.FormatUint(s.BuilderMaxExecutionPayment, 10),
-		Builders:            entries,
+		Builders:            builderEntries(s.BuilderURLs),
 	}
 }

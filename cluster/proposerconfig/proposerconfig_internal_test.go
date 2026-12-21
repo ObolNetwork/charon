@@ -24,7 +24,7 @@ func testLock(t *testing.T, vals int) cluster.Lock {
 
 	lock, _, _ := cluster.NewForT(t, vals, 3, 4, 7, rand.New(rand.NewSource(7)), func(d *cluster.Definition) {
 		d.Timestamp = "2026-01-01T00:00:00Z"
-	})
+	}, cluster.WithVersion("v1.11.0")) // The golden files are of a v1.11 lock.
 
 	return lock
 }
