@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -604,4 +605,67 @@ func base64ToPrivKey(t *testing.T, base64Key string) k1.PrivateKey {
 	require.NoError(t, err)
 
 	return *k1.PrivKeyFromBytes(peer1PrivKeyBytes)
+}
+
+// TestPeersTestSkipsSelf checks this node is not tested as a peer when the ENRs list it, as a lock file does.
+func TestPeersTestSkipsSelf(t *testing.T) {
+	ctx := t.Context()
+	relayAddr := relay.StartRelay(ctx, t)
+
+	temp := t.TempDir()
+	privKey, err := p2p.NewSavedPrivKey(temp)
+	require.NoError(t, err)
+
+	self, err := enr.New(privKey)
+	require.NoError(t, err)
+
+	conf := testPeersConfig{
+		Quiet: true, Timeout: 10 * time.Second,
+		ENRs:           []string{self.String()},
+		PrivateKeyFile: p2p.KeyPath(temp),
+		Log:            log.DefaultConfig(),
+		P2P: p2p.Config{
+			TCPAddrs: []string{testutil.AvailableAddr(t).String()},
+			Relays:   []string{relayAddr},
+		},
+	}
+
+	res, err := runTestPeers(ctx, io.Discard, conf)
+	require.NoError(t, err)
+	require.Contains(t, res.Targets, "self")
+
+	for target := range res.Targets {
+		require.False(t, strings.HasPrefix(target, "peer "), target)
+	}
+}
+
+func TestWithoutSelf(t *testing.T) {
+	newENR := func(opts ...enr.Option) (string, peer.ID) {
+		key, err := k1.GeneratePrivateKey()
+		require.NoError(t, err)
+
+		record, err := enr.New(key, opts...)
+		require.NoError(t, err)
+
+		id, err := p2p.PeerIDFromKey(record.PubKey)
+		require.NoError(t, err)
+
+		return record.String(), id
+	}
+
+	// This node's ENR is matched by its key: the text may differ from the one charon derives.
+	self, selfID := newENR(enr.WithIP(net.IPv4(127, 0, 0, 1)), enr.WithTCP(3610))
+	other1, _ := newENR()
+	other2, _ := newENR()
+
+	got, err := withoutSelf([]string{other1, self, other2}, selfID)
+	require.NoError(t, err)
+	require.Equal(t, []string{other1, other2}, got)
+
+	got, err = withoutSelf([]string{other1, other2}, selfID)
+	require.NoError(t, err)
+	require.Equal(t, []string{other1, other2}, got)
+
+	_, err = withoutSelf([]string{"not-an-enr"}, selfID)
+	require.ErrorContains(t, err, "decode enr")
 }
