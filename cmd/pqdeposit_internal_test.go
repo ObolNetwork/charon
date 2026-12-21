@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
+	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
 // pqDepVectorDir holds the 3-of-4 tlxmss ERC vector key (see testdata/pqregistration/README.md).
@@ -32,12 +34,20 @@ const pqDepChainID = 31337
 
 var pqDepForkVersion = []byte{0x10, 0x00, 0x00, 0x38}
 
+// pqDepWithdrawal is the lock's withdrawal address of the vector validator, and pqDepContract a stand-in EIP-8394
+// contract address.
+const (
+	pqDepWithdrawal = "0x000000000000000000000000000000000000dEaD"
+	pqDepContract   = "0x0000000000000000000000000000000000008394"
+)
+
 func newPQDepFixture(t *testing.T) pqDepFixture {
 	t.Helper()
 
 	v1, keys, _ := cluster.NewForT(t, 1, 3, 4, 7, rand.New(rand.NewSource(7)))
 	def := v1.Definition
 	def.ForkVersion = pqDepForkVersion
+	def.ValidatorAddresses[0].WithdrawalAddress = pqDepWithdrawal
 
 	var ks struct {
 		Pubkey    string           `json:"pubkey"`
@@ -111,8 +121,7 @@ func (f pqDepFixture) records(op int) string {
 	return filepath.Join(f.valDir(op), oneOffRecordsDir, strconv.Itoa(op))
 }
 
-// config returns a config at operator op's files for a preregistration.
-//
+// config returns a config at operator op's files for a deposit binding to the lock's withdrawal address.
 
 func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 	t.Helper()
@@ -120,10 +129,11 @@ func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 	return pqDepositConfig{
 		LockFile:        f.lockPath(op),
 		Keystores:       []string{f.keystore(op)},
-		Message:         regKindPreregistration,
-		WithdrawalAddrs: []string{"0x000000000000000000000000000000000000dEaD"},
+		Message:         regKindDeposit,
 		CredsPrefix:     "0x02",
-		GVR:             "0x" + "11" + "00000000000000000000000000000000000000000000000000000000000022",
+		DepositContract: pqDepContract,
+		AmountETH:       32,
+		SweepETH:        2048,
 		ChainID:         pqDepChainID,
 		NetworkName:     "devnet",
 		OutputDir:       t.TempDir(),
@@ -169,8 +179,14 @@ func TestOneOffRequestChecks(t *testing.T) {
 		"chain id":      {func(r *oneOffRequest) { r.ChainID = 1 }, "chain id"},
 		"re-bind leaf":  {func(r *oneOffRequest) { r.Entries[0].Leaf = dvlayout.FirstSpareLeaf }, "re-bind is not supported"},
 		"exit leaf":     {func(r *oneOffRequest) { r.Entries[0].Leaf = dvlayout.ExitLeaf }, "leaf 1 only"},
-		"signing root":  {func(r *oneOffRequest) { r.Entries[0].GenesisValidatorsRoot = "0x" + zeros(64) }, "signing root differs"},
+		"signing root":  {func(r *oneOffRequest) { r.Entries[0].DepositContract = "0x" + zeros(38) + "01" }, "signing root differs"},
+		"no contract":   {func(r *oneOffRequest) { r.Entries[0].DepositContract = "0x" + zeros(40) }, "contract address"},
+		"sweep":         {func(r *oneOffRequest) { s := uint64(7); r.Entries[0].SweepThreshold = &s }, "sweep threshold"},
+		"no amount":     {func(r *oneOffRequest) { r.Entries[0].AmountGwei = 0 }, "amount_gwei"},
 		"zero address":  {func(r *oneOffRequest) { r.Entries[0].WithdrawalCredentials = "0x02" + zeros(62) }, "zero address"},
+		"other address": {func(r *oneOffRequest) {
+			r.Entries[0].WithdrawalCredentials = "0x02" + zeros(22) + "000000000000000000000000000000000000beef"
+		}, "unsafe-change-withdrawal-credentials"},
 		"credentials": {func(r *oneOffRequest) {
 			r.Entries[0].WithdrawalCredentials = "0x00" + r.Entries[0].WithdrawalCredentials[4:]
 		}, "prefix"},
@@ -213,13 +229,78 @@ func TestOneOffRequestChecks(t *testing.T) {
 	// Never a placeholder binding.
 	cfg = f.config(t, 0)
 	cfg.WithdrawalAddrs = []string{"0x0000000000000000000000000000000000000000"}
+	cfg.ChangeCreds = true
+	lock, err = loadOneOffLock(cfg)
+	require.NoError(t, err)
 	_, err = oneOffRequestFromFlags(cfg, lock, []int{0})
 	require.ErrorContains(t, err, "zero address")
 
+	// The credentials come from the lock; another address needs the override, at every signer.
 	cfg = f.config(t, 0)
-	cfg.GVR = ""
+	cfg.WithdrawalAddrs = []string{"0x000000000000000000000000000000000000bEEF"}
+	lock = f.lock(t)
 	_, err = oneOffRequestFromFlags(cfg, lock, []int{0})
-	require.ErrorContains(t, err, "genesis-validators-root")
+	require.ErrorContains(t, err, "--unsafe-change-withdrawal-credentials")
+
+	cfg.ChangeCreds = true
+	changed, err := loadOneOffLock(cfg)
+	require.NoError(t, err)
+	req, err = oneOffRequestFromFlags(cfg, changed, []int{0})
+	require.NoError(t, err)
+	_, err = checkOneOffRequest(req, lock, false)
+	require.ErrorContains(t, err, "--unsafe-change-withdrawal-credentials", "a signer without the override refuses it")
+
+	cfg = f.config(t, 0)
+	cfg.DepositContract = ""
+	_, err = oneOffRequestFromFlags(cfg, lock, []int{0})
+	require.ErrorContains(t, err, "--deposit-contract")
+
+	// Only the pinned leanXMSS format signs.
+	cfg = f.config(t, 0)
+	cfg.Format = string(pqreg.FormatLeanXMSSSpec)
+	_, err = loadOneOffLock(cfg)
+	require.ErrorContains(t, err, "follow-up")
+}
+
+// TestCreateRegistrationConsolidations writes the consolidation entries of charon create registration without any key
+// share, and refuses a source outside the cluster.
+func TestCreateRegistrationConsolidations(t *testing.T) {
+	f := newPQDepFixture(t)
+
+	_, err := parseConsolidations([]string{regVectorBLSHex + "=" + regVectorBLSHex})
+	require.ErrorContains(t, err, "itself")
+
+	_, err = parseConsolidations([]string{"0x01=0x02"})
+	require.ErrorContains(t, err, "<source BLS key>=<target BLS key>")
+
+	target := "0x" + strings.Repeat("ab", 48)
+
+	cons, err := parseConsolidations([]string{regVectorBLSHex + "=" + target})
+	require.NoError(t, err)
+
+	cfg := f.config(t, 0)
+	cfg.BLSPubkeys = []string{regVectorBLSHex}
+	cfg.Consolidations = cons
+	require.NoError(t, runCreateRegistration(t.Context(), cfg))
+
+	files, err := filepath.Glob(filepath.Join(cfg.OutputDir, "pq_registrations", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	b, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+
+	var entries []regEntry
+	require.NoError(t, json.Unmarshal(b, &entries))
+	require.Len(t, entries, 1)
+	require.Equal(t, target, entries[0].TargetPubkey)
+	require.Empty(t, entries[0].Signature)
+	require.Equal(t, uint64(pqDepChainID), entries[0].ChainID)
+
+	cfg.OutputDir = t.TempDir()
+	cfg.Consolidations, err = parseConsolidations([]string{"0x" + strings.Repeat("cd", 48) + "=" + target})
+	require.NoError(t, err)
+	require.ErrorContains(t, runCreateRegistration(t.Context(), cfg), "not a validator of the cluster")
 }
 
 // TestOneOffLockChain needs the chain of a lock charon does not know from the flags.

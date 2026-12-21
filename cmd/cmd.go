@@ -47,6 +47,7 @@ func New() *cobra.Command {
 			newCreateDKGCmd(runCreateDKG),
 			newCreateEnrCmd(runCreateEnrCmd),
 			newCreateClusterCmd(runCreateCluster),
+			newCreateRegistrationCmd(runCreateRegistration),
 		),
 		newCombineCmd(newCombineFunc),
 		newAlphaCmd(
