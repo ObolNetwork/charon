@@ -8,6 +8,7 @@ package pq
 #cgo CFLAGS: -I${SRCDIR}
 #cgo LDFLAGS: -ltlxmss -lm -ldl -lpthread
 #include <stdlib.h>
+#include <string.h>
 #include "tlxmss.h"
 
 extern int pqSendCallback(void *ctx, uint32_t peer, uint64_t tag, uint64_t *words, size_t words_len);
@@ -374,4 +375,122 @@ func (tlxmssEngine) CleanupStaging(dir string) error {
 	}
 
 	return nil
+}
+
+// deal makes one key with tlxmss_deal and writes operator i's files to dirs[i] (new or empty), its keystore under
+// passwords[i].
+func deal(spec dealSpec, dirs []string, passwords [][]byte) (dealResult, error) {
+	if len(dirs) != spec.Operators || len(passwords) != spec.Operators {
+		return dealResult{}, errors.New("a deal needs a directory and a password per operator")
+	}
+
+	cr := make([]C.TlxmssRange, 0, len(spec.Ranges))
+	for _, r := range spec.Ranges {
+		cr = append(cr, C.TlxmssRange{first: C.uint32_t(r.First), last: C.uint32_t(r.Last)})
+	}
+
+	if len(cr) == 0 {
+		return dealResult{}, errors.New("no leaf ranges")
+	}
+
+	// The spec, the directories and the password pointers live in C memory: the call reads arrays of pointers, which
+	// cgo does not allow in Go memory.
+	cdirs := (*[1 << 16]*C.char)(C.calloc(C.size_t(len(dirs)), C.size_t(unsafe.Sizeof((*C.char)(nil)))))[:len(dirs):len(dirs)]
+	cpass := (*[1 << 16]*C.uint8_t)(C.calloc(C.size_t(len(dirs)), C.size_t(unsafe.Sizeof((*C.uint8_t)(nil)))))[:len(dirs):len(dirs)]
+	clens := (*[1 << 16]C.size_t)(C.calloc(C.size_t(len(dirs)), C.size_t(unsafe.Sizeof(C.size_t(0)))))[:len(dirs):len(dirs)]
+	cranges := (*[1 << 16]C.TlxmssRange)(C.calloc(C.size_t(len(cr)), C.size_t(unsafe.Sizeof(C.TlxmssRange{}))))[:len(cr):len(cr)]
+
+	defer func() {
+		for i := range dirs {
+			C.free(unsafe.Pointer(cdirs[i]))
+
+			if cpass[i] != nil {
+				C.memset(unsafe.Pointer(cpass[i]), 0, clens[i])
+				C.free(unsafe.Pointer(cpass[i]))
+			}
+		}
+
+		C.free(unsafe.Pointer(&cdirs[0]))
+		C.free(unsafe.Pointer(&cpass[0]))
+		C.free(unsafe.Pointer(&clens[0]))
+		C.free(unsafe.Pointer(&cranges[0]))
+	}()
+
+	copy(cranges, cr)
+
+	for i := range dirs {
+		cdirs[i] = C.CString(dirs[i])
+
+		if len(passwords[i]) == 0 {
+			return dealResult{}, errors.New("empty password")
+		}
+
+		cpass[i] = (*C.uint8_t)(C.CBytes(passwords[i]))
+		clens[i] = C.size_t(len(passwords[i]))
+	}
+
+	var layout, role *C.char
+	if spec.Layout != "" {
+		layout = C.CString(spec.Layout)
+		defer C.free(unsafe.Pointer(layout))
+	}
+
+	if spec.Role != "" {
+		role = C.CString(string(spec.Role))
+		defer C.free(unsafe.Pointer(role))
+	}
+
+	cspec := (*C.TlxmssDealSpec)(C.calloc(1, C.size_t(unsafe.Sizeof(C.TlxmssDealSpec{}))))
+	defer C.free(unsafe.Pointer(cspec))
+
+	cspec.threshold = C.uint32_t(spec.Threshold)
+	cspec.operators = C.uint32_t(spec.Operators)
+	cspec.ranges = &cranges[0]
+	cspec.range_count = C.size_t(len(cranges))
+	cspec.layout = layout
+	cspec.role = role
+
+	if spec.Layout != "" {
+		cspec.anchor_epoch = C.uint64_t(spec.AnchorEpoch)
+		cspec.start_epoch = C.uint64_t(spec.StartEpoch)
+		cspec.lifetime_epochs = C.uint64_t(spec.LifetimeEpochs)
+	}
+
+	if spec.VRFSlots > 0 {
+		cspec.has_vrf = 1
+		cspec.vrf_first_slot = 0
+		cspec.vrf_last_slot = C.uint32_t(spec.VRFSlots - 1)
+	}
+
+	cspec.kdf = C.TLXMSS_KDF_SCRYPT
+	if spec.FastKDF {
+		cspec.kdf, cspec.kdf_param = C.TLXMSS_KDF_PBKDF2, 1000
+	}
+
+	var (
+		res C.TlxmssDealResult
+		buf = make([]byte, errLen)
+	)
+
+	code := C.tlxmss_deal(cspec, &cdirs[0], &cpass[0], &clens[0], C.size_t(len(dirs)), &res, cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return dealResult{}, ffiError(code, buf)
+	}
+
+	var out dealResult
+	for i := range out.PublicKey {
+		out.PublicKey[i] = byte(res.public_key[i])
+	}
+
+	for i := range out.CacheSHA256 {
+		out.CacheSHA256[i] = byte(res.cache_sha256[i])
+		out.CacheRoot[i] = byte(res.cache_root[i])
+	}
+
+	out.HasVRFRoot = res.has_vrf_root != 0
+	for i := range out.VRFRoot {
+		out.VRFRoot[i] = byte(res.vrf_root[i])
+	}
+
+	return out, nil
 }

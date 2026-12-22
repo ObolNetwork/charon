@@ -17,7 +17,6 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
-	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
 // pqDepVectorDir holds the 3-of-4 tlxmss ERC vector key (see testdata/pqregistration/README.md).
@@ -122,8 +121,9 @@ func (f pqDepFixture) records(op int) string {
 }
 
 // config returns a config at operator op's files for a deposit binding to the lock's withdrawal address.
-
-func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig { //nolint:unparam // The pq-tagged tests pass other operators.
+//
+//nolint:unparam // The pq build calls it with other operators.
+func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 	t.Helper()
 
 	return pqDepositConfig{
@@ -257,9 +257,9 @@ func TestOneOffRequestChecks(t *testing.T) {
 
 	// Only the pinned leanXMSS format signs.
 	cfg = f.config(t, 0)
-	cfg.Format = string(pqreg.FormatLeanXMSSSpec)
+	cfg.Format = "leanvm-0.24"
 	_, err = loadOneOffLock(cfg)
-	require.ErrorContains(t, err, "follow-up")
+	require.ErrorContains(t, err, "no longer supported")
 }
 
 // TestCreateRegistrationConsolidations writes the consolidation entries of charon create registration without any key

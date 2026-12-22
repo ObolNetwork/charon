@@ -14,6 +14,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -196,6 +197,8 @@ func publicKeystoreJSON(pin pqdv.Pin, cache string) ([]byte, error) {
 		Leaves    []dvlayout.Range `json:"leaves"`
 		Layout    string           `json:"layout,omitempty"`
 		Cache     cacheJSON        `json:"cache"`
+		// Origin is the keystore field of a dealer's key: the lock's origin, which the pin checks too.
+		Origin string `json:"origin,omitempty"`
 	}{
 		Version:   5,
 		Scheme:    "leanxmss-threshold-prawns-v0",
@@ -209,10 +212,20 @@ func publicKeystoreJSON(pin pqdv.Pin, cache string) ([]byte, error) {
 			Size:         st.Size(),
 			HashTreeRoot: hex.EncodeToString(pin.CacheRoot[:]),
 		},
+		Origin: publicOrigin(pin.Origin),
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "marshal public keystore")
 	}
 
 	return b, nil
+}
+
+// publicOrigin is the keystore origin field of a key of the origin: "dealer", or none for a key ceremony's.
+func publicOrigin(o pqdv.Origin) string {
+	if o == pqdv.OriginDealer {
+		return pq.OriginDealer
+	}
+
+	return ""
 }

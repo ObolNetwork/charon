@@ -52,7 +52,7 @@ real funds.
     --validator-private-keys op0/validator_0/keystore.json,op1/validator_0/keystore.json,op2/validator_0/keystore.json --json
 
   # Cold machines: write the request, sign it on each machine, combine.
-  charon create registration --bls-lock-file .charon/cluster-lock.json --prepare request.json --rho-file one_off_rho.json
+  charon create registration --bls-lock-file .charon/cluster-lock.json --prepare request.json
   charon alpha pq deposit sign --offline --request request.json
   charon alpha pq deposit combine --request request.json`,
 		Args: cobra.NoArgs,

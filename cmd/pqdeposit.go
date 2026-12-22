@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -45,16 +46,16 @@ const (
 	// change freely until a public devnet runs them.
 	oneOffRequestVersion = "charon-pq-one-off-request/v0"
 	oneOffPartialVersion = "charon-pq-one-off-partial/v0"
-	oneOffRecordVersion  = "charon-pq-one-off-record/v0"
+	oneOffRecordVersion  = pq.OneOffSidecarVersion
 
 	// oneOffRecordsDir is the directory next to a keystore that holds the leaf records of its share used for
 	// one-offs, one subdirectory per operator index.
-	oneOffRecordsDir = "one_off_records"
+	oneOffRecordsDir = pq.OneOffRecordsDir
 	// oneOffRecordFile is tlxmss's leaf record of the partition at leaf 0: the one-off region.
 	oneOffRecordFile = "leafguard-0"
 	// oneOffSidecarFile binds a one-off record to the lock's chain and keeps the messages it signed (N35: the tlxmss
 	// record has no chain field).
-	oneOffSidecarFile = "charon-one-off.json"
+	oneOffSidecarFile = pq.OneOffSidecarFile
 
 	// unsafeOneOffFlag lifts the one-off record checks. Its name says what it risks (N34).
 	unsafeOneOffFlag = "unsafe-risk-key-leakage"
@@ -174,15 +175,8 @@ type oneOffQuorumPart struct {
 }
 
 // oneOffSidecar is charon-one-off.json in a share's records directory: the chain the record is bound to and the
-// messages it signed at the one-off leaves.
-type oneOffSidecar struct {
-	Version     string            `json:"version"`
-	XMSSPubkey  string            `json:"xmss_pubkey"`
-	Operator    int               `json:"operator"`
-	LockHash    string            `json:"lock_hash"`
-	ForkVersion string            `json:"fork_version"`
-	Signed      map[string]string `json:"signed"`
-}
+// messages it signed at the one-off leaves. The key ceremony and the dealer write it at creation.
+type oneOffSidecar = pq.OneOffSidecar
 
 // oneOffItem is a checked entry.
 type oneOffItem struct {
@@ -290,7 +284,9 @@ type pqDepositConfig struct {
 	PublishAddress   string
 	PublishTimeout   time.Duration
 	Unsafe           bool
-	Log              log.Config
+	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --pq --dealer).
+	Dealer bool
+	Log    log.Config
 
 	// extra are requests written with the signed ones: charon create registration's consolidations.
 	extra []*regRequest
@@ -340,25 +336,34 @@ funds.
 
 ` + exitCodesHelp,
 		Example: `  # Blank keys now, withdrawal addresses later.
-  # 1. Make the keys with no deposit binding: the key ceremony never signs one.
-  charon alpha pq dkg --lock-file .charon/cluster-lock.json --pq-layout orbit-v0 --pq-role core
+  # 1. Make the keys with no deposit binding: a key ceremony, run by every operator, never signs one.
+  charon alpha pq dkg --lock-file .charon/cluster-lock.json --pq-layout orbit-v0 --pq-role core --pq-vrf-slots 8192
+  #    Or, for disposable keys, a trusted dealer that makes every operator's directory at once. A dealer sees every
+  #    secret: every command that loads its lock needs --dealer, and refuses it without.
+  charon create cluster --pq --dealer --pq-no-deposit --nodes 4 --threshold 3 --num-validators 2 \
+    --network hoodi --pq-layout orbit-v0 --pq-role core --pq-devnet-lifetime --pq-vrf-slots 8192 --cluster-dir dealt
+  #    Both write each share's one-off records (one_off_records/<operator>, bound to the lock's chain) and the one-off
+  #    round 1 (one_off_rho.json) next to its keystore, so nothing below needs an override or a round-1 exchange.
 
   # 2. Later, once the withdrawal addresses and the final contract address are known, sign every binding in one batch
   #    on a cold machine that holds threshold many shares of each key (no network). --withdrawal-addresses takes one
   #    address for all validators or one per validator in lock order. If the cluster lock already names withdrawal
   #    addresses, a different one also needs --` + unsafeCredsFlag + ` here (and on every signer and
-  #    combine below).
-  charon alpha pq deposit sign --offline --lock-file pq/cluster-lock.json \
-    --validator-private-keys "$(ls op0/validator_*/keystore.json op1/validator_*/keystore.json op2/validator_*/keystore.json | paste -sd, -)" \
+  #    combine below). For the dealer's keys of step 1, with the shares of operators 0, 1 and 2:
+  charon alpha pq deposit sign --offline --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+    --validator-private-keys "$(ls dealt/node0/pq/validator_*/keystore.json dealt/node1/pq/validator_*/keystore.json dealt/node2/pq/validator_*/keystore.json | paste -sd, -)" \
     --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --output-dir out \
     --json > sign-result.json
-  #    Or, with each operator's share on its own cold machine, one bundle per machine:
-  charon alpha pq deposit prepare --lock-file pq/cluster-lock.json --withdrawal-addresses 0x...,0x... \
-    --deposit-contract 0x... --rho-file one_off_rho.json --request request.json
-  charon alpha pq deposit sign --offline --request request.json --partials-dir .   # on each cold machine
-  charon alpha pq deposit combine --request request.json --output-dir out --json     # any order, any machine
-  #    Until the key ceremony writes each share's one-off record and the one-off round-1 values (a follow-up), the
-  #    first one-off of a fresh key needs --` + unsafeOneOffFlag + ` and prepare needs a --rho-file made elsewhere.
+  #    (keys of a key ceremony: drop --dealer and give each operator's pq/cluster-lock.json and keystores).
+  #    Or, with each operator's share on its own cold machine, one bundle per machine. prepare takes each key's rho
+  #    from the one_off_rho.json next to the lock:
+  charon alpha pq deposit prepare --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+    --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --request request.json
+  #    On the cold machine of each operator i (any threshold many), next to its own lock and shares:
+  charon alpha pq deposit sign --offline --dealer --lock-file dealt/node<i>/pq/cluster-lock.json \
+    --request request.json --partials-dir .
+  charon alpha pq deposit combine --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+    --request request.json --output-dir out --json     # any order, any machine
 
   # 3. On an online machine: check each key is unused, then send the calldata with any wallet.
   charon alpha test registration --request deposit --registration-file out/deposits/deposit_data-*.json \
@@ -376,6 +381,7 @@ func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f.StringVar(&c.LockFile, "lock-file", ".charon/pq/cluster-lock.json", "PQ cluster lock (charon alpha pq dkg, v2.0.0). Each validator's public cache is read from validator_<index>/cache.ssz next to it.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id of the lock's network; required when charon does not know its fork version.")
 	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
+	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --pq --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
 	bindLogFlags(f, &c.Log)
 }
@@ -401,14 +407,14 @@ func bindPQDepositMessageFlags(cmd *cobra.Command, c *pqDepositConfig) {
 }
 
 func bindLeanXMSSFormatFlag(cmd *cobra.Command, c *pqDepositConfig) {
-	cmd.Flags().StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format: leanvm-0.24, which charon's tlxmss pin signs. The lean-xmss spec format is a follow-up.")
+	cmd.Flags().StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format: leanxmss-160-v1, the lean-xmss format that charon's tlxmss pin signs (P ‖ root keys, big-endian leaf index).")
 }
 
 func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
 	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_*/keystore.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore. Never prompted for.")
-	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
+	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster --pq --dealer write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -528,7 +534,7 @@ left out of the bundle. The request path must not exist yet.
 ` + exitCodesHelp,
 		Example: `  # A request for validators 0 to 2, bound to one new withdrawal address.
   charon alpha pq deposit prepare --validator-indices 0,1,2 --withdrawal-addresses 0x... --` + unsafeCredsFlag + ` \
-    --deposit-contract 0x... --rho-file one_off_rho.json --request request.json --json`,
+    --deposit-contract 0x... --request request.json --json`,
 		Args: cobra.NoArgs,
 		RunE: pqDepositRunE(&c, "charon alpha pq deposit prepare", runFunc),
 	}
@@ -539,7 +545,7 @@ left out of the bundle. The request path must not exist yet.
 
 	f := cmd.Flags()
 	f.StringVar(&c.RequestFile, "request", "request.json", "Path of the request bundle to write; it must not exist.")
-	f.StringVar(&c.RhoFile, "rho-file", "", "Precomputed round-1 values of the one-off leaves, {\"<xmss_pubkey>\": {\"<leaf>\": \"<rho>\"}}, each checked against the cache. A validator without one is left out.")
+	f.StringVar(&c.RhoFile, "rho-file", "", "Precomputed round-1 values of the one-off leaves, {\"<xmss_pubkey>\": {\"<leaf>\": \"<rho>\"}}, each checked against the cache; empty reads the one_off_rho.json of each validator_* directory next to the lock, which the key ceremony and the dealer write. A validator without one is left out.")
 
 	return cmd
 }
@@ -862,7 +868,7 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
-	rhos, err := readRhoFile(c.RhoFile)
+	rhos, err := readRhoFiles(c.RhoFile, lock)
 	if err != nil {
 		return usageErr(err)
 	}
@@ -887,7 +893,7 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 		case err != nil:
 			failEntry(ctx, c, it, codeLeafData, errors.Wrap(err, "leaf public data"))
 		case !it.HasRho:
-			failEntry(ctx, c, it, codeMissingRho, errors.New("no round-1 value for the leaf: give it in --rho-file", z.U64("leaf", uint64(it.Leaf))))
+			failEntry(ctx, c, it, codeMissingRho, errors.New("no round-1 value for the leaf: no "+pq.OneOffRhoFile+" next to the lock, give --rho-file", z.U64("leaf", uint64(it.Leaf))))
 		default:
 			items = append(items, it)
 		}
@@ -1292,7 +1298,7 @@ func addExtraEntries(c pqDepositConfig) {
 
 // loadOneOffLock reads and verifies the PQ lock and resolves its chain.
 func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
-	l, err := pq.ReadLock(c.LockFile, pq.ImportDKG)
+	l, err := pq.ReadLock(c.LockFile, pq.ImportModeOf(c.Dealer))
 	if err != nil {
 		return oneOffLock{}, usageErr(errors.Wrap(err, "read PQ lock: give --lock-file", z.Str("path", c.LockFile)))
 	}
@@ -1308,9 +1314,10 @@ func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
 	lock.ChainID, lock.NetworkName = c.ChainID, c.NetworkName
 	lock.AllowCredsChange = c.ChangeCreds
 
-	if c.Format != "" && pqreg.Format(c.Format) != pqreg.PinnedFormat {
-		return oneOffLock{}, usageErr(errors.New("charon's tlxmss pin signs only the leanvm-0.24 format: the lean-xmss spec format is a follow-up",
-			z.Str("format", c.Format)))
+	if c.Format != "" {
+		if _, err := pqreg.ParseFormat(c.Format); err != nil {
+			return oneOffLock{}, usageErr(err)
+		}
 	}
 
 	if id, err := eth2util.ForkVersionToChainID(l.Definition.ForkVersion); err == nil {
@@ -1844,6 +1851,32 @@ func lockCachePath(lock oneOffLock, lockIdx int) string {
 	return filepath.Join(lock.Dir, fmt.Sprintf("validator_%d", lockIdx), "cache.ssz")
 }
 
+// readRhoFiles reads precomputed round-1 values: --rho-file if given, else every validator_*/one_off_rho.json next to
+// the lock, which the key ceremony and the dealer write. Each value is checked against the cache before use.
+func readRhoFiles(path string, lock oneOffLock) (map[string]map[string]string, error) {
+	if path != "" {
+		return readRhoFile(path)
+	}
+
+	files, err := filepath.Glob(filepath.Join(lock.Dir, "validator_*", pq.OneOffRhoFile))
+	if err != nil {
+		return nil, errors.Wrap(err, "find rho files")
+	}
+
+	out := make(map[string]map[string]string)
+
+	for _, f := range files {
+		rhos, err := readRhoFile(f)
+		if err != nil {
+			return nil, err
+		}
+
+		maps.Copy(out, rhos)
+	}
+
+	return out, nil
+}
+
 // readRhoFile reads precomputed round-1 values, by lowercase public key and leaf.
 func readRhoFile(path string) (map[string]map[string]string, error) {
 	out := make(map[string]map[string]string)
@@ -1945,7 +1978,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 			s.Cache = filepath.Join(dir, "cache.ssz")
 		}
 
-		s.Records = filepath.Join(dir, oneOffRecordsDir, strconv.Itoa(s.Index))
+		s.Records = pq.OneOffRecords(dir, s.Index)
 
 		shares = append(shares, s)
 	}
@@ -2124,21 +2157,7 @@ func recordOneOffs(s oneOffShare, items []oneOffItem, lock oneOffLock) error {
 		sc.Signed[strconv.FormatUint(uint64(it.Leaf), 10)] = hx(it.Msg[:])
 	}
 
-	b, err := json.MarshalIndent(sc, "", " ")
-	if err != nil {
-		return errors.Wrap(err, "marshal one-off sidecar")
-	}
-
-	tmp := filepath.Join(s.Records, "."+oneOffSidecarFile+".tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return errors.Wrap(err, "write one-off sidecar")
-	}
-
-	if err := os.Rename(tmp, filepath.Join(s.Records, oneOffSidecarFile)); err != nil {
-		return errors.Wrap(err, "write one-off sidecar")
-	}
-
-	return nil
+	return pq.WriteOneOffSidecar(s.Records, sc)
 }
 
 // oneOffRound2 returns the share's partial: its round-2 outputs for every quorum of the request that holds it. It

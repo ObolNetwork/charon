@@ -153,8 +153,18 @@ A lock records who made each key in `origin`: empty for a ceremony, `dealer` for
 takes the expected mode (`ImportDKG` or `ImportDealer`) and refuses the other origin, and `LockValidator.Pin` passes
 the origin to tlxmss, which refuses a dealer's keystore under a ceremony's pin and the other way round.
 
+## Trusted dealer
+
+`Deal` (`dealer.go`, used by `charon create cluster --pq --dealer`) makes each validator key alone with tlxmss
+`tlxmss_deal` and writes, for every operator, the tree of this command under `<node>/pq`: keystores with random
+passwords (`keystore.txt`), the caches, `one_off_records/<operator>` (tlxmss provisions the records, charon moves them
+under the operator index), `one_off_rho.json`, tlxmss's public manifest `deal.json`, and a lock whose keys are of
+origin `dealer`, signed by every operator key (`NewDealerLock`), with the one-off sidecars. The dealer sees every
+secret: use it for disposable keys. `ReadLock(…, ImportDealer)` and `--dealer` take its lock, nothing else does.
+
 ## Files
 
+- `dealer.go`: the trusted dealer.
 - `oneoffs.go`: the one-off records, the precomputed round 1 and the sidecar.
 - `config.go`, `run.go`: the command, definition/lock loading, p2p setup and the ceremony loop (one ceremony per
   validator, sequentially).

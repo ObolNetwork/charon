@@ -76,7 +76,7 @@ func (f fakeCombiner) CombineRound2(leaf uint32, msg [pqdv.RootSize]byte, quorum
 	}
 
 	sig := make([]byte, pqreg.SignatureSize)
-	binary.LittleEndian.PutUint32(sig, leaf)
+	binary.BigEndian.PutUint32(sig, leaf)
 	copy(sig[4:], msg[:])
 
 	return sig, nil

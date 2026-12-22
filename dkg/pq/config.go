@@ -117,14 +117,9 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 		return nil, err
 	}
 
-	start := conf.StartEpoch
-	if start == 0 {
-		start, err = definitionEpoch(def)
-		if err != nil {
-			return nil, err
-		}
-
-		start = max(start, conf.AnchorEpoch)
+	start, err := keyStart(conf, def)
+	if err != nil {
+		return nil, err
 	}
 
 	ranges, err := layout.KeyRanges(start, conf.LifetimeEpochs)
@@ -139,6 +134,21 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 	}
 
 	return ranges, nil
+}
+
+// keyStart returns the first epoch of the key's attestation window: --pq-start-epoch, or the epoch of the definition
+// timestamp (at least the anchor epoch).
+func keyStart(conf Config, def cluster.Definition) (uint64, error) {
+	if conf.StartEpoch != 0 {
+		return conf.StartEpoch, nil
+	}
+
+	start, err := definitionEpoch(def)
+	if err != nil {
+		return 0, err
+	}
+
+	return max(start, conf.AnchorEpoch), nil
 }
 
 // newLayout returns the layout of the flags: its name, role and anchor epoch, and its class leaves (by default those
