@@ -474,6 +474,13 @@ func TestRestartBarrier(t *testing.T) {
 	}
 }
 
+// TestBootFenceEpoch: the first target after a fenced start is C + 3 at K = 1 (F = C + K + 1, F < target).
+func TestBootFenceEpoch(t *testing.T) {
+	require.Equal(t, uint64(1), uint64(LookaheadK))
+	require.Equal(t, uint64(3), BootFenceEpoch(0))
+	require.Equal(t, uint64(103), BootFenceEpoch(100))
+}
+
 // TestRestartFenceFailsClosed asserts the component refuses to run without a clock for its restart fence and barrier,
 // and runs with either one.
 func TestRestartFenceFailsClosed(t *testing.T) {
@@ -1310,12 +1317,19 @@ func TestSupplementaryDeadline(t *testing.T) {
 }
 
 // TestParticipationFenceRecover: after a wipe or a rollback of the data directory, FenceRecover sets the earliest
-// participation time: the mark becomes at least the current slot plus RecoverEpochs epochs, durably, and the node
-// observes every PQ instance up to it, whatever the older mark said.
+// participation time: the mark becomes at least the last slot of the current epoch C + 2, durably, and the node
+// observes every PQ instance up to it, whatever the older mark said. It first takes part in C + 3, as the signer's
+// boot fence.
 func TestParticipationFenceRecover(t *testing.T) {
 	conf := newTestComponent(t, 0, 0).conf
 	conf.CurrentSlot = func() uint64 { return 100 }
-	earliest := 100 + RecoverEpochs*conf.SlotsPerEpoch
+
+	current := 100 / conf.SlotsPerEpoch
+	earliest := (current+3)*conf.SlotsPerEpoch - 1
+	require.Equal(t, uint64(143), earliest, "epoch 6 at 16 slots: observe through epoch 8, take part from epoch 9")
+	require.Equal(t, earliest, recoverMark(100, conf.SlotsPerEpoch))
+	require.Equal(t, earliest, recoverMark(current*conf.SlotsPerEpoch, conf.SlotsPerEpoch), "first slot of the epoch")
+	require.Equal(t, earliest, recoverMark((current+1)*conf.SlotsPerEpoch-1, conf.SlotsPerEpoch), "last slot of the epoch")
 
 	// A wiped directory: the file is gone.
 	require.NoError(t, os.Remove(conf.FencePath))

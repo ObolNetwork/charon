@@ -1768,7 +1768,8 @@ func testAttesterRestart(t *testing.T, commit bool) {
 }
 
 // TestSignerOpenModes covers the open modes of the VC's signer: PROVISION on the first open, RESUME after a restart
-// on the same records, and RECOVER after lost records, which refuses round 1 until the fence of the startup epoch + 2.
+// on the same records, and RECOVER after lost records, which refuses both rounds until the boot fence: from boot epoch
+// C, the target C + 2 stays refused and C + 3 is the first allowed (BootFenceEpoch).
 func TestSignerOpenModes(t *testing.T) {
 	random := rand.New(rand.NewSource(1))
 	lock, p2pKeys, _ := cluster.NewForT(t, 1, threshold, operators, 1, random)
@@ -1779,10 +1780,16 @@ func TestSignerOpenModes(t *testing.T) {
 	layout, err := dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
 	require.NoError(t, err)
 
-	const epoch = anchorEpoch + 2
+	// The boot epoch C: the epoch of the first trusted upper bound of the time at the RECOVER start.
+	const bootEpoch = anchorEpoch
 
-	leaf, err := layout.AttestationLeaf(epoch)
+	leaf, err := layout.AttestationLeaf(bootEpoch + 2)
 	require.NoError(t, err)
+
+	require.Equal(t, uint64(bootEpoch+3), pqdv.BootFenceEpoch(bootEpoch))
+	fence, err := layout.AttestationLeaf(pqdv.BootFenceEpoch(bootEpoch))
+	require.NoError(t, err)
+	require.Equal(t, leaf+1, fence)
 
 	open := func(records string, mode pqdv.OpenMode) (*pqdv.Signer, error) {
 		password := bytes.Clone(f.password)
@@ -1829,16 +1836,16 @@ func TestSignerOpenModes(t *testing.T) {
 	require.Equal(t, pqdv.GuardPending, state.Status)
 	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused)
 
-	// The fence names its partition: the attestation partition, from the leaf of the startup epoch + 2.
-	require.NoError(t, s.RaiseFloor(state.Partition.First, leaf))
+	// The fence names its partition: the attestation partition, from the leaf of C + 3.
+	require.NoError(t, s.RaiseFloor(state.Partition.First, fence))
 
-	state, err = s.GuardState(leaf)
+	state, err = s.GuardState(fence)
 	require.NoError(t, err)
 	require.Equal(t, pqdv.GuardEnabled, state.Status)
-	require.Equal(t, leaf, state.Base)
-	require.Equal(t, leaf, state.Floor)
-	require.NoError(t, round1(s, leaf))
-	require.ErrorIs(t, round1(s, leaf-1), pqdv.ErrRefused, "below the fence")
+	require.Equal(t, fence, state.Base)
+	require.Equal(t, fence, state.Floor)
+	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused, "target C + 2 is at the fence F, not above it")
+	require.NoError(t, round1(s, fence), "target C + 3 is the first above the fence")
 
 	// A cursor at the exclusive end exhausts the one-off partition; a cursor past it is refused.
 	parts, err := s.Partitions()
@@ -1860,7 +1867,8 @@ func TestSignerOpenModes(t *testing.T) {
 
 	defer s.Close()
 
-	require.NoError(t, round1(s, leaf))
+	require.NoError(t, round1(s, fence))
+	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused, "the fence survives the restart")
 	require.ErrorIs(t, round1(s, 1), pqdv.ErrRefused)
 
 	proposer, err := layout.RareLeaf(dvlayout.ClassProposer, 0)

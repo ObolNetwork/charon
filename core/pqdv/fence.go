@@ -22,9 +22,9 @@ import (
 // The file exists from the first start on: provisioning writes it with no slot. A missing file is never taken as a
 // first start, because a wiped, replaced or rolled-back data directory looks the same. The caller states the case
 // (FenceMode): FenceResume needs the file, FenceProvision makes it and refuses an existing one, and FenceRecover,
-// after a wipe or a restore, raises the mark to the current slot plus RecoverEpochs epochs, durably, before the
-// component runs, so this node takes part in no PQ instance before that earliest participation time. A file that does
-// not parse refuses the start in every mode.
+// after a wipe or a restore, raises the mark to the last slot before BootFenceEpoch of the current epoch, durably,
+// before the component runs, so this node takes part in no PQ instance before that earliest participation time. A
+// file that does not parse refuses the start in every mode.
 
 // FenceMode is how the component opens its participation fence file. There is no default: the zero value is refused.
 type FenceMode int
@@ -35,14 +35,16 @@ const (
 	// FenceResume is every later start: the fence file must exist.
 	FenceResume
 	// FenceRecover is a start after a wipe, a restore or a rollback of the data directory: the mark becomes at least
-	// the current slot plus RecoverEpochs epochs (written before New returns), and the node observes every PQ instance
-	// up to it.
+	// recoverMark of the current slot (written before New returns), and the node observes every PQ instance up to it.
 	FenceRecover
 )
 
-// RecoverEpochs is the earliest participation time of FenceRecover, in epochs after the current slot: as the signer's
-// attestation fence, the startup epoch + 2.
-const RecoverEpochs = 2
+// recoverMark returns the participation mark of FenceRecover at the current slot: the last slot before
+// BootFenceEpoch of the current epoch C, so the node first takes part in the first slot of C + 3, the first target
+// the signer's boot fence permits. The earlier process knew duties up to C + 1 at most.
+func recoverMark(currentSlot, slotsPerEpoch uint64) uint64 {
+	return BootFenceEpoch(currentSlot/slotsPerEpoch)*slotsPerEpoch - 1
+}
 
 // fenceVersion is the version of the fence file format.
 const fenceVersion = 1
@@ -108,7 +110,7 @@ func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerE
 			return 0, false, errors.New("pq participation fence recovery needs the current slot")
 		}
 
-		earliest := currentSlot() + RecoverEpochs*slotsPerEpoch
+		earliest := recoverMark(currentSlot(), slotsPerEpoch)
 		if hasMark && mark >= earliest {
 			return mark, true, nil
 		}

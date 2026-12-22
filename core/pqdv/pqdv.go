@@ -80,9 +80,23 @@ const (
 	OpenResume
 	// OpenRecover is the open after lost or possibly stale records (a wipe, a restore, a new host): every partition
 	// that is not exhausted refuses both rounds until Signer.RaiseFloor installs its fence (for attestations, the leaf
-	// of the startup epoch + 2; for a counter class its recovery cursor, which may be its exclusive end).
+	// of BootFenceEpoch; for a counter class its recovery cursor, which may be its exclusive end).
 	OpenRecover
 )
+
+// LookaheadK is LOOKAHEAD_K of the flow spec: a signer binds and computes round-1 shares for target epochs up to
+// its current trusted epoch plus K, never further.
+const LookaheadK = 1
+
+// BootFenceEpoch returns the first attestation target epoch a signer may open after a fenced start (recovery levels
+// 1 and 2, every OpenRecover), from the epoch C of the first trusted upper bound of the time at boot. It is the boot
+// fence of the flow spec (§6.4): F = C + K + 1, and a target is allowed only if F < target (and target ≤ the current
+// trusted epoch + K, with source ≥ F - 1, both the caller's checks), so the first permitted target is F + 1 = C + 3
+// at K = 1. The earlier run released nothing above its own horizon, at most C + K. The attestation partition's floor
+// is the leaf of this epoch (Signer.RaiseFloor), or the record's base if that is higher.
+func BootFenceEpoch(bootEpoch uint64) uint64 {
+	return bootEpoch + LookaheadK + 2
+}
 
 // Key is the public combining handle of a DV key: rho from round-1 shares and the signature from round-2 outputs,
 // both checked against the public cache.
@@ -137,8 +151,8 @@ const (
 // 1..K ride on COMMITs. A COMMIT of a round above K carries no shares, and rho then comes from round 0 (fetched from
 // peers after the decision). K trades share bytes against the latency of that fallback; it is not the duty's
 // usefulness deadline, which charon enforces on its own (an attestation signed after the slot's last aggregation
-// cutoff, about 6.6 s at 12 s slots, has no late path in the PQ validator guide). The defaults follow charon's round
-// timers (core/consensus/timer) and leave time inside that deadline for the round-0 fallback, round 2, the combine and
+// cutoff, 6.6 s at 12 s slots, has no late path in the PQ validator guide). The defaults follow charon's round timers
+// (core/consensus/timer) and leave time inside that deadline for the round-0 fallback, round 2, the combine and
 // gossip:
 //
 //   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
