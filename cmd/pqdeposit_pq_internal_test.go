@@ -5,13 +5,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,14 +32,6 @@ func readOneOffOutput(t *testing.T, dir, sub string) []byte {
 	require.NoError(t, err)
 
 	return b
-}
-
-func requireNoOutput(t *testing.T, dir string) {
-	t.Helper()
-
-	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
-	require.NoError(t, err)
-	require.Empty(t, files)
 }
 
 // localConfig is the all-shares-on-one-machine config with operators ops.
@@ -140,32 +130,6 @@ func (f pqDepFixture) signRequest(t *testing.T, op int, request, partials string
 func dirExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-// fakeOneOffAPI stores posted partials by lock and request hash.
-type fakeOneOffAPI struct {
-	mu       sync.Mutex
-	partials map[string][]oneOffPartial
-}
-
-func (a *fakeOneOffAPI) PostOneOffPartial(_ context.Context, lockHash string, p oneOffPartial) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	if a.partials == nil {
-		a.partials = make(map[string][]oneOffPartial)
-	}
-
-	a.partials[lockHash+p.RequestHash] = append(a.partials[lockHash+p.RequestHash], p)
-
-	return nil
-}
-
-func (a *fakeOneOffAPI) GetOneOffPartials(_ context.Context, lockHash, requestHash string) ([]oneOffPartial, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	return a.partials[lockHash+requestHash], nil
 }
 
 // TestOneOffLocalRegistrationVector signs the EIP-8483 proof of possession of the vector key with three shares on one
@@ -325,7 +289,10 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	cfg := f.localConfig(t, 0, 1, 2)
 
 	// No records: refused without the override.
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "no one-off record next to the key share")
+	err := runPQDepositSign(t.Context(), cfg)
+	require.ErrorContains(t, err, "no one-off record next to the key share")
+	require.Equal(t, exitSafety, ExitCode(err))
+	require.Equal(t, codeNoRecord, errorCode(err))
 	require.NoDirExists(t, f.records(0))
 	requireNoOutput(t, cfg.OutputDir)
 
@@ -347,7 +314,9 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	require.NoError(t, os.WriteFile(sidecar, b, 0o600))
 
 	cfg.OutputDir = t.TempDir()
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "bound to another key, operator or chain")
+	err = runPQDepositSign(t.Context(), cfg)
+	require.ErrorContains(t, err, "bound to another key, operator or chain")
+	require.Equal(t, exitSafety, ExitCode(err))
 	requireNoOutput(t, cfg.OutputDir)
 	require.NoError(t, os.WriteFile(sidecar, orig, 0o600))
 
@@ -371,7 +340,9 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	held := cfg
 	held.Unsafe = true
 	held.OutputDir = t.TempDir()
-	require.ErrorContains(t, runPQDepositSign(t.Context(), held), "a running signer holds")
+	err = runPQDepositSign(t.Context(), held)
+	require.ErrorContains(t, err, "a running signer holds")
+	require.Equal(t, codeRecordsHeld, errorCode(err))
 	requireNoOutput(t, held.OutputDir)
 	running.Close()
 
@@ -379,10 +350,15 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	// records under the override.
 	cfg.OutputDir = t.TempDir()
 	cfg.WithdrawalAddrs = []string{"0x000000000000000000000000000000000000bEEF"}
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "--unsafe-change-withdrawal-credentials")
+	err = runPQDepositSign(t.Context(), cfg)
+	require.ErrorContains(t, err, "--unsafe-change-withdrawal-credentials")
+	require.Equal(t, codeCredsMismatch, errorCode(err))
+	require.Equal(t, exitSafety, ExitCode(err))
 
 	cfg.ChangeCreds = true
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "re-bind is not supported")
+	err = runPQDepositSign(t.Context(), cfg)
+	require.ErrorContains(t, err, "re-bind is not supported")
+	require.Equal(t, codeBindingConflict, errorCode(err))
 
 	// Another contract address is another message too.
 	cfg.ChangeCreds, cfg.WithdrawalAddrs = false, nil
@@ -394,7 +370,9 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	}
 
 	cfg.Unsafe = true
-	require.ErrorIs(t, runPQDepositSign(t.Context(), cfg), pqdv.ErrRefused)
+	err = runPQDepositSign(t.Context(), cfg)
+	require.ErrorIs(t, err, pqdv.ErrRefused)
+	require.Equal(t, exitSafety, ExitCode(err))
 	requireNoOutput(t, cfg.OutputDir)
 }
 
@@ -471,7 +449,14 @@ func TestOneOffTamperedRequest(t *testing.T) {
 
 	combine := f.config(t, 0)
 	combine.RequestFile = request
-	require.ErrorContains(t, runPQDepositCombine(t.Context(), combine), "no complete quorum")
+	combine.result = newCLIResult("")
+	err = runPQDepositCombine(t.Context(), combine)
+	require.Equal(t, exitPartial, ExitCode(err))
+	require.Len(t, combine.result.Entries, 1)
+	require.Equal(t, codeMissingOperators, combine.result.Entries[0].Error.Code)
+	require.Equal(t, []int{0, 1}, combine.result.Entries[0].OperatorsSigned)
+	require.Equal(t, []int{2, 3}, combine.result.Entries[0].OperatorsMissing)
+	requireNoOutput(t, combine.OutputDir)
 
 	require.NoError(t, f.signRequest(t, 2, request, exchange, nil))
 
@@ -486,9 +471,55 @@ func TestOneOffTamperedRequest(t *testing.T) {
 	other, err := json.Marshal(p)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p1, other, 0o600))
-	require.ErrorContains(t, runPQDepositCombine(t.Context(), combine), "another request")
+
+	combine.result = newCLIResult("")
+	err = runPQDepositCombine(t.Context(), combine)
+	require.Equal(t, exitPartial, ExitCode(err), "the stale bundle is skipped, so operator 1 is missing")
+	require.Len(t, combine.result.Rejected, 1)
+	require.Equal(t, p1, combine.result.Rejected[0].Path)
+	require.Contains(t, combine.result.Rejected[0].Error.Message, "another request")
+	require.Equal(t, []int{1, 3}, combine.result.Entries[0].OperatorsMissing)
 	requireNoOutput(t, combine.OutputDir)
 
 	require.NoError(t, os.WriteFile(p1, pb, 0o600))
 	require.NoError(t, runPQDepositCombine(t.Context(), combine))
+}
+
+// TestOneOffBundlesAnyOrderPQ signs the request on three of four cold machines in another order than the operators',
+// combines the bundles through the CLI in yet another order, and checks the output with charon alpha test registration.
+func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
+	f := newPQDepFixture(t)
+	exchange := t.TempDir()
+	request := f.prepare(t, f.config(t, 0), exchange)
+
+	for _, op := range []int{3, 1, 0} {
+		require.NoError(t, os.Remove(filepath.Join(f.valDir(op), "cache.ssz"))) // Cold machines without the cache.
+		require.NoError(t, f.signRequest(t, op, request, exchange, nil))
+	}
+
+	out := t.TempDir()
+	partial := func(op int) string { return filepath.Join(exchange, "partial-"+strconv.Itoa(op)+".json") }
+
+	stdout, code, err := runCLI(t, "alpha", "pq", "deposit", "combine", "--json", "--lock-file", f.lockPath(2),
+		"--chain-id", strconv.Itoa(pqDepChainID), "--network-name", "devnet", "--request", request, "--output-dir", out,
+		"--partials", partial(1)+","+partial(3)+","+partial(0))
+	require.NoError(t, err, stdout)
+	require.Equal(t, exitOK, code)
+
+	res := decodeCLIResult(t, stdout)
+	require.Len(t, res.Entries, 1)
+	require.Equal(t, []int{0, 1, 3}, res.Entries[0].OperatorsSigned)
+	require.Len(t, res.Files, 1)
+
+	stdout, code, err = runCLI(t, "alpha", "test", "registration", "--json", "--request", "deposit",
+		"--registration-file", res.Files[0].Path, "--test-cases", "KeyMaterial,ChainID,Signature,SignatureVerify,Calldata,RegistrationFile")
+	require.NoError(t, err, stdout)
+	require.Equal(t, exitOK, code)
+
+	check := decodeCLIResult(t, stdout)
+	require.Len(t, check.Entries, 1)
+
+	for _, c := range check.Entries[0].Checks {
+		require.Equal(t, string(testVerdictOk), c.Verdict, c.Name)
+	}
 }

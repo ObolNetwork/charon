@@ -40,24 +40,34 @@ ethstaker-deposit-cli's schema.
 All shares on one machine: --validator-private-keys with at least threshold shares of each key. Separate cold
 machines: --prepare writes request.json (and the consolidations file at once); sign it with charon alpha pq deposit
 sign --offline --request on each machine and combine it with charon alpha pq deposit combine.
+It takes every validator of the lock by default, or --validator-indices or --pubkeys, and writes one file for the
+batch. A key with too few local shares fails alone (exit 3); a record refusal stops the run before anything signs
+(exit 2). It never prompts.
 Check the output with charon alpha test registration. Requires a charon built with the pq build tag. Not for use with
-real funds.`,
+real funds.
+
+` + exitCodesHelp,
+		Example: `  # Register every validator with threshold many local shares of each key, as one JSON result.
+  charon create registration --lock-file .charon/pq/cluster-lock.json --bls-lock-file .charon/cluster-lock.json \
+    --validator-private-keys op0/validator_0/keystore.json,op1/validator_0/keystore.json,op2/validator_0/keystore.json --json
+
+  # Cold machines: write the request, sign it on each machine, combine.
+  charon create registration --bls-lock-file .charon/cluster-lock.json --prepare request.json --rho-file one_off_rho.json
+  charon alpha pq deposit sign --offline --request request.json
+  charon alpha pq deposit combine --request request.json`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := log.InitLogger(c.Log); err != nil {
-				return err
-			}
-
+		RunE: pqDepositRunE(&c, "charon create registration", func(ctx context.Context, cfg pqDepositConfig) error {
 			var err error
-			if c.Consolidations, err = parseConsolidations(consolidations); err != nil {
-				return err
+			if cfg.Consolidations, err = parseConsolidations(consolidations); err != nil {
+				return usageErr(err)
 			}
 
-			return runFunc(cmd.Context(), c)
-		},
+			return runFunc(ctx, cfg)
+		}),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
+	bindPQDepositSelectFlags(cmd, &c)
 	bindPQDepositKeyFlags(cmd, &c)
 	bindPQDepositOutputFlags(cmd, &c)
 	bindLeanXMSSFormatFlag(cmd, &c)
@@ -108,6 +118,7 @@ func parseConsolidations(pairs []string) (map[string]string, error) {
 // runCreateRegistration signs the registrations of the cluster's validators with local shares, or writes their request,
 // and writes the consolidations.
 func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
 	c.Message = regKindRegistration
 
 	lock, err := loadOneOffLock(c)
@@ -125,10 +136,19 @@ func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
+	sel, err := selectedValidators(c, lock)
+	if err != nil {
+		return err
+	}
+
 	// The consolidating validators: entries without a signature.
 	register := make(map[int]bool)
 
 	for i, key := range bls {
+		if !slices.Contains(sel, i) {
+			continue
+		}
+
 		target, ok := c.Consolidations[strings.ToLower(key)]
 		if !ok {
 			register[i] = true
@@ -153,13 +173,13 @@ func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
 
 	for src := range c.Consolidations {
 		if !slices.ContainsFunc(bls, func(k string) bool { return hexEqual(k, src) }) {
-			return errors.New("consolidation source is not a validator of the cluster", z.Str("source", src))
+			return usageErr(errors.New("consolidation source is not a validator of the cluster", z.Str("source", src)))
 		}
 	}
 
 	// The registering validators: their BLS keys by lock index.
 	c.blsByIdx = make(map[int]string)
-	c.ValidatorPubkeys = nil
+	c.ValidatorPubkeys, c.ValidatorIdxs = nil, nil
 
 	var regIdxs []int
 
@@ -175,15 +195,18 @@ func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
 	case len(regIdxs) == 0:
 		return writeExtra(ctx, c)
 	case c.RequestFile != "":
-		if err := runPQDepositPrepare(ctx, c); err != nil {
+		err := runPQDepositPrepare(ctx, c)
+		if err != nil && ExitCode(err) != exitPartial {
 			return err
 		}
 
 		if len(c.extra) > 0 {
-			return writeExtra(ctx, c)
+			if werr := writeExtra(ctx, c); werr != nil {
+				return werr
+			}
 		}
 
-		return nil
+		return err
 	default:
 		c.Offline = true
 
@@ -205,7 +228,10 @@ func writeExtra(ctx context.Context, c pqDepositConfig) error {
 
 	for _, p := range paths {
 		log.Info(ctx, "Wrote registration output file", z.Str("path", p))
+		c.result.addFile(registrationFileKind(p), p)
 	}
+
+	addExtraEntries(c)
 
 	return nil
 }

@@ -123,7 +123,7 @@ func (f pqDepFixture) records(op int) string {
 
 // config returns a config at operator op's files for a deposit binding to the lock's withdrawal address.
 
-func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
+func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig { //nolint:unparam // The pq-tagged tests pass other operators.
 	t.Helper()
 
 	return pqDepositConfig{

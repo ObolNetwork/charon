@@ -145,18 +145,24 @@ type oneOffEntry struct {
 	CommitmentProof string `json:"commitment_proof"`
 }
 
-// oneOffPartial is partial-N.json: one operator's round-2 outputs for a request.
+// oneOffPartial is a partial bundle, partial-<operators>.json: the round-2 outputs of the local shares of one signer
+// run for a request, one entry per (validator, operator). It names its request, lock and chain, so combine can take
+// bundles in any order and refuse a stale one.
 type oneOffPartial struct {
 	Version     string               `json:"version"`
 	LockHash    string               `json:"lock_hash"`
 	RequestHash string               `json:"request_hash"`
-	Operator    int                  `json:"operator"`
+	ForkVersion string               `json:"fork_version"`
+	ChainID     uint64               `json:"chain_id"`
+	NetworkName string               `json:"network_name"`
+	Operators   []int                `json:"operators"`
 	Entries     []oneOffPartialEntry `json:"entries"`
 }
 
-// oneOffPartialEntry is the round-2 output of one validator, one block per quorum of the request that holds the
-// operator.
+// oneOffPartialEntry is the round-2 output of one operator's share of one validator, one block per quorum of the
+// request that holds the operator.
 type oneOffPartialEntry struct {
+	Operator   int                `json:"operator"`
 	XMSSPubkey string             `json:"xmss_pubkey"`
 	Leaf       uint32             `json:"leaf"`
 	Blocks     []oneOffQuorumPart `json:"blocks"`
@@ -221,6 +227,34 @@ type oneOffLock struct {
 	NetworkName string
 	// AllowCredsChange lets a deposit binding name withdrawal credentials other than the lock's (unsafeCredsFlag).
 	AllowCredsChange bool
+	// be opens tlxmss signers and combiners; tests replace it.
+	be oneOffBackend
+}
+
+// oneOffBackend is the tlxmss side of one-off signing: the pq build's functions, or fakes in tests.
+type oneOffBackend struct {
+	openSigner   func(share oneOffShare, provision bool) (oneOffSigner, error)
+	openCombiner func(pin pqdv.Pin, cache string) (oneOffCombiner, error)
+	recordsHeld  func(dir string) (bool, error)
+}
+
+// defaultOneOffBackend is the build's backend; CLI tests swap it for fakes.
+var defaultOneOffBackend = oneOffBackend{openSigner: openOneOffSigner, openCombiner: openOneOffCombiner, recordsHeld: recordsHeld}
+
+func (b oneOffBackend) withDefaults() oneOffBackend {
+	if b.openSigner == nil {
+		b.openSigner = defaultOneOffBackend.openSigner
+	}
+
+	if b.openCombiner == nil {
+		b.openCombiner = defaultOneOffBackend.openCombiner
+	}
+
+	if b.recordsHeld == nil {
+		b.recordsHeld = defaultOneOffBackend.recordsHeld
+	}
+
+	return b
 }
 
 type pqDepositConfig struct {
@@ -244,6 +278,8 @@ type pqDepositConfig struct {
 	ChainID          uint64
 	NetworkName      string
 	ValidatorPubkeys []string
+	ValidatorIdxs    []int
+	JSON             bool
 	RequestFile      string
 	RhoFile          string
 	PartialFiles     []string
@@ -261,24 +297,73 @@ type pqDepositConfig struct {
 	// blsByIdx are the BLS keys of the registering lock validators, set by charon create registration.
 	blsByIdx map[int]string
 
-	// now and newAPI are replaced in tests.
-	now    func() time.Time
-	newAPI func(addr string, timeout time.Duration) (pqOneOffAPI, error)
+	// networkFlags are the network flags given on the command line, refused with --offline.
+	networkFlags []string
+	// result collects the --json result.
+	result *cliResult
+
+	// now, newAPI and backend are replaced in tests.
+	now     func() time.Time
+	newAPI  func(addr string, timeout time.Duration) (pqOneOffAPI, error)
+	backend oneOffBackend
+}
+
+// withResult returns c with a result to collect entries in, for runs without the command wrapper.
+func (c pqDepositConfig) withResult() pqDepositConfig {
+	if c.result == nil {
+		c.result = newCLIResult("")
+	}
+
+	return c
 }
 
 func newPQDepositCmd(cmds ...*cobra.Command) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "deposit",
-		Short: "Sign the EIP-8394 deposit binding of an experimental post-quantum validator",
-		Long: `Sign the deposit binding of a new post-quantum (threshold leanXMSS) validator at its fixed leaf 1, once per key: the
+		Short: "Sign the EIP-8394 deposit bindings of experimental post-quantum validators",
+		Long: `Sign the deposit binding of new post-quantum (threshold leanXMSS) validators at their fixed leaf 1, once per key: the
 EIP-8394 deposit message as ethereum/EIPs#12968 revises it (provisional until it merges). It binds the chain, the
 deposit contract, the key, its VRF root, the withdrawal credentials (the cluster lock's by default) and the sweep
 threshold; the amount is not signed. One signature serves both a direct deposit and a preregistration, which reserves
 the key for this binding for good (no value; anyone may later fund it with the finalize calldata). The output,
-deposits/deposit_data-<timestamp>.json, carries the deposit, preregister and finalize calldata.
+deposits/deposit_data-<timestamp>.json, has one entry per validator with the deposit, preregister and finalize
+calldata. Charon never sends a transaction.
+
+Every command takes a batch: all validators of the lock by default, or --validator-indices or --pubkeys. Entries fail
+one by one (exit 3) unless a safety check fails, which refuses the whole run (exit 2) before anything is signed. No
+command prompts or reads stdin: a missing input fails with an error naming its flag. --json prints one result object.
+
 All shares on one machine: sign --offline --validator-private-keys. Separate cold machines: prepare, sign --offline
---request on each, combine. Through the Obol API: sign, then fetch. The transport commands also sign the request of
-charon create registration --prepare. Requires a charon built with the pq build tag. Not for use with real funds.`,
+--request on each, combine. Through the Obol API: sign --request, then fetch. The transport commands also sign the
+request of charon create registration --prepare. Requires a charon built with the pq build tag. Not for use with real
+funds.
+
+` + exitCodesHelp,
+		Example: `  # Blank keys now, withdrawal addresses later.
+  # 1. Make the keys with no deposit binding: the key ceremony never signs one.
+  charon alpha pq dkg --lock-file .charon/cluster-lock.json --pq-layout orbit-v0 --pq-role core
+
+  # 2. Later, once the withdrawal addresses and the final contract address are known, sign every binding in one batch
+  #    on a cold machine that holds threshold many shares of each key (no network). --withdrawal-addresses takes one
+  #    address for all validators or one per validator in lock order. If the cluster lock already names withdrawal
+  #    addresses, a different one also needs --` + unsafeCredsFlag + ` here (and on every signer and
+  #    combine below).
+  charon alpha pq deposit sign --offline --lock-file pq/cluster-lock.json \
+    --validator-private-keys "$(ls op0/validator_*/keystore.json op1/validator_*/keystore.json op2/validator_*/keystore.json | paste -sd, -)" \
+    --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --output-dir out \
+    --json > sign-result.json
+  #    Or, with each operator's share on its own cold machine, one bundle per machine:
+  charon alpha pq deposit prepare --lock-file pq/cluster-lock.json --withdrawal-addresses 0x...,0x... \
+    --deposit-contract 0x... --rho-file one_off_rho.json --request request.json
+  charon alpha pq deposit sign --offline --request request.json --partials-dir .   # on each cold machine
+  charon alpha pq deposit combine --request request.json --output-dir out --json     # any order, any machine
+  #    Until the key ceremony writes each share's one-off record and the one-off round-1 values (a follow-up), the
+  #    first one-off of a fresh key needs --` + unsafeOneOffFlag + ` and prepare needs a --rho-file made elsewhere.
+
+  # 3. On an online machine: check each key is unused, then send the calldata with any wallet.
+  charon alpha test registration --request deposit --registration-file out/deposits/deposit_data-*.json \
+    --deposit-contract 0x... --execution-endpoint http://localhost:8545 --json
+  jq -r '.[].preregister_calldata' out/deposits/deposit_data-*.json   # preregister now, finalize when funded`,
 	}
 
 	root.AddCommand(cmds...)
@@ -291,7 +376,15 @@ func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f.StringVar(&c.LockFile, "lock-file", ".charon/pq/cluster-lock.json", "PQ cluster lock (charon alpha pq dkg, v2.0.0). Each validator's public cache is read from validator_<index>/cache.ssz next to it.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id of the lock's network; required when charon does not know its fork version.")
 	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
+	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
 	bindLogFlags(f, &c.Log)
+}
+
+// bindPQDepositSelectFlags binds the batch selection of lock validators.
+func bindPQDepositSelectFlags(cmd *cobra.Command, c *pqDepositConfig) {
+	f := cmd.Flags()
+	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the lock validators to include, comma separated; empty includes every validator of the lock. Per-validator lists such as --withdrawal-addresses follow the selected validators in lock order.")
+	f.StringSliceVar(&c.ValidatorPubkeys, "pubkeys", nil, "leanXMSS public keys of the lock validators to include, instead of --validator-indices.")
 }
 
 func bindPQDepositMessageFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -299,8 +392,8 @@ func bindPQDepositMessageFlags(cmd *cobra.Command, c *pqDepositConfig) {
 
 	f := cmd.Flags()
 	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the EIP-8394 deposit contract (not fixed yet). It is part of the signed message: a binding to a wrong address burns the key's sign-once leaf.")
-	f.StringSliceVar(&c.WithdrawalAddrs, "withdrawal-addresses", nil, "Withdrawal address, one for all validators or one per validator; empty uses the cluster lock's. A different address needs --"+unsafeCredsFlag+". A binding is permanent: never use a placeholder.")
-	f.BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Allow --withdrawal-addresses to differ from the cluster lock's withdrawal addresses. Every signer needs it too.")
+	f.StringSliceVar(&c.WithdrawalAddrs, "withdrawal-addresses", nil, "Withdrawal address, one for all selected validators or one per selected validator in lock order; empty uses the cluster lock's. A different address needs --"+unsafeCredsFlag+". A binding is permanent: never use a placeholder.")
+	f.BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Allow --withdrawal-addresses to differ from the cluster lock's withdrawal addresses. Every signer and combine need it too.")
 	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "", "Withdrawal credentials prefix 0x01 or 0x02; empty uses 0x02 for a compounding cluster, else 0x01.")
 	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH, 0 for none or 32 to 2048. It is signed.")
 	f.Uint64Var(&c.AmountETH, "amount", 32, "Amount in whole ETH of the deposit and finalize calldata. It is not signed: any funder may choose another.")
@@ -314,27 +407,65 @@ func bindLeanXMSSFormatFlag(cmd *cobra.Command, c *pqDepositConfig) {
 func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
 	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_*/keystore.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
-	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore.")
+	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore. Never prompted for.")
 	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
-	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: deposits/deposit_data-<timestamp>.json for deposit bindings, pq_registrations/pq_registration_data-<timestamp>.json for registrations.")
+	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: deposits/deposit_data-<timestamp>.json for deposit bindings, pq_registrations/pq_registration_data-<timestamp>.json for registrations, one file per run.")
 }
 
 func bindPQDepositAPIFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	cmd.Flags().StringVar(&c.PublishAddress, publishAddress.String(), "https://api.obol.tech/v1", "The URL of the remote API.")
-	cmd.Flags().DurationVar(&c.PublishTimeout, publishTimeout.String(), 5*time.Minute, "Timeout of the remote API requests.")
+	cmd.Flags().DurationVar(&c.PublishTimeout, publishTimeout.String(), time.Minute, "Timeout of each remote API request.")
 }
 
-func pqDepositRunE(c *pqDepositConfig, runFunc func(context.Context, pqDepositConfig) error) func(*cobra.Command, []string) error {
+// pqDepositRunE initialises the logger (stderr), notes the network flags given, runs the command and prints the
+// --json result.
+func pqDepositRunE(c *pqDepositConfig, command string, runFunc func(context.Context, pqDepositConfig) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		if err := log.InitLogger(c.Log); err != nil {
 			return err
 		}
 
-		return runFunc(cmd.Context(), *c)
+		cfg := *c
+		cfg.result = newCLIResult(command)
+
+		for _, name := range []string{publishAddress.String(), publishTimeout.String(), "ceremony"} {
+			if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed {
+				cfg.networkFlags = append(cfg.networkFlags, "--"+name)
+			}
+		}
+
+		err := runFunc(cmd.Context(), cfg)
+
+		if cfg.JSON {
+			sortEntries(cfg.result)
+			cfg.result.finish(err)
+
+			if werr := cfg.result.writeJSON(cmd.OutOrStdout()); werr != nil && err == nil {
+				err = werr
+			}
+		}
+
+		return err
 	}
+}
+
+// sortEntries puts the result entries in lock order.
+func sortEntries(res *cliResult) {
+	slices.SortStableFunc(res.Entries, func(a, b cliEntry) int {
+		switch {
+		case a.Index == nil && b.Index == nil:
+			return 0
+		case a.Index == nil:
+			return 1
+		case b.Index == nil:
+			return -1
+		default:
+			return *a.Index - *b.Index
+		}
+	})
 }
 
 func newPQDepositSignCmd(runFunc func(context.Context, pqDepositConfig) error) *cobra.Command {
@@ -342,19 +473,32 @@ func newPQDepositSignCmd(runFunc func(context.Context, pqDepositConfig) error) *
 
 	cmd := &cobra.Command{
 		Use:   "sign",
-		Short: "Sign a one-off message with local key shares",
-		Long: `Sign a one-off message of a post-quantum key.
-- With --offline and no --request (all shares on one machine): signs with threshold many --validator-private-keys of
-  each key, combines, verifies and writes the output files. Each share updates its own one-off record.
-- With --offline --request: signs the request with each local share and writes partial-<operator>.json for combine.
-- With --request and without --offline: posts each partial to the Obol API, for charon alpha pq deposit fetch.
+		Short: "Sign the one-off messages of a batch of validators with local key shares",
+		Long: `Sign a one-off message of each selected post-quantum key.
+- With --offline and no --request (all shares on one machine): signs with the local --validator-private-keys of
+  each selected key (threshold many at least), combines, verifies and writes one output file for the batch. Each
+  share updates its own one-off record. A key with too few local shares fails alone (exit 3).
+- With --offline --request: signs every entry of the request that a local share holds and writes one partial
+  bundle, partial-<operators>.json, after checking it in full against the request and the lock. Combine takes the
+  bundles in any order.
+- With --request and without --offline: posts the bundle to the Obol API, for charon alpha pq deposit fetch.
 - With --ceremony: the synchronous ceremony over the cluster's p2p connections (not implemented yet).
-Every share's one-off record must be next to its keystore, bound to the lock's chain, and not held by a running signer.`,
+Every share's one-off record must be next to its keystore, bound to the lock's chain, and not held by a running
+signer. All shares are checked before any signs: one refusal stops the run with nothing signed (exit 2).
+--offline refuses the network flags (--publish-address, --publish-timeout, --ceremony).
+
+` + exitCodesHelp,
+		Example: `  # All shares on one machine: every validator of the lock, to the lock's withdrawal addresses.
+  charon alpha pq deposit sign --offline --deposit-contract 0x... --sweep-threshold 2048 --json
+
+  # A cold machine signs a request from prepare and writes its partial bundle.
+  charon alpha pq deposit sign --offline --request request.json --partials-dir /media/usb --json`,
 		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, runFunc),
+		RunE: pqDepositRunE(&c, "charon alpha pq deposit sign", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
+	bindPQDepositSelectFlags(cmd, &c)
 	bindPQDepositMessageFlags(cmd, &c)
 	bindPQDepositKeyFlags(cmd, &c)
 	bindPQDepositOutputFlags(cmd, &c)
@@ -363,8 +507,8 @@ Every share's one-off record must be next to its keystore, bound to the lock's c
 	f := cmd.Flags()
 	f.BoolVar(&c.Offline, "offline", false, "Sign on this machine without any network access.")
 	f.BoolVar(&c.Ceremony, "ceremony", false, "Sign in a synchronous ceremony with the other operators over the cluster's p2p connections (not implemented yet).")
-	f.StringVar(&c.RequestFile, "request", "", "A request.json written by charon alpha pq deposit prepare.")
-	f.StringVar(&c.PartialsDir, "partials-dir", ".", "With --offline --request: directory of the partial-<operator>.json files.")
+	f.StringVar(&c.RequestFile, "request", "", "A request.json written by charon alpha pq deposit prepare or charon create registration --prepare.")
+	f.StringVar(&c.PartialsDir, "partials-dir", ".", "With --offline --request: directory of the partial bundle to write, partial-<operators>.json.")
 
 	return cmd
 }
@@ -374,21 +518,28 @@ func newPQDepositPrepareCmd(runFunc func(context.Context, pqDepositConfig) error
 
 	cmd := &cobra.Command{
 		Use:   "prepare",
-		Short: "Write the request.json of a one-off message for signers on separate machines",
-		Long: `Write the request of a one-off message: per validator the key, its fixed leaf, the exact binding and message, the
-quorums, the leaf's round-1 value rho and its commitment proof against the lock's cache root, so that a signer needs
-neither the cache nor a network. It needs no key share. Every signer checks the request against the lock.`,
+		Short: "Write one request bundle of a batch of validators for signers on separate machines",
+		Long: `Write one request bundle for the batch: its version, chain, lock hash and per validator the key, its fixed leaf,
+the exact binding and message, the quorums, the leaf's round-1 value rho and its commitment proof against the lock's
+cache root, so that a signer needs neither the cache nor a network. It needs no key share. Every signer checks the
+request against the lock. A validator without a round-1 value (--rho-file) or leaf data fails alone (exit 3) and is
+left out of the bundle. The request path must not exist yet.
+
+` + exitCodesHelp,
+		Example: `  # A request for validators 0 to 2, bound to one new withdrawal address.
+  charon alpha pq deposit prepare --validator-indices 0,1,2 --withdrawal-addresses 0x... --` + unsafeCredsFlag + ` \
+    --deposit-contract 0x... --rho-file one_off_rho.json --request request.json --json`,
 		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, runFunc),
+		RunE: pqDepositRunE(&c, "charon alpha pq deposit prepare", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
+	bindPQDepositSelectFlags(cmd, &c)
 	bindPQDepositMessageFlags(cmd, &c)
 
 	f := cmd.Flags()
-	f.StringSliceVar(&c.ValidatorPubkeys, "validator-public-keys", nil, "leanXMSS public keys of the validators to include; empty includes every validator of the lock.")
-	f.StringVar(&c.RequestFile, "request", "request.json", "Path of the request to write.")
-	f.StringVar(&c.RhoFile, "rho-file", "", "Precomputed round-1 values of the one-off leaves, {\"<xmss_pubkey>\": {\"<leaf>\": \"<rho>\"}}, each checked against the cache. Signers refuse a request without them.")
+	f.StringVar(&c.RequestFile, "request", "request.json", "Path of the request bundle to write; it must not exist.")
+	f.StringVar(&c.RhoFile, "rho-file", "", "Precomputed round-1 values of the one-off leaves, {\"<xmss_pubkey>\": {\"<leaf>\": \"<rho>\"}}, each checked against the cache. A validator without one is left out.")
 
 	return cmd
 }
@@ -398,11 +549,18 @@ func newPQDepositCombineCmd(runFunc func(context.Context, pqDepositConfig) error
 
 	cmd := &cobra.Command{
 		Use:   "combine",
-		Short: "Combine the partial-<operator>.json files of a request and write the output files",
-		Long: `Combine the partials of a request: each is checked against the lock and the request, the first complete quorum of
-each validator is combined, the signature is verified against the lock's key, and the output files are written.`,
+		Short: "Combine the partial bundles of a request, in any order, and write the output file",
+		Long: `Combine the partial bundles of a request, in any order: each is checked against the lock and the request, and a
+bundle of another request, lock or chain is reported under rejected and skipped. Per validator, the first complete
+quorum is combined and the signature verified against the lock's key; a validator without a complete quorum is
+reported with the operators that signed and those missing (exit 3). The output file holds every validator that has
+a quorum.
+
+` + exitCodesHelp,
+		Example: `  # Combine whatever partial bundles have arrived; rerun once the missing operators send theirs.
+  charon alpha pq deposit combine --request request.json --partials partial-0.json,partial-2.json,partial-3.json --json`,
 		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, runFunc),
+		RunE: pqDepositRunE(&c, "charon alpha pq deposit combine", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
@@ -410,8 +568,8 @@ each validator is combined, the signature is verified against the lock's key, an
 	cmd.Flags().BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Accept a deposit binding to withdrawal credentials other than the cluster lock's.")
 
 	f := cmd.Flags()
-	f.StringVar(&c.RequestFile, "request", "request.json", "The request.json the partials sign.")
-	f.StringSliceVar(&c.PartialFiles, "partials", nil, "The partial files; empty reads partial-*.json next to the request.")
+	f.StringVar(&c.RequestFile, "request", "request.json", "The request bundle the partials sign.")
+	f.StringSliceVar(&c.PartialFiles, "partials", nil, "The partial bundles, in any order; empty reads partial-*.json next to the request.")
 
 	return cmd
 }
@@ -421,9 +579,14 @@ func newPQDepositFetchCmd(runFunc func(context.Context, pqDepositConfig) error) 
 
 	cmd := &cobra.Command{
 		Use:   "fetch", //nolint:goconst // A command name, as the other fetch commands.
-		Short: "Fetch the partials of a request from the Obol API, combine them and write the output files",
-		Args:  cobra.NoArgs,
-		RunE:  pqDepositRunE(&c, runFunc),
+		Short: "Fetch the partials of a request from the Obol API, combine them and write the output file",
+		Long: `Fetch the partials of a request from the Obol API and combine them as charon alpha pq deposit combine does. Each API
+request times out after --publish-timeout; an API error exits 4.
+
+` + exitCodesHelp,
+		Example: `  charon alpha pq deposit fetch --request request.json --json`,
+		Args:    cobra.NoArgs,
+		RunE:    pqDepositRunE(&c, "charon alpha pq deposit fetch", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
@@ -431,7 +594,7 @@ func newPQDepositFetchCmd(runFunc func(context.Context, pqDepositConfig) error) 
 	bindPQDepositAPIFlags(cmd, &c)
 	cmd.Flags().BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Accept a deposit binding to withdrawal credentials other than the cluster lock's.")
 
-	cmd.Flags().StringVar(&c.RequestFile, "request", "request.json", "The request.json the partials sign.")
+	cmd.Flags().StringVar(&c.RequestFile, "request", "request.json", "The request bundle the partials sign.")
 
 	return cmd
 }
@@ -440,12 +603,16 @@ func newPQDepositFetchCmd(runFunc func(context.Context, pqDepositConfig) error) 
 
 func runPQDepositSign(ctx context.Context, c pqDepositConfig) error {
 	switch {
+	case c.Ceremony && c.Offline:
+		return usageErr(errors.New("--ceremony needs the network: drop --offline, or drop --ceremony to sign on this machine"))
 	case c.Ceremony:
 		return runOneOffCeremony(ctx, c)
+	case c.Offline && len(c.networkFlags) > 0:
+		return usageErr(errors.New("--offline signs without any network access: drop " + strings.Join(c.networkFlags, ", ")))
 	case c.Offline && c.RequestFile == "":
 		return runOneOffLocal(ctx, c)
 	case c.RequestFile == "":
-		return errors.New("sign needs --request (from charon alpha pq deposit prepare), --offline for all shares on this machine, or --ceremony")
+		return usageErr(errors.New("sign needs --request (from charon alpha pq deposit prepare), --offline for all shares on this machine, or --ceremony"))
 	default:
 		return runOneOffSignRequest(ctx, c)
 	}
@@ -461,12 +628,47 @@ func runPQDepositSign(ctx context.Context, c pqDepositConfig) error {
 // combines the first complete quorum, verifies and writes the output files. The request and partial formats are the
 // ones of the file transport.
 func runOneOffCeremony(context.Context, pqDepositConfig) error {
-	return errors.New("the synchronous one-off ceremony is not implemented yet: use --offline, or prepare, sign --offline --request and combine")
+	return usageErr(errors.New("the synchronous one-off ceremony is not implemented yet: use --offline, or prepare, sign --offline --request and combine"))
 }
 
-// runOneOffLocal signs with threshold many local shares of each key, combines and writes the output files (mode A).
+// selectedValidators returns the lock validators of --validator-indices or --pubkeys, all by default, in lock order.
+func selectedValidators(c pqDepositConfig, lock oneOffLock) ([]int, error) {
+	return selectValidators(len(lock.Validators), func(i int) string { return lock.Validators[i].XMSSPubKey }, c.ValidatorIdxs, c.ValidatorPubkeys)
+}
+
+// failEntry records a failed entry and logs it.
+func failEntry(ctx context.Context, c pqDepositConfig, it oneOffItem, code string, err error) {
+	log.Warn(ctx, "One-off entry failed", err, z.Int("index", it.LockIdx), z.Str("xmss_pubkey", shortHex(it.XMSS[:])), z.Str("code", code))
+
+	e := entryOf(it)
+	e.Status, e.Error = entryFailed, entryError(code, err)
+	c.result.addEntry(e)
+}
+
+func entryError(code string, err error) *cliErrorJSON {
+	return &cliErrorJSON{Code: code, Message: err.Error()}
+}
+
+// entryOf returns the result entry of an item, without its status.
+func entryOf(it oneOffItem) cliEntry {
+	e := cliEntry{Index: new(it.LockIdx), MessageType: it.Kind, XMSSPubkey: hx(it.XMSS[:])}
+	if it.Kind == regKindRegistration {
+		e.BLSPubkey = hx(it.BLS[:])
+	}
+
+	return e
+}
+
+// runOneOffLocal signs with the local shares of each selected key, combines and writes one output file (mode A).
 func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
+
 	lock, err := loadOneOffLock(c)
+	if err != nil {
+		return err
+	}
+
+	sel, err := selectedValidators(c, lock)
 	if err != nil {
 		return err
 	}
@@ -476,61 +678,36 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
-	byKey := make(map[int][]oneOffShare)
-
-	var lockIdxs []int
-
-	if c.blsByIdx != nil { // Only the registering validators of charon create registration.
-		shares = slices.DeleteFunc(shares, func(s oneOffShare) bool { _, ok := c.blsByIdx[s.LockIdx]; return !ok })
-		if len(shares) == 0 {
-			return errors.New("no local key share of a registering validator")
-		}
+	// Only the shares of the selected validators sign.
+	shares = slices.DeleteFunc(shares, func(s oneOffShare) bool { return !slices.Contains(sel, s.LockIdx) })
+	if len(shares) == 0 {
+		return usageErr(errors.New("no local key share of a selected validator: give --validator-private-keys"))
 	}
+
+	byKey := make(map[int][]oneOffShare)
 
 	for _, s := range shares {
 		if s.Cache == "" {
-			return errors.New("all shares on one machine needs the public cache next to each keystore", z.Str("keystore", s.Path))
-		}
-
-		if _, ok := byKey[s.LockIdx]; !ok {
-			lockIdxs = append(lockIdxs, s.LockIdx)
+			return usageErr(errors.New("all shares on one machine needs the public cache next to each keystore", z.Str("keystore", s.Path)))
 		}
 
 		byKey[s.LockIdx] = append(byKey[s.LockIdx], s)
 	}
 
-	slices.Sort(lockIdxs)
-
-	req, err := oneOffRequestFromFlags(c, lock, lockIdxs)
+	req, err := oneOffRequestFromFlags(c, lock, sel)
 	if err != nil {
 		return err
 	}
 
-	items, err := checkOneOffRequest(req, lock, false)
+	all, err := checkOneOffRequest(req, lock, false)
 	if err != nil {
 		return err
 	}
-
-	// Each share's record is checked and opened once, for both rounds.
-	signers := make(map[*oneOffShare]oneOffSigner)
-	defer func() {
-		for _, s := range signers {
-			s.Close()
-		}
-	}()
 
 	local := make(map[int]map[int]*oneOffShare) // lock index → operator → share
 
 	for i := range shares {
 		s := &shares[i]
-
-		signer, err := openCheckedSigner(ctx, *s, items, lock, c.Unsafe)
-		if err != nil {
-			return err
-		}
-
-		signers[s] = signer
-
 		if local[s.LockIdx] == nil {
 			local[s.LockIdx] = make(map[int]*oneOffShare)
 		}
@@ -538,147 +715,193 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 		local[s.LockIdx][s.Index] = s
 	}
 
-	for i := range items {
-		it := &items[i]
+	// A key with too few local shares fails alone; every share signs, so each updates its own record.
+	var items []oneOffItem
 
-		// Every share signs: the quorums are all those of local shares, so each share updates its own record.
+	for _, it := range all {
 		it.Quorums = localQuorums(it.Pin, local[it.LockIdx])
 		if len(it.Quorums) == 0 {
-			return errors.New("fewer distinct local key shares than the threshold", z.Str("xmss_pubkey", shortHex(it.XMSS[:])),
-				z.Int("shares", len(local[it.LockIdx])), z.Int("threshold", it.Pin.Threshold))
+			failEntry(ctx, c, it, codeInsufficientShares, errors.New(strconv.Itoa(len(local[it.LockIdx]))+" local key shares, threshold "+
+				strconv.Itoa(it.Pin.Threshold)+": give more --validator-private-keys"))
+
+			continue
 		}
 
-		quorum := it.Quorums[0]
+		items = append(items, it)
+	}
 
-		comb, err := openOneOffCombiner(it.Pin, byKey[it.LockIdx][0].Cache)
+	if len(items) == 0 {
+		return partialErr(len(all), len(all))
+	}
+
+	// Preflight: every signing share's record is checked and opened before any share signs; one refusal stops the run.
+	signers := make(map[*oneOffShare]oneOffSigner)
+	defer func() {
+		for _, s := range signers {
+			s.Close()
+		}
+	}()
+
+	for i := range shares {
+		s := &shares[i]
+		if len(itemsOf(items, s.XMSS)) == 0 {
+			continue
+		}
+
+		signer, err := openCheckedSigner(ctx, *s, items, lock, c.Unsafe)
 		if err != nil {
 			return err
 		}
 
-		ctxt := pqdv.Round1Context(it.XMSS, oneOffDutyCode(it.Kind), uint64(it.Leaf), 0)
+		signers[s] = signer
+	}
 
-		round1 := make([][pqdv.ShareSize]byte, 0, len(quorum))
+	// Round 1 (message independent): a key whose round-1 value fails alone.
+	kept := items[:0]
 
-		for _, j := range quorum {
-			share, err := signers[local[it.LockIdx][j]].Round1(it.Leaf, quorum, ctxt)
-			if err != nil {
-				comb.Close()
-				return errors.Wrap(err, "round 1", z.Int("operator", j))
-			}
+	for _, it := range items {
+		quorum := it.Quorums[0]
 
-			round1 = append(round1, share)
-		}
-
-		// The combiner checks rho against the leaf's commitment.
-		it.Rho, err = comb.CombineRound1(it.Leaf, quorum, round1)
-		if err == nil {
-			it.HasRho = true
-			it.Proof, err = comb.Proof(it.Leaf)
-		}
-
-		comb.Close()
-
+		rho, proof, err := localRound1(lock, it, quorum, func(op int) oneOffSigner { return signers[local[it.LockIdx][op]] }, byKey[it.LockIdx][0].Cache)
 		if err != nil {
-			return errors.Wrap(err, "round 1 value and commitment proof")
+			failEntry(ctx, c, it, codeLeafData, err)
+			continue
 		}
+
+		it.Rho, it.HasRho, it.Proof = rho, true, proof
+		kept = append(kept, it)
+	}
+
+	items = kept
+	if len(items) == 0 {
+		return partialErr(len(all), len(all))
 	}
 
 	req = encodeOneOffRequest(req, items)
 	reqHash := oneOffRequestHash(req)
 
-	var partials []oneOffPartial
+	var partials []sourcedPartial
 
 	for i := range shares {
 		s := &shares[i]
+		if signers[s] == nil || len(itemsOf(items, s.XMSS)) == 0 {
+			continue
+		}
 
-		p, err := oneOffRound2(signers[s], *s, items, req, reqHash)
+		p, err := oneOffRound2(signers[s], *s, items, req, reqHash, lock)
 		if err != nil {
 			return err
 		}
 
-		if err := recordOneOffs(*s, items, lock); err != nil {
-			return err
-		}
-
-		partials = append(partials, p)
+		partials = append(partials, sourcedPartial{source: s.Path, p: p})
 	}
 
-	return combineAndWrite(ctx, c, lock, req, items, partials, func(lockIdx int) string { return byKey[lockIdx][0].Cache })
+	return combineAndWrite(ctx, c, lock, req, items, partials, len(all), func(lockIdx int) string { return byKey[lockIdx][0].Cache })
 }
 
-// runPQDepositPrepare writes a request for signers on other machines.
+// localRound1 runs round 1 of a key's quorum with local signers and returns rho, checked against the leaf's
+// commitment, with the commitment proof.
+func localRound1(lock oneOffLock, it oneOffItem, quorum []int, signer func(op int) oneOffSigner, cache string) ([pqdv.ShareSize]byte, []byte, error) {
+	comb, err := lock.be.openCombiner(it.Pin, cache)
+	if err != nil {
+		return [pqdv.ShareSize]byte{}, nil, err
+	}
+	defer comb.Close()
+
+	ctxt := pqdv.Round1Context(it.XMSS, oneOffDutyCode(it.Kind), uint64(it.Leaf), 0)
+
+	round1 := make([][pqdv.ShareSize]byte, 0, len(quorum))
+
+	for _, j := range quorum {
+		share, err := signer(j).Round1(it.Leaf, quorum, ctxt)
+		if err != nil {
+			return [pqdv.ShareSize]byte{}, nil, errors.Wrap(err, "round 1", z.Int("operator", j))
+		}
+
+		round1 = append(round1, share)
+	}
+
+	rho, err := comb.CombineRound1(it.Leaf, quorum, round1)
+	if err != nil {
+		return [pqdv.ShareSize]byte{}, nil, errors.Wrap(err, "round 1 value")
+	}
+
+	proof, err := comb.Proof(it.Leaf)
+	if err != nil {
+		return [pqdv.ShareSize]byte{}, nil, errors.Wrap(err, "commitment proof")
+	}
+
+	return rho, proof, nil
+}
+
+// runPQDepositPrepare writes one request bundle of the selected validators for signers on other machines.
 func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
+
 	lock, err := loadOneOffLock(c)
 	if err != nil {
 		return err
 	}
 
-	var lockIdxs []int
-
-	if len(c.ValidatorPubkeys) == 0 {
-		for i := range lock.Validators {
-			lockIdxs = append(lockIdxs, i)
-		}
-	}
-
-	for _, pk := range c.ValidatorPubkeys {
-		idx := slices.IndexFunc(lock.Validators, func(v pq.LockValidator) bool { return hexEqual(v.XMSSPubKey, pk) })
-		if idx < 0 {
-			return errors.New("validator public key not in the PQ lock", z.Str("xmss_pubkey", pk))
-		}
-
-		lockIdxs = append(lockIdxs, idx)
-	}
-
-	req, err := oneOffRequestFromFlags(c, lock, lockIdxs)
+	sel, err := selectedValidators(c, lock)
 	if err != nil {
 		return err
 	}
 
-	items, err := checkOneOffRequest(req, lock, false)
+	if _, err := os.Stat(c.RequestFile); err == nil {
+		return withCode(exitUsage, codeExists, errors.New("the request file exists: remove it or give another --request", z.Str("path", c.RequestFile)))
+	}
+
+	req, err := oneOffRequestFromFlags(c, lock, sel)
+	if err != nil {
+		return err
+	}
+
+	all, err := checkOneOffRequest(req, lock, false)
 	if err != nil {
 		return err
 	}
 
 	rhos, err := readRhoFile(c.RhoFile)
 	if err != nil {
-		return err
+		return usageErr(err)
 	}
 
-	for i := range items {
-		it := &items[i]
+	var items []oneOffItem
 
-		comb, err := openOneOffCombiner(it.Pin, lockCachePath(lock, it.LockIdx))
-		if err != nil {
-			return err
-		}
-
-		it.Proof, err = comb.Proof(it.Leaf)
+	for _, it := range all {
+		comb, err := lock.be.openCombiner(it.Pin, lockCachePath(lock, it.LockIdx))
 		if err == nil {
-			if rho, ok := rhos[strings.ToLower(hx(it.XMSS[:]))][strconv.FormatUint(uint64(it.Leaf), 10)]; ok {
+			it.Proof, err = comb.Proof(it.Leaf)
+			if rho, ok := rhos[strings.ToLower(hx(it.XMSS[:]))][strconv.FormatUint(uint64(it.Leaf), 10)]; ok && err == nil {
 				if err = setHex(it.Rho[:], rho); err == nil {
 					it.HasRho = true
 					err = comb.CheckRho(it.Leaf, it.Rho)
 				}
 			}
+
+			comb.Close()
 		}
 
-		comb.Close()
-
-		if err != nil {
-			return errors.Wrap(err, "leaf public data", z.Str("xmss_pubkey", shortHex(it.XMSS[:])))
+		switch {
+		case err != nil:
+			failEntry(ctx, c, it, codeLeafData, errors.Wrap(err, "leaf public data"))
+		case !it.HasRho:
+			failEntry(ctx, c, it, codeMissingRho, errors.New("no round-1 value for the leaf: give it in --rho-file", z.U64("leaf", uint64(it.Leaf))))
+		default:
+			items = append(items, it)
 		}
+	}
 
-		if !it.HasRho {
-			log.Warn(ctx, "No round-1 value for the leaf: signers refuse the request until it has one", nil,
-				z.Str("xmss_pubkey", shortHex(it.XMSS[:])), z.U64("leaf", uint64(it.Leaf)))
-		}
+	if len(items) == 0 {
+		return partialErr(len(all), len(all))
 	}
 
 	// TODO(pq): the chain checks of flow spec §6.1, as charon alpha test registration runs them: for a deposit binding,
 	// the key's EIP-8394 registry word must be zero (ELKeyRegistry); for a registration, the beacon reads.
 
 	req = encodeOneOffRequest(req, items)
+	reqHash := oneOffRequestHash(req)
 
 	b, err := json.MarshalIndent(req, "", " ")
 	if err != nil {
@@ -689,16 +912,41 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
-	log.Info(ctx, "Wrote one-off request", z.Str("path", c.RequestFile), z.Str("request_hash", oneOffRequestHash(req)))
+	log.Info(ctx, "Wrote one-off request", z.Str("path", c.RequestFile), z.Str("request_hash", reqHash), z.Int("entries", len(items)))
 
-	return nil
+	c.result.RequestHash = reqHash
+	c.result.addFile("request", c.RequestFile)
+
+	for _, it := range items {
+		e := entryOf(it)
+		e.Status = entryOK
+		c.result.addEntry(e)
+	}
+
+	return partialErr(len(all)-len(items), len(all))
 }
 
-// runOneOffSignRequest signs a request with each local share: partial files offline, else posted to the Obol API.
+// runOneOffSignRequest signs a request with each local share and writes one partial bundle offline, else posts it to
+// the Obol API.
 func runOneOffSignRequest(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
+
 	lock, req, items, err := loadOneOffRequest(c)
 	if err != nil {
 		return err
+	}
+
+	// --validator-indices or --pubkeys sign a subset of the request; the others are left to another run.
+	if len(c.ValidatorIdxs) > 0 || len(c.ValidatorPubkeys) > 0 {
+		sel, err := selectedValidators(c, lock)
+		if err != nil {
+			return err
+		}
+
+		items = slices.DeleteFunc(items, func(it oneOffItem) bool { return !slices.Contains(sel, it.LockIdx) })
+		if len(items) == 0 {
+			return usageErr(errors.New("--validator-indices or --pubkeys selects no validator of the request"))
+		}
 	}
 
 	shares, err := loadOneOffShares(c, lock)
@@ -706,89 +954,148 @@ func runOneOffSignRequest(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
-	var api pqOneOffAPI
-
-	if !c.Offline {
-		if api, err = newOneOffAPI(c); err != nil {
-			return err
-		}
+	shares = slices.DeleteFunc(shares, func(s oneOffShare) bool { return len(itemsOf(items, s.XMSS)) == 0 })
+	if len(shares) == 0 {
+		return usageErr(errors.New("no local key share of a validator of the request: give --validator-private-keys"))
 	}
-
-	reqHash := oneOffRequestHash(req)
-	byOp := make(map[int]*oneOffPartial)
 
 	var ops []int
 
 	for _, s := range shares {
-		if len(itemsOf(items, s.XMSS)) == 0 {
-			continue
+		if !slices.Contains(ops, s.Index) {
+			ops = append(ops, s.Index)
+		}
+	}
+
+	slices.Sort(ops)
+
+	reqHash := oneOffRequestHash(req)
+	c.result.RequestHash = reqHash
+
+	var (
+		api  pqOneOffAPI
+		path string
+	)
+
+	if c.Offline {
+		// The bundle path is checked before any share signs.
+		names := make([]string, 0, len(ops))
+		for _, op := range ops {
+			names = append(names, strconv.Itoa(op))
 		}
 
+		path = filepath.Join(c.PartialsDir, "partial-"+strings.Join(names, "-")+".json")
+		if _, err := os.Stat(path); err == nil {
+			return withCode(exitUsage, codeExists, errors.New("the partial bundle exists: move it away or give another --partials-dir", z.Str("path", path)))
+		}
+	} else if api, err = newOneOffAPI(c); err != nil {
+		return err
+	}
+
+	// Preflight: every share's record is checked and opened before any share signs; one refusal stops the run.
+	signers := make([]oneOffSigner, 0, len(shares))
+	defer func() {
+		for _, s := range signers {
+			s.Close()
+		}
+	}()
+
+	for _, s := range shares {
 		signer, err := openCheckedSigner(ctx, s, items, lock, c.Unsafe)
 		if err != nil {
 			return err
 		}
 
-		p, err := oneOffRound2(signer, s, items, req, reqHash)
+		signers = append(signers, signer)
+	}
 
-		signer.Close()
+	bundle := oneOffPartial{
+		Version: oneOffPartialVersion, LockHash: req.LockHash, RequestHash: reqHash, ForkVersion: req.ForkVersion,
+		ChainID: req.ChainID, NetworkName: req.NetworkName, Operators: ops,
+	}
 
+	for i, s := range shares {
+		p, err := oneOffRound2(signers[i], s, items, req, reqHash, lock)
 		if err != nil {
 			return err
 		}
 
-		if err := recordOneOffs(s, items, lock); err != nil {
-			return err
-		}
-
-		if prev, ok := byOp[s.Index]; ok {
-			prev.Entries = append(prev.Entries, p.Entries...)
-		} else {
-			byOp[s.Index] = &p
-			ops = append(ops, s.Index)
-		}
+		bundle.Entries = append(bundle.Entries, p.Entries...)
 	}
 
-	if len(ops) == 0 {
-		return errors.New("no local key share of a validator of the request")
+	// The bundle is checked in full before it leaves this machine: as combine checks it, and complete for every local
+	// share.
+	if err := checkPartial(lock, req, reqHash, items, bundle); err != nil {
+		return errors.Wrap(err, "check partial bundle")
 	}
 
-	slices.Sort(ops)
+	if err := checkPartialComplete(items, shares, bundle); err != nil {
+		return errors.Wrap(err, "check partial bundle")
+	}
 
-	for _, op := range ops {
-		p := *byOp[op]
+	for _, it := range items {
+		var signed []int
 
-		if api != nil {
-			if err := api.PostOneOffPartial(ctx, lock.LockHash, p); err != nil {
-				return errors.Wrap(err, "post partial to the Obol API", z.Int("operator", op))
+		for _, s := range shares {
+			if s.XMSS == it.XMSS {
+				signed = append(signed, s.Index)
 			}
+		}
 
-			log.Info(ctx, "Posted one-off partial", z.Int("operator", op), z.Str("request_hash", reqHash))
-
+		if len(signed) == 0 {
 			continue
 		}
 
-		b, err := json.MarshalIndent(p, "", " ")
-		if err != nil {
-			return errors.Wrap(err, "marshal partial")
-		}
+		slices.Sort(signed)
 
-		path := filepath.Join(c.PartialsDir, fmt.Sprintf("partial-%d.json", op))
-		if err := writeNewFile(path, b, 0o644); err != nil {
-			return err
-		}
-
-		log.Info(ctx, "Wrote one-off partial", z.Str("path", path), z.Int("operator", op))
+		e := entryOf(it)
+		e.Status, e.OperatorsSigned = entryOK, signed
+		c.result.addEntry(e)
 	}
+
+	if api != nil {
+		postCtx, cancel := context.WithTimeout(ctx, c.PublishTimeout)
+		defer cancel()
+
+		if err := api.PostOneOffPartial(postCtx, lock.LockHash, bundle); err != nil {
+			return networkErr(errors.Wrap(err, "post partial bundle to the Obol API"))
+		}
+
+		log.Info(ctx, "Posted one-off partial bundle", z.Any("operators", ops), z.Str("request_hash", reqHash))
+
+		return nil
+	}
+
+	b, err := json.MarshalIndent(bundle, "", " ")
+	if err != nil {
+		return errors.Wrap(err, "marshal partial bundle")
+	}
+
+	if err := writeNewFile(path, b, 0o644); err != nil {
+		return err
+	}
+
+	log.Info(ctx, "Wrote one-off partial bundle", z.Str("path", path), z.Any("operators", ops))
+	c.result.addFile("partial", path)
 
 	return nil
 }
 
+// sourcedPartial is a partial bundle with where it came from, for the rejected report.
+type sourcedPartial struct {
+	source string
+	p      oneOffPartial
+}
+
 func runPQDepositCombine(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
+
 	lock, req, items, err := loadOneOffRequest(c)
 	if err != nil {
 		return err
 	}
+
+	c.result.RequestHash = oneOffRequestHash(req)
 
 	paths := c.PartialFiles
 	if len(paths) == 0 {
@@ -797,57 +1104,84 @@ func runPQDepositCombine(ctx context.Context, c pqDepositConfig) error {
 		}
 	}
 
-	var partials []oneOffPartial
+	if len(paths) == 0 {
+		return usageErr(errors.New("no partial bundles: give --partials, or put partial-*.json next to the request"))
+	}
+
+	var partials []sourcedPartial
 
 	for _, path := range paths {
 		b, err := os.ReadFile(path)
-		if err != nil {
-			return errors.Wrap(err, "read partial", z.Str("path", path))
+		if err == nil {
+			var p oneOffPartial
+			if err = json.Unmarshal(b, &p); err == nil {
+				partials = append(partials, sourcedPartial{source: path, p: p})
+				continue
+			}
 		}
 
-		var p oneOffPartial
-		if err := json.Unmarshal(b, &p); err != nil {
-			return errors.Wrap(err, "parse partial", z.Str("path", path))
-		}
-
-		partials = append(partials, p)
+		rejectPartial(ctx, c, path, withCode(exitUsage, codeInvalid, errors.Wrap(err, "read partial bundle")))
 	}
 
-	return combineAndWrite(ctx, c, lock, req, items, partials, func(i int) string { return lockCachePath(lock, i) })
+	return combineAndWrite(ctx, c, lock, req, items, partials, len(items), func(i int) string { return lockCachePath(lock, i) })
 }
 
 func runPQDepositFetch(ctx context.Context, c pqDepositConfig) error {
+	c = c.withResult()
+
 	lock, req, items, err := loadOneOffRequest(c)
 	if err != nil {
 		return err
 	}
+
+	reqHash := oneOffRequestHash(req)
+	c.result.RequestHash = reqHash
 
 	api, err := newOneOffAPI(c)
 	if err != nil {
 		return err
 	}
 
-	partials, err := api.GetOneOffPartials(ctx, lock.LockHash, oneOffRequestHash(req))
+	fetchCtx, cancel := context.WithTimeout(ctx, c.PublishTimeout)
+	defer cancel()
+
+	got, err := api.GetOneOffPartials(fetchCtx, lock.LockHash, reqHash)
 	if err != nil {
-		return errors.Wrap(err, "fetch partials from the Obol API")
+		return networkErr(errors.Wrap(err, "fetch partials from the Obol API"))
 	}
 
-	return combineAndWrite(ctx, c, lock, req, items, partials, func(i int) string { return lockCachePath(lock, i) })
+	partials := make([]sourcedPartial, 0, len(got))
+	for i, p := range got {
+		partials = append(partials, sourcedPartial{source: "api:" + strconv.Itoa(i), p: p})
+	}
+
+	return combineAndWrite(ctx, c, lock, req, items, partials, len(items), func(i int) string { return lockCachePath(lock, i) })
 }
 
 func newOneOffAPI(c pqDepositConfig) (pqOneOffAPI, error) {
 	if c.newAPI != nil {
-		return c.newAPI(c.PublishAddress, c.PublishTimeout)
+		api, err := c.newAPI(c.PublishAddress, c.PublishTimeout)
+		return api, networkErr(err)
 	}
 
 	return obolOneOffAPI{}, nil
 }
 
-// combineAndWrite combines the partials and writes the output files.
+// rejectPartial records a partial bundle that is not used, and logs it.
+func rejectPartial(ctx context.Context, c pqDepositConfig, source string, err error) {
+	log.Warn(ctx, "Skipping partial bundle", err, z.Str("source", source))
+
+	if c.result != nil {
+		c.result.Rejected = append(c.result.Rejected, cliRejected{Path: source, Error: cliErrorJSON{Code: errorCode(err), Message: err.Error()}})
+	}
+}
+
+// combineAndWrite combines the partials, writes one output file of the entries with a quorum and records every entry.
+// total is the size of the batch, including entries that failed before.
 func combineAndWrite(ctx context.Context, c pqDepositConfig, lock oneOffLock, req oneOffRequest, items []oneOffItem,
-	partials []oneOffPartial, cacheFor func(lockIdx int) string,
+	partials []sourcedPartial, total int, cacheFor func(lockIdx int) string,
 ) error {
-	sigs, err := combineOneOffs(lock, req, items, partials, cacheFor)
+	results, err := combineOneOffs(ctx, c, lock, req, items, partials, cacheFor)
 	if err != nil {
 		return err
 	}
@@ -860,58 +1194,98 @@ func combineAndWrite(ctx context.Context, c pqDepositConfig, lock oneOffLock, re
 	}
 
 	reqs := make([]*regRequest, 0, len(items))
+	failed := total - len(items)
 
 	for i, it := range items {
-		r := &regRequest{
-			Kind:           it.Kind,
-			XMSSPubkey:     it.XMSS,
-			VRFRoot:        it.VRF,
-			BLSPubkey:      it.BLS,
-			Credentials:    it.Creds,
-			SweepThreshold: it.Sweep,
-			Contract:       it.Contract,
-			AmountGwei:     it.Amount,
-			Format:         pqreg.PinnedFormat,
-			Message:        it.Msg,
-			Signature:      sigs[i],
-			NetworkName:    lock.NetworkName,
-		}
-		r.ChainID = new(big.Int).SetUint64(lock.ChainID)
+		res := results[i]
+		if res.err != nil {
+			failEntry(ctx, c, it, res.code, res.err)
+			c.result.Entries[len(c.result.Entries)-1].OperatorsSigned = res.signed
+			c.result.Entries[len(c.result.Entries)-1].OperatorsMissing = res.missing
+			failed++
 
-		if it.Kind == regKindRegistration {
-			r.Calldata, err = pqreg.RegistrationCalldata(it.BLS, pqreg.PQData(it.XMSS, it.VRF), it.Sweep, sigs[i])
-		} else {
-			d := r.deposit()
-
-			r.Calldata, err = pqreg.Eip8394DepositCalldata(d, sigs[i])
-			if err == nil {
-				r.PreregisterCalldata, err = pqreg.Eip8394PreregisterCalldata(d, sigs[i])
-			}
-
-			if err == nil {
-				r.FinalizeCalldata, err = pqreg.Eip8394FinalizeCalldata(d)
-			}
+			continue
 		}
 
+		r, err := signedRequest(lock, it, res.sig)
 		if err != nil {
-			return errors.Wrap(err, "calldata")
+			return err
 		}
 
 		reqs = append(reqs, r)
+
+		e := entryOf(it)
+		e.Status, e.OperatorsSigned = entryOK, res.quorum
+		c.result.addEntry(e)
 	}
 
-	reqs = append(reqs, c.extra...)
+	if len(reqs) > 0 {
+		reqs = append(reqs, c.extra...)
 
-	paths, err := writeRegistrationFiles(c.OutputDir, reqs, now())
+		paths, err := writeRegistrationFiles(c.OutputDir, reqs, now())
+		if err != nil {
+			return err
+		}
+
+		for _, p := range paths {
+			log.Info(ctx, "Wrote one-off output file", z.Str("path", p))
+			c.result.addFile(registrationFileKind(p), p)
+		}
+
+		addExtraEntries(c)
+	}
+
+	return partialErr(failed, total)
+}
+
+// signedRequest returns the output request of a signed item, with its calldata.
+func signedRequest(lock oneOffLock, it oneOffItem, sig []byte) (*regRequest, error) {
+	r := &regRequest{
+		Kind:           it.Kind,
+		XMSSPubkey:     it.XMSS,
+		VRFRoot:        it.VRF,
+		BLSPubkey:      it.BLS,
+		Credentials:    it.Creds,
+		SweepThreshold: it.Sweep,
+		Contract:       it.Contract,
+		AmountGwei:     it.Amount,
+		Format:         pqreg.PinnedFormat,
+		Message:        it.Msg,
+		Signature:      sig,
+		NetworkName:    lock.NetworkName,
+	}
+	r.ChainID = new(big.Int).SetUint64(lock.ChainID)
+
+	var err error
+
+	if it.Kind == regKindRegistration {
+		r.Calldata, err = pqreg.RegistrationCalldata(it.BLS, pqreg.PQData(it.XMSS, it.VRF), it.Sweep, sig)
+	} else {
+		d := r.deposit()
+
+		r.Calldata, err = pqreg.Eip8394DepositCalldata(d, sig)
+		if err == nil {
+			r.PreregisterCalldata, err = pqreg.Eip8394PreregisterCalldata(d, sig)
+		}
+
+		if err == nil {
+			r.FinalizeCalldata, err = pqreg.Eip8394FinalizeCalldata(d)
+		}
+	}
+
 	if err != nil {
-		return err
+		return nil, errors.Wrap(err, "calldata")
 	}
 
-	for _, p := range paths {
-		log.Info(ctx, "Wrote one-off output file", z.Str("path", p))
-	}
+	return r, nil
+}
 
-	return nil
+// addExtraEntries records the unsigned requests written with the signed ones: charon create registration's
+// consolidations.
+func addExtraEntries(c pqDepositConfig) {
+	for _, r := range c.extra {
+		c.result.addEntry(cliEntry{MessageType: r.Kind, BLSPubkey: hx(r.BLSPubkey[:]), Status: entryOK})
+	}
 }
 
 // Request building and checks.
@@ -920,10 +1294,10 @@ func combineAndWrite(ctx context.Context, c pqDepositConfig, lock oneOffLock, re
 func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
 	l, err := pq.ReadLock(c.LockFile, pq.ImportDKG)
 	if err != nil {
-		return oneOffLock{}, err
+		return oneOffLock{}, usageErr(errors.Wrap(err, "read PQ lock: give --lock-file", z.Str("path", c.LockFile)))
 	}
 
-	lock := oneOffLock{Lock: l, Dir: filepath.Dir(c.LockFile)}
+	lock := oneOffLock{Lock: l, Dir: filepath.Dir(c.LockFile), be: c.backend.withDefaults()}
 
 	if len(l.Definition.ForkVersion) != 4 {
 		return oneOffLock{}, errors.New("PQ lock without a fork version")
@@ -935,26 +1309,30 @@ func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
 	lock.AllowCredsChange = c.ChangeCreds
 
 	if c.Format != "" && pqreg.Format(c.Format) != pqreg.PinnedFormat {
-		return oneOffLock{}, errors.New("charon's tlxmss pin signs only the leanvm-0.24 format: the lean-xmss spec format is a follow-up",
-			z.Str("format", c.Format))
+		return oneOffLock{}, usageErr(errors.New("charon's tlxmss pin signs only the leanvm-0.24 format: the lean-xmss spec format is a follow-up",
+			z.Str("format", c.Format)))
 	}
 
 	if id, err := eth2util.ForkVersionToChainID(l.Definition.ForkVersion); err == nil {
 		if c.ChainID != 0 && c.ChainID != id {
-			return oneOffLock{}, errors.New("--chain-id differs from the lock's network", z.U64("chain_id", c.ChainID), z.U64("network_chain_id", id))
+			return oneOffLock{}, usageErr(errors.New("--chain-id differs from the lock's network", z.U64("chain_id", c.ChainID), z.U64("network_chain_id", id)))
 		}
 
 		name, _ := eth2util.ForkVersionToNetwork(l.Definition.ForkVersion)
 		if c.NetworkName != "" && c.NetworkName != name {
-			return oneOffLock{}, errors.New("--network-name differs from the lock's network", z.Str("network", name))
+			return oneOffLock{}, usageErr(errors.New("--network-name differs from the lock's network", z.Str("network", name)))
 		}
 
 		lock.ChainID, lock.NetworkName = id, name
 	}
 
 	if lock.ChainID == 0 || lock.NetworkName == "" {
-		return oneOffLock{}, errors.New("charon does not know the lock's network: give --chain-id and --network-name",
-			z.Str("fork_version", hx(lock.ForkVersion[:])))
+		return oneOffLock{}, usageErr(errors.New("charon does not know the lock's network: give --chain-id and --network-name",
+			z.Str("fork_version", hx(lock.ForkVersion[:]))))
+	}
+
+	if c.result != nil {
+		c.result.LockHash, c.result.ChainID, c.result.NetworkName = lock.LockHash, lock.ChainID, lock.NetworkName
 	}
 
 	return lock, nil
@@ -970,17 +1348,18 @@ func loadOneOffRequest(c pqDepositConfig) (oneOffLock, oneOffRequest, []oneOffIt
 
 	b, err := os.ReadFile(c.RequestFile)
 	if err != nil {
-		return oneOffLock{}, oneOffRequest{}, nil, errors.Wrap(err, "read request")
+		return oneOffLock{}, oneOffRequest{}, nil, usageErr(errors.Wrap(err, "read request: give --request"))
 	}
 
 	var req oneOffRequest
 	if err := json.Unmarshal(b, &req); err != nil {
-		return oneOffLock{}, oneOffRequest{}, nil, errors.Wrap(err, "parse request")
+		return oneOffLock{}, oneOffRequest{}, nil, usageErr(errors.Wrap(err, "parse request"))
 	}
 
+	// A request that does not match the lock is refused as a whole: nothing of it is signed or combined.
 	items, err := checkOneOffRequest(req, lock, true)
 	if err != nil {
-		return oneOffLock{}, oneOffRequest{}, nil, err
+		return oneOffLock{}, oneOffRequest{}, nil, safetyErr(codeRequestMismatch, err)
 	}
 
 	// Signers, combiners and the request hash use the canonical encoding.
@@ -1006,12 +1385,12 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 	switch c.Message {
 	case regKindDeposit:
 		if len(c.WithdrawalAddrs) > 1 && len(c.WithdrawalAddrs) != len(lockIdxs) {
-			return oneOffRequest{}, errors.New("--withdrawal-addresses needs one address for all validators or one per validator",
-				z.Int("addresses", len(c.WithdrawalAddrs)), z.Int("validators", len(lockIdxs)))
+			return oneOffRequest{}, usageErr(errors.New("--withdrawal-addresses needs one address for all selected validators or one per selected validator",
+				z.Int("addresses", len(c.WithdrawalAddrs)), z.Int("validators", len(lockIdxs))))
 		}
 
 		if c.DepositContract == "" {
-			return oneOffRequest{}, errors.New("a deposit binding needs --deposit-contract: the EIP-8394 contract address is signed and not fixed yet")
+			return oneOffRequest{}, usageErr(errors.New("a deposit binding needs --deposit-contract: the EIP-8394 contract address is signed and not fixed yet"))
 		}
 	case regKindRegistration:
 		var err error
@@ -1052,18 +1431,18 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 			case len(c.WithdrawalAddrs) > 1:
 				addr = c.WithdrawalAddrs[n]
 			case addr == "":
-				return oneOffRequest{}, errors.New("the cluster lock has no withdrawal address for the validator: give --withdrawal-addresses", z.Int("index", i))
+				return oneOffRequest{}, usageErr(errors.New("the cluster lock has no withdrawal address for the validator: give --withdrawal-addresses", z.Int("index", i)))
 			default: // The lock's address.
 			}
 
 			var a [20]byte
 			if err := setHex(a[:], addr); err != nil {
-				return oneOffRequest{}, errors.Wrap(err, "--withdrawal-addresses")
+				return oneOffRequest{}, usageErr(errors.Wrap(err, "--withdrawal-addresses"))
 			}
 
 			p, err := strconv.ParseUint(strings.TrimPrefix(prefix, "0x"), 16, 8)
 			if err != nil {
-				return oneOffRequest{}, errors.Wrap(err, "--withdrawal-credentials-prefix")
+				return oneOffRequest{}, usageErr(errors.Wrap(err, "--withdrawal-credentials-prefix"))
 			}
 
 			creds, err := pqreg.ExecutionCredentials(byte(p), a)
@@ -1138,12 +1517,12 @@ func blsPubkeysFor(c pqDepositConfig, lock oneOffLock, lockIdxs []int) ([]string
 	}
 
 	if c.BLSLockFile == "" {
-		return nil, errors.New("a registration needs the BLS keys: --bls-lock-file or --bls-public-keys")
+		return nil, usageErr(errors.New("a registration needs the BLS keys: --bls-lock-file or --bls-public-keys"))
 	}
 
 	b, err := os.ReadFile(c.BLSLockFile)
 	if err != nil {
-		return nil, errors.Wrap(err, "read BLS lock")
+		return nil, usageErr(errors.Wrap(err, "read BLS lock: give --bls-lock-file"))
 	}
 
 	var bl cluster.Lock
@@ -1177,13 +1556,13 @@ func blsPubkeysFor(c pqDepositConfig, lock oneOffLock, lockIdxs []int) ([]string
 func checkOneOffRequest(req oneOffRequest, lock oneOffLock, needRho bool) ([]oneOffItem, error) {
 	switch {
 	case req.Version != oneOffRequestVersion:
-		return nil, errors.New("unsupported request version", z.Str("version", req.Version))
+		return nil, safetyErr(codeRequestMismatch, errors.New("unsupported request version", z.Str("version", req.Version)))
 	case !hexEqual(req.LockHash, lock.LockHash):
-		return nil, errors.New("request is for another lock", z.Str("lock_hash", req.LockHash))
+		return nil, safetyErr(codeRequestMismatch, errors.New("request is for another lock", z.Str("lock_hash", req.LockHash)))
 	case !hexEqual(req.ForkVersion, hx(lock.ForkVersion[:])):
-		return nil, errors.New("request is for another chain than the lock", z.Str("fork_version", req.ForkVersion))
+		return nil, safetyErr(codeRequestMismatch, errors.New("request is for another chain than the lock", z.Str("fork_version", req.ForkVersion)))
 	case req.ChainID != lock.ChainID || req.NetworkName != lock.NetworkName:
-		return nil, errors.New("request chain id or network name differs from the lock's", z.U64("chain_id", req.ChainID), z.Str("network", req.NetworkName))
+		return nil, safetyErr(codeRequestMismatch, errors.New("request chain id or network name differs from the lock's", z.U64("chain_id", req.ChainID), z.Str("network", req.NetworkName)))
 	case len(req.Entries) == 0:
 		return nil, errors.New("request without entries")
 	}
@@ -1252,12 +1631,12 @@ func checkOneOffEntry(e oneOffEntry, lock oneOffLock, needRho bool) (oneOffItem,
 		}
 
 		if isZeroBytes(it.Creds[12:]) {
-			return oneOffItem{}, errors.New("refusing to bind a key to the zero address: a binding is permanent")
+			return oneOffItem{}, safetyErr(codeZeroAddress, errors.New("refusing to bind a key to the zero address: a binding is permanent"))
 		}
 
 		if addr := lockWithdrawalAddress(lock, it.LockIdx); addr != "" && !hexEqual(addr, hx(it.Creds[12:])) && !lock.AllowCredsChange {
-			return oneOffItem{}, errors.New("deposit binding to another withdrawal address than the cluster lock's: refused without --"+unsafeCredsFlag,
-				z.Str("lock_address", addr), z.Str("address", hx(it.Creds[12:])))
+			return oneOffItem{}, safetyErr(codeCredsMismatch, errors.New("deposit binding to another withdrawal address than the cluster lock's: refused without --"+unsafeCredsFlag,
+				z.Str("lock_address", addr), z.Str("address", hx(it.Creds[12:]))))
 		}
 
 		if err := setHex(it.Contract[:], e.DepositContract); err != nil {
@@ -1507,7 +1886,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 	}
 
 	if len(paths) == 0 {
-		return nil, errors.New("no key shares: give --validator-private-keys")
+		return nil, usageErr(errors.New("no key shares: give --validator-private-keys"))
 	}
 
 	var shares []oneOffShare
@@ -1515,7 +1894,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 	for _, path := range paths {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, errors.Wrap(err, "read keystore")
+			return nil, usageErr(errors.Wrap(err, "read keystore: give --validator-private-keys", z.Str("keystore", path)))
 		}
 
 		var ks struct {
@@ -1557,7 +1936,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 
 		pass, err := os.ReadFile(passFile)
 		if err != nil {
-			return nil, errors.Wrap(err, "read keystore password", z.Str("file", passFile))
+			return nil, usageErr(errors.Wrap(err, "read keystore password: give --keystore-password-file, or put keystore.txt next to the keystore", z.Str("file", passFile)))
 		}
 
 		s.Password = bytes.TrimRight(pass, "\r\n")
@@ -1581,12 +1960,12 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, lock oneOffLock, unsafe bool) (bool, error) {
 	ctx = log.WithCtx(ctx, z.Str("records", s.Records))
 
-	held, err := recordsHeld(s.Records)
+	held, err := lock.be.recordsHeld(s.Records)
 	if err != nil {
 		return false, err
 	} else if held {
 		// tlxmss enforces this lock itself: no override lifts it.
-		return false, errors.New("a running signer holds the share's leaf records: stop it, or sign from a cold copy of the share and its records", z.Str("records", s.Records))
+		return false, safetyErr(codeRecordsHeld, errors.New("a running signer holds the share's leaf records: stop it, or sign from a cold copy of the share and its records", z.Str("records", s.Records)))
 	}
 
 	var provision bool
@@ -1595,12 +1974,12 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if !unsafe {
-			return false, errors.New("no one-off record next to the key share: refusing to sign, since the share may have signed another message at a one-off leaf",
-				z.Str("records", s.Records), z.Str("override", "--"+unsafeOneOffFlag))
+			return false, safetyErr(codeNoRecord, errors.New("no one-off record next to the key share: refusing to sign, since the share may have signed another message at a one-off leaf",
+				z.Str("records", s.Records), z.Str("override", "--"+unsafeOneOffFlag)))
 		}
 
 		if entries, _ := os.ReadDir(s.Records); len(entries) > 0 {
-			return false, errors.New("records dir without a one-off record but not empty: move it aside", z.Str("records", s.Records))
+			return false, safetyErr(codeRecordMismatch, errors.New("records dir without a one-off record but not empty: move it aside", z.Str("records", s.Records)))
 		}
 
 		log.Error(ctx, "Provisioning a fresh one-off record: it does not know messages signed before, this risks key leakage", nil,
@@ -1611,27 +1990,27 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 		return false, errors.Wrap(err, "read one-off record")
 	default:
 		if err := checkGuardRecord(rec, s); err != nil {
-			return false, err
+			return false, safetyErr(codeRecordMismatch, err)
 		}
 	}
 
 	sc, ok, err := readOneOffSidecar(s.Records)
 	if err != nil {
-		return false, err
+		return false, safetyErr(codeRecordMismatch, err)
 	}
 
 	switch {
 	case provision:
 	case !ok:
 		if !unsafe {
-			return false, errors.New("one-off record not bound to a chain: no "+oneOffSidecarFile, z.Str("override", "--"+unsafeOneOffFlag))
+			return false, safetyErr(codeRecordMismatch, errors.New("one-off record not bound to a chain: no "+oneOffSidecarFile, z.Str("override", "--"+unsafeOneOffFlag)))
 		}
 
 		log.Error(ctx, "Signing with a one-off record not bound to a chain: this risks key leakage", nil)
 	case !hexEqual(sc.XMSSPubkey, hx(s.XMSS[:])) || sc.Operator != s.Index || !hexEqual(sc.ForkVersion, hx(lock.ForkVersion[:])):
 		if !unsafe {
-			return false, errors.New("one-off record bound to another key, operator or chain", z.Str("fork_version", sc.ForkVersion),
-				z.Str("override", "--"+unsafeOneOffFlag))
+			return false, safetyErr(codeRecordMismatch, errors.New("one-off record bound to another key, operator or chain", z.Str("fork_version", sc.ForkVersion),
+				z.Str("override", "--"+unsafeOneOffFlag)))
 		}
 
 		log.Error(ctx, "Signing with a one-off record bound to another key or chain: this risks key leakage", nil)
@@ -1646,10 +2025,10 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 		}
 
 		if it.Leaf == dvlayout.PreregistrationLeaf {
-			return false, errors.New("the share already signed another deposit binding at leaf 1: a re-bind is not supported", z.Str("signed_root", prev))
+			return false, safetyErr(codeBindingConflict, errors.New("the share already signed another deposit binding at leaf 1: a re-bind is not supported", z.Str("signed_root", prev)))
 		}
 
-		return false, errors.New("the share already signed another message at this one-off leaf", z.U64("leaf", uint64(it.Leaf)), z.Str("signed_root", prev))
+		return false, safetyErr(codeBindingConflict, errors.New("the share already signed another message at this one-off leaf", z.U64("leaf", uint64(it.Leaf)), z.Str("signed_root", prev)))
 	}
 
 	return provision, nil
@@ -1663,7 +2042,7 @@ func openCheckedSigner(ctx context.Context, s oneOffShare, items []oneOffItem, l
 		return nil, err
 	}
 
-	signer, err := openOneOffSigner(s, provision)
+	signer, err := lock.be.openSigner(s, provision)
 	if err != nil {
 		return nil, err
 	}
@@ -1762,16 +2141,21 @@ func recordOneOffs(s oneOffShare, items []oneOffItem, lock oneOffLock) error {
 	return nil
 }
 
-// oneOffRound2 returns the share's partial: its round-2 outputs for every quorum of the request that holds it.
-func oneOffRound2(signer oneOffSigner, s oneOffShare, items []oneOffItem, req oneOffRequest, reqHash string) (oneOffPartial, error) {
-	p := oneOffPartial{Version: oneOffPartialVersion, LockHash: req.LockHash, RequestHash: reqHash, Operator: s.Index}
+// oneOffRound2 returns the share's partial: its round-2 outputs for every quorum of the request that holds it. It
+// records each signed message in the share's sidecar as soon as it signs it, so a failure later in the batch leaves no
+// signed message unrecorded.
+func oneOffRound2(signer oneOffSigner, s oneOffShare, items []oneOffItem, req oneOffRequest, reqHash string, lock oneOffLock) (oneOffPartial, error) {
+	p := oneOffPartial{
+		Version: oneOffPartialVersion, LockHash: req.LockHash, RequestHash: reqHash, ForkVersion: req.ForkVersion,
+		ChainID: req.ChainID, NetworkName: req.NetworkName, Operators: []int{s.Index},
+	}
 
 	for _, it := range itemsOf(items, s.XMSS) {
 		if !it.HasRho {
 			return oneOffPartial{}, errors.New("request without the leaf's round-1 value")
 		}
 
-		e := oneOffPartialEntry{XMSSPubkey: hx(it.XMSS[:]), Leaf: it.Leaf}
+		e := oneOffPartialEntry{Operator: s.Index, XMSSPubkey: hx(it.XMSS[:]), Leaf: it.Leaf}
 
 		for _, q := range it.Quorums {
 			if !slices.Contains(q, s.Index) {
@@ -1780,10 +2164,14 @@ func oneOffRound2(signer oneOffSigner, s oneOffShare, items []oneOffItem, req on
 
 			shares, err := signer.Round2(it.Leaf, it.Msg, q, it.Rho, it.Proof)
 			if errors.Is(err, pqdv.ErrRefused) {
-				return oneOffPartial{}, errors.Wrap(err, "round 2 refused: the leaf records refuse a second message at a one-off leaf",
-					z.Int("operator", s.Index), z.U64("leaf", uint64(it.Leaf)))
+				return oneOffPartial{}, safetyErr(codeBindingConflict, errors.Wrap(err, "round 2 refused: the leaf records refuse a second message at a one-off leaf",
+					z.Int("operator", s.Index), z.U64("leaf", uint64(it.Leaf))))
 			} else if err != nil {
 				return oneOffPartial{}, errors.Wrap(err, "round 2", z.Int("operator", s.Index), z.U64("leaf", uint64(it.Leaf)))
+			}
+
+			if err := recordOneOffs(s, []oneOffItem{it}, lock); err != nil {
+				return oneOffPartial{}, err
 			}
 
 			e.Blocks = append(e.Blocks, oneOffQuorumPart{Quorum: q, Shares: hx(shares)})
@@ -1799,11 +2187,115 @@ func oneOffRound2(signer oneOffSigner, s oneOffShare, items []oneOffItem, req on
 	return p, nil
 }
 
-// combineOneOffs checks the partials against the lock and the request, and combines the first complete quorum of each
-// entry into a verified signature.
-func combineOneOffs(lock oneOffLock, req oneOffRequest, items []oneOffItem, partials []oneOffPartial,
+// checkPartial checks a partial bundle against the lock and the request: its header, and that each entry is of a
+// request entry, an operator of the key, once, with blocks only for quorums of the request that hold the operator.
+func checkPartial(lock oneOffLock, req oneOffRequest, reqHash string, items []oneOffItem, p oneOffPartial) error {
+	mismatch := func(msg string, fields ...z.Field) error {
+		return withCode(exitSafety, codeRequestMismatch, errors.New(msg, fields...))
+	}
+
+	switch {
+	case p.Version != oneOffPartialVersion:
+		return mismatch("unsupported partial bundle version", z.Str("version", p.Version))
+	case !hexEqual(p.LockHash, lock.LockHash):
+		return mismatch("partial bundle of another lock", z.Str("lock_hash", p.LockHash))
+	case !hexEqual(p.RequestHash, reqHash):
+		return mismatch("partial bundle of another request", z.Str("request_hash", p.RequestHash))
+	case !hexEqual(p.ForkVersion, req.ForkVersion), p.ChainID != req.ChainID, p.NetworkName != req.NetworkName:
+		return mismatch("partial bundle of another chain", z.U64("chain_id", p.ChainID), z.Str("network", p.NetworkName))
+	case len(p.Entries) == 0:
+		return mismatch("partial bundle without entries")
+	}
+
+	var ops []int
+
+	seen := make(map[string]bool)
+
+	for _, e := range p.Entries {
+		idx := slices.IndexFunc(items, func(it oneOffItem) bool { return hexEqual(e.XMSSPubkey, hx(it.XMSS[:])) && it.Leaf == e.Leaf })
+		if idx < 0 {
+			return mismatch("partial bundle signs an entry that is not in the request", z.Str("xmss_pubkey", e.XMSSPubkey))
+		}
+
+		if e.Operator < 0 || e.Operator >= items[idx].Pin.Operators {
+			return mismatch("partial bundle entry of an operator that is not of the key", z.Int("operator", e.Operator))
+		}
+
+		key := fmt.Sprint(idx, "/", e.Operator)
+		if seen[key] {
+			return mismatch("partial bundle has an entry twice", z.Int("operator", e.Operator))
+		}
+
+		seen[key] = true
+
+		if len(e.Blocks) == 0 {
+			return mismatch("partial bundle entry without blocks", z.Int("operator", e.Operator))
+		}
+
+		for _, b := range e.Blocks {
+			if !slices.ContainsFunc(items[idx].Quorums, func(q []int) bool { return slices.Equal(q, b.Quorum) }) || !slices.Contains(b.Quorum, e.Operator) {
+				return mismatch("partial bundle block for a quorum of the request without its operator", z.Int("operator", e.Operator))
+			}
+
+			if shares, err := decodeHex(b.Shares); err != nil || len(shares) == 0 {
+				return mismatch("partial bundle block without valid shares", z.Int("operator", e.Operator))
+			}
+		}
+
+		if !slices.Contains(ops, e.Operator) {
+			ops = append(ops, e.Operator)
+		}
+	}
+
+	slices.Sort(ops)
+
+	if !slices.Equal(ops, p.Operators) {
+		return mismatch("partial bundle operators differ from its entries", z.Any("operators", p.Operators))
+	}
+
+	return nil
+}
+
+// checkPartialComplete checks that a signer's bundle holds, for every local share, a block for every quorum of the
+// request that holds its operator.
+func checkPartialComplete(items []oneOffItem, shares []oneOffShare, p oneOffPartial) error {
+	for _, s := range shares {
+		for _, it := range itemsOf(items, s.XMSS) {
+			idx := slices.IndexFunc(p.Entries, func(e oneOffPartialEntry) bool {
+				return e.Operator == s.Index && e.Leaf == it.Leaf && hexEqual(e.XMSSPubkey, hx(it.XMSS[:]))
+			})
+			if idx < 0 {
+				return errors.New("partial bundle misses a local share's entry", z.Int("operator", s.Index), z.Int("index", it.LockIdx))
+			}
+
+			for _, q := range it.Quorums {
+				if slices.Contains(q, s.Index) && !slices.ContainsFunc(p.Entries[idx].Blocks, func(b oneOffQuorumPart) bool { return slices.Equal(b.Quorum, q) }) {
+					return errors.New("partial bundle misses a quorum of a local share", z.Int("operator", s.Index), z.Any("quorum", q))
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// combined is the outcome of one entry of a combine: its signature and quorum, or why it has none, with the
+// operators that signed and those missing.
+type combined struct {
+	sig     []byte
+	quorum  []int
+	signed  []int
+	missing []int
+	code    string
+	err     error
+}
+
+// combineOneOffs checks the partial bundles against the lock and the request, skipping (and reporting) the bundles that
+// do not match, and combines the first complete quorum of each entry into a verified signature. An entry without a
+// complete quorum, or whose combine fails, fails alone. Two different bundles of one operator refuse the run.
+func combineOneOffs(ctx context.Context, c pqDepositConfig, lock oneOffLock, req oneOffRequest, items []oneOffItem, partials []sourcedPartial,
 	cacheFor func(lockIdx int) string,
-) ([][]byte, error) {
+) ([]combined, error) {
 	reqHash := oneOffRequestHash(req)
 
 	// blocks[entry][operator][quorum] = shares
@@ -1812,45 +2304,28 @@ func combineOneOffs(lock oneOffLock, req oneOffRequest, items []oneOffItem, part
 		blocks[i] = make(map[int]map[string][]byte)
 	}
 
-	for _, p := range partials {
-		switch {
-		case p.Version != oneOffPartialVersion:
-			return nil, errors.New("unsupported partial version", z.Str("version", p.Version))
-		case !hexEqual(p.LockHash, lock.LockHash):
-			return nil, errors.New("partial is for another lock", z.Int("operator", p.Operator))
-		case !hexEqual(p.RequestHash, reqHash):
-			return nil, errors.New("partial is for another request", z.Int("operator", p.Operator))
+	for _, sp := range partials {
+		p := sp.p
+		if err := checkPartial(lock, req, reqHash, items, p); err != nil {
+			rejectPartial(ctx, c, sp.source, err)
+			continue
 		}
 
 		for _, e := range p.Entries {
 			idx := slices.IndexFunc(items, func(it oneOffItem) bool { return hexEqual(e.XMSSPubkey, hx(it.XMSS[:])) && it.Leaf == e.Leaf })
-			if idx < 0 {
-				return nil, errors.New("partial signs an entry that is not in the request", z.Int("operator", p.Operator))
-			}
-
-			if p.Operator < 0 || p.Operator >= items[idx].Pin.Operators {
-				return nil, errors.New("partial of an operator that is not of the key", z.Int("operator", p.Operator))
-			}
 
 			for _, b := range e.Blocks {
-				if !slices.ContainsFunc(items[idx].Quorums, func(q []int) bool { return slices.Equal(q, b.Quorum) }) || !slices.Contains(b.Quorum, p.Operator) {
-					return nil, errors.New("partial block for a quorum of the request without its operator", z.Int("operator", p.Operator))
-				}
+				shares, _ := decodeHex(b.Shares) // Checked.
 
-				shares, err := decodeHex(b.Shares)
-				if err != nil {
-					return nil, errors.Wrap(err, "partial shares", z.Int("operator", p.Operator))
-				}
-
-				byQ := blocks[idx][p.Operator]
+				byQ := blocks[idx][e.Operator]
 				if byQ == nil {
 					byQ = make(map[string][]byte)
-					blocks[idx][p.Operator] = byQ
+					blocks[idx][e.Operator] = byQ
 				}
 
 				key := fmt.Sprint(b.Quorum)
 				if prev, ok := byQ[key]; ok && !bytes.Equal(prev, shares) {
-					return nil, errors.New("two different partials of one operator", z.Int("operator", p.Operator))
+					return nil, safetyErr(codeConflictPartial, errors.New("two different partials of one operator", z.Int("operator", e.Operator), z.Str("source", sp.source)))
 				}
 
 				byQ[key] = shares
@@ -1858,9 +2333,21 @@ func combineOneOffs(lock oneOffLock, req oneOffRequest, items []oneOffItem, part
 		}
 	}
 
-	sigs := make([][]byte, len(items))
+	out := make([]combined, len(items))
 
 	for i, it := range items {
+		for op := range blocks[i] {
+			out[i].signed = append(out[i].signed, op)
+		}
+
+		slices.Sort(out[i].signed)
+
+		for op := range it.Pin.Operators {
+			if !slices.Contains(out[i].signed, op) {
+				out[i].missing = append(out[i].missing, op)
+			}
+		}
+
 		var quorum []int
 
 		for _, q := range it.Quorums {
@@ -1871,14 +2358,11 @@ func combineOneOffs(lock oneOffLock, req oneOffRequest, items []oneOffItem, part
 		}
 
 		if quorum == nil {
-			ops := make([]int, 0, len(blocks[i]))
-			for op := range blocks[i] {
-				ops = append(ops, op)
-			}
+			out[i].code = codeMissingOperators
+			out[i].err = errors.New("no complete quorum of partials: operators " + fmt.Sprint(out[i].signed) + " signed, " +
+				fmt.Sprint(out[i].missing) + " missing, threshold " + strconv.Itoa(it.Pin.Threshold))
 
-			slices.Sort(ops)
-
-			return nil, errors.New("no complete quorum of partials", z.Str("xmss_pubkey", shortHex(it.XMSS[:])), z.Any("operators", ops))
+			continue
 		}
 
 		shares := make([][]byte, 0, len(quorum))
@@ -1886,27 +2370,40 @@ func combineOneOffs(lock oneOffLock, req oneOffRequest, items []oneOffItem, part
 			shares = append(shares, blocks[i][op][fmt.Sprint(quorum)])
 		}
 
-		comb, err := openOneOffCombiner(it.Pin, cacheFor(it.LockIdx))
+		sig, err := combineEntry(lock, it, quorum, shares, cacheFor(it.LockIdx))
 		if err != nil {
-			return nil, err
+			out[i].code, out[i].err = codeCombineFailed, err
+			continue
 		}
 
-		if err = comb.CheckRho(it.Leaf, it.Rho); err == nil {
-			sigs[i], err = comb.CombineRound2(it.Leaf, it.Msg, quorum, it.Rho, shares)
-		}
-
-		comb.Close()
-
-		if err != nil {
-			return nil, errors.Wrap(err, "combine", z.Str("xmss_pubkey", shortHex(it.XMSS[:])), z.Any("quorum", quorum))
-		}
-
-		if leaf, err := pqreg.LeafIndex(sigs[i]); err != nil || leaf != it.Leaf {
-			return nil, errors.New("combined signature is not at the request's leaf")
-		}
+		out[i].sig, out[i].quorum = sig, quorum
 	}
 
-	return sigs, nil
+	return out, nil
+}
+
+// combineEntry combines one entry's quorum into a signature verified against the key, at the request's leaf.
+func combineEntry(lock oneOffLock, it oneOffItem, quorum []int, shares [][]byte, cache string) ([]byte, error) {
+	comb, err := lock.be.openCombiner(it.Pin, cache)
+	if err != nil {
+		return nil, err
+	}
+	defer comb.Close()
+
+	if err := comb.CheckRho(it.Leaf, it.Rho); err != nil {
+		return nil, errors.Wrap(err, "combine", z.Any("quorum", quorum))
+	}
+
+	sig, err := comb.CombineRound2(it.Leaf, it.Msg, quorum, it.Rho, shares)
+	if err != nil {
+		return nil, errors.Wrap(err, "combine", z.Any("quorum", quorum))
+	}
+
+	if leaf, err := pqreg.LeafIndex(sig); err != nil || leaf != it.Leaf {
+		return nil, errors.New("combined signature is not at the request's leaf")
+	}
+
+	return sig, nil
 }
 
 // Helpers.
