@@ -1,0 +1,238 @@
+// Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
+
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/cluster"
+)
+
+// writeRegistrationCluster writes the lock and the definition of a cluster of the operators and 3 validators, and returns their
+// paths.
+func writeRegistrationCluster(t *testing.T, operators int) (string, string) {
+	t.Helper()
+
+	lock, _, _ := cluster.NewForT(t, 3, operators, operators, 0, rand.New(rand.NewSource(0)))
+	dir := t.TempDir()
+
+	write := func(name string, v any) string {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, b, 0o600))
+
+		return path
+	}
+
+	return write("cluster-lock.json", lock), write("cluster-definition.json", lock.Definition)
+}
+
+// TestRegistrationTestCmd runs the test against the tlxmss library.
+func TestRegistrationTestCmd(t *testing.T) {
+	if !registrationSupported {
+		t.Skip("needs the pq build tag and the tlxmss library")
+	}
+
+	lockFile, _ := writeRegistrationCluster(t, 4)
+	outputJSON := filepath.Join(t.TempDir(), "output.json")
+	cfg := testRegistrationConfig{
+		LockFile: lockFile,
+		Duration: time.Millisecond,
+		// The internet tests need the network.
+		TestCases: []string{"CeremonySpeed"},
+
+		Timeout:    time.Minute,
+		OutputJSON: outputJSON,
+		Quiet:      true,
+	}
+
+	res, err := runTestRegistration(t.Context(), io.Discard, cfg)
+	require.NoError(t, err)
+	require.Equal(t, registrationTestCategory, res.CategoryName)
+	require.Empty(t, res.Score)
+	require.Len(t, res.Targets["4 operator ceremony"], 1)
+
+	speed := res.Targets["4 operator ceremony"][0]
+	require.Equal(t, "CeremonySpeed", speed.Name)
+	require.Equal(t, testVerdictOk, speed.Verdict)
+	require.Regexp(t, `^\d+\.\d leaves/s$`, speed.Measurement)
+
+	b, err := os.ReadFile(outputJSON)
+	require.NoError(t, err)
+
+	var file allCategoriesResult
+	require.NoError(t, json.Unmarshal(b, &file))
+	require.Equal(t, res.Targets, file.Registration.Targets)
+
+	cfg = testRegistrationConfig{
+		Operators: 7, Duration: time.Millisecond, TestCases: []string{"CeremonySpeed"},
+		Timeout: time.Minute,
+	}
+
+	res, err = runTestRegistration(t.Context(), io.Discard, cfg)
+	require.NoError(t, err)
+	require.Len(t, res.Targets["7 operator ceremony"], 1)
+	require.Contains(t, res.Targets["7 operator ceremony"][0].Measurement, "leaves/s")
+
+	measured, err := measureRegistrationCeremony(4, time.Millisecond)
+	require.NoError(t, err)
+	require.Positive(t, measured.LeavesPerSecond)
+	require.Positive(t, measured.BytesPerLeaf)
+	require.Positive(t, measured.LeavesPerBatch)
+	require.Positive(t, measured.RoundsPerBatch)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = runRegistrationCeremony(ctx, 4, time.Millisecond)
+	require.ErrorContains(t, err, "key ceremony test interrupted")
+}
+
+func TestRegistrationTestCmdErrors(t *testing.T) {
+	valid := testRegistrationConfig{
+		Operators: 4, Duration: time.Millisecond,
+		Timeout: time.Minute,
+	}
+
+	if !registrationSupported {
+		_, err := runTestRegistration(t.Context(), io.Discard, valid)
+		require.ErrorContains(t, err, "built without post-quantum support")
+
+		return
+	}
+
+	tests := []struct {
+		name   string
+		change func(*testRegistrationConfig)
+		err    string
+	}{
+		{"publish", func(c *testRegistrationConfig) { c.Publish = true }, "not supported yet"},
+		{"zero duration", func(c *testRegistrationConfig) { c.Duration = 0 }, "the duration must be positive"},
+		{"negative duration", func(c *testRegistrationConfig) { c.Duration = -time.Second }, "the duration must be positive"},
+		{"duration of the timeout", func(c *testRegistrationConfig) { c.Duration = c.Timeout }, "shorter than the timeout"},
+		{"negative batches", func(c *testRegistrationConfig) { c.BatchesInFlight = -1 }, "batches in flight must not be negative"},
+		{"one operator", func(c *testRegistrationConfig) { c.Operators = 1 }, "unsupported number of operators"},
+		{"negative operators", func(c *testRegistrationConfig) { c.Operators = -1 }, "unsupported number of operators"},
+		{"many operators", func(c *testRegistrationConfig) { c.Operators = 11 }, "unsupported number of operators"},
+		{"unknown test case", func(c *testRegistrationConfig) { c.TestCases = []string{"Unknown"} }, "test case not supported"},
+		{"missing lock", func(c *testRegistrationConfig) { c.Operators, c.LockFile = 0, "missing.json" }, "read lock file"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := valid
+			test.change(&cfg)
+
+			_, err := runTestRegistration(t.Context(), io.Discard, cfg)
+			require.ErrorContains(t, err, test.err)
+		})
+	}
+}
+
+func TestLoadRegistrationCluster(t *testing.T) {
+	lockFile, definitionFile := writeRegistrationCluster(t, 5)
+
+	operators, validators, err := loadRegistrationCluster(t.Context(), testRegistrationConfig{LockFile: lockFile})
+	require.NoError(t, err)
+	require.Equal(t, 5, operators)
+	require.Equal(t, 3, validators)
+
+	operators, validators, err = loadRegistrationCluster(t.Context(), testRegistrationConfig{DefinitionFile: definitionFile})
+	require.NoError(t, err)
+	require.Equal(t, 5, operators)
+	require.Equal(t, 3, validators)
+
+	operators, validators, err = loadRegistrationCluster(t.Context(), testRegistrationConfig{Operators: 7})
+	require.NoError(t, err)
+	require.Equal(t, 7, operators)
+	require.Equal(t, 1, validators)
+
+	_, _, err = loadRegistrationCluster(t.Context(), testRegistrationConfig{DefinitionFile: filepath.Join(t.TempDir(), "missing.json")})
+	require.ErrorContains(t, err, "read definition file")
+
+	_, _, err = loadRegistrationCluster(t.Context(), testRegistrationConfig{LockFile: definitionFile + ".missing"})
+	require.ErrorContains(t, err, "read lock file")
+}
+
+func TestRegistrationTestCmdFlags(t *testing.T) {
+	run := func(args ...string) error {
+		cmd := newTestRegistrationCmd(func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error) {
+			return testCategoryResult{}, nil
+		})
+		cmd.SetArgs(args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+
+		return cmd.Execute()
+	}
+
+	require.NoError(t, run("--operators=4"))
+	require.NoError(t, run())
+	require.ErrorContains(t, run("--operators=4", "--lock-file=cluster-lock.json"), "none of the others can be")
+	require.ErrorContains(t, run("--operators=4", "--definition-file=def.json"), "none of the others can be")
+	require.ErrorContains(t, run("--operators=0"), "unsupported number of operators")
+}
+
+func TestRegistrationResults(t *testing.T) {
+	speed := registrationSpeed{LeavesPerSecond: 231.04, BytesPerLeaf: 1_408_986, LeavesPerBatch: 384.0 / 241, RoundsPerBatch: 198}
+
+	res, leaves := registrationCeremonySpeedTest(t.Context(), nil, speed)
+	require.Equal(t, testResult{Name: "CeremonySpeed", Verdict: testVerdictOk, Measurement: "231.0 leaves/s"}, res)
+	require.InDelta(t, 231.04, leaves, 0.001)
+	require.Equal(t, "4 operator ceremony", registrationTarget(4))
+
+	// 100 Mb/s are 12.5 MB/s, of 1.41 MB for each leaf.
+	res, leaves = registrationBandwidthResult(testResult{Name: "InternetUploadSpeed"}, 100, speed)
+	require.Equal(t, testResult{Name: "InternetUploadSpeed", Verdict: testVerdictOk, Measurement: "100.00 Mb/s, 8.9 leaves/s"}, res)
+	require.InDelta(t, 8.87, leaves, 0.01)
+
+	// A batch of 198 rounds takes 1.98s at 10ms for each message, and 16 batches in flight have 25.5 leaves.
+	require.InDelta(t, 12.88, registrationLatencySpeed(20*time.Millisecond, 16, speed), 0.01)
+	require.Equal(t, "12.9 leaves/s", registrationLeavesPerSecond(12.88))
+	require.Equal(t, 32, registrationBatchesInFlight(32))
+	require.Equal(t, 2*runtime.NumCPU(), registrationBatchesInFlight(0))
+
+	// 312,336 leaves at 34.9 leaves/s take 8,949 seconds.
+	require.Equal(t, 312_336, registrationKeyLeaves)
+	require.Equal(t, "The bottleneck is the internet latency, at 34.9 leaves/s.\n"+
+		"A validator key for 3 years of signing has about 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
+		registrationSummary("internet latency", 34.9, 1))
+	require.Contains(t, registrationSummary("CPU", 34.9, 100), "leaves. 100 validator keys take about 10d 8h at this speed.")
+	require.Equal(t, "45m", registrationTimeString(45*time.Minute+10*time.Second))
+	require.Equal(t, "3d 14h", registrationTimeString(86*time.Hour+20*time.Minute))
+}
+
+// TestRegistrationResultFile checks the result file of the registration category, and that the category does not change the file of the
+// other suites.
+func TestRegistrationResultFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output.json")
+	speed, _ := registrationCeremonySpeedTest(t.Context(), nil, registrationSpeed{LeavesPerSecond: 1})
+	res := testCategoryResult{
+		CategoryName: registrationTestCategory,
+		Targets:      map[string][]testResult{registrationTarget(4): {speed}},
+	}
+	require.NoError(t, writeResultToFile(res, path))
+
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	var file allCategoriesResult
+	require.NoError(t, json.Unmarshal(b, &file))
+	require.Equal(t, res.Targets, file.Registration.Targets)
+
+	b, err = json.Marshal(allCategoriesResult{})
+	require.NoError(t, err)
+	require.NotContains(t, string(b), `"registration"`)
+}

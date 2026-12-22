@@ -31,29 +31,29 @@ import (
 //
 //	CGO_LDFLAGS="-L<tlxmss>/target/release" go build -tags pq
 
-// pqSupported is true when charon is built with the pq build tag and the tlxmss library.
-const pqSupported = true
+// registrationSupported is true when charon is built with the pq build tag and the tlxmss library.
+const registrationSupported = true
 
-// measurePQCeremony runs the key ceremony work of one of the operators in tlxmss on all threads for about the
+// measureRegistrationCeremony runs the key ceremony work of one of the operators in tlxmss on all threads for about the
 // duration, against peers that echo its messages.
-func measurePQCeremony(operators int, duration time.Duration) (pqSpeed, error) {
+func measureRegistrationCeremony(operators int, duration time.Duration) (registrationSpeed, error) {
 	var (
 		leaves, bytes, batchLeaves C.double
 		batchRounds                C.uint64_t
 		reason                     [512]C.char
 	)
 
-	if operators < pqMinOperators || operators > pqMaxOperators || duration <= 0 {
-		return pqSpeed{}, errors.New("invalid dry run", z.Int("operators", operators), z.Any("duration", duration))
+	if operators < registrationMinOperators || operators > registrationMaxOperators || duration <= 0 {
+		return registrationSpeed{}, errors.New("invalid dry run", z.Int("operators", operators), z.Any("duration", duration))
 	}
 
 	code := C.tlxmss_dkg_dry_run(C.uint32_t(operators), 0, C.uint64_t(duration.Milliseconds()),
 		&leaves, &bytes, &batchLeaves, &batchRounds, &reason[0], C.size_t(len(reason)))
 	if code != 0 {
-		return pqSpeed{}, errors.New("tlxmss dry run", z.Int("code", int(code)), z.Str("reason", C.GoString(&reason[0])))
+		return registrationSpeed{}, errors.New("tlxmss dry run", z.Int("code", int(code)), z.Str("reason", C.GoString(&reason[0])))
 	}
 
-	return pqSpeed{
+	return registrationSpeed{
 		LeavesPerSecond: float64(leaves),
 		BytesPerLeaf:    float64(bytes),
 		LeavesPerBatch:  float64(batchLeaves),
