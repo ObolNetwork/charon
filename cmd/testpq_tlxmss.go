@@ -22,8 +22,14 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 )
 
-// Build with the static library of https://github.com/ObolNetwork/tlxmss (cargo build --release):
-// CGO_LDFLAGS="-L<tlxmss>/target/release" go build -tags pq
+// The pq build links the static library of tlxmss, which is built locally (it needs cargo):
+//
+//	git clone https://github.com/ObolNetwork/tlxmss
+//	cd tlxmss && cargo build --release
+//
+// Then build charon with the pq build tag and the directory of the library:
+//
+//	CGO_LDFLAGS="-L<tlxmss>/target/release" go build -tags pq
 
 // pqSupported is true when charon is built with the pq build tag and the tlxmss library.
 const pqSupported = true
