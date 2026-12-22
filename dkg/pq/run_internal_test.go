@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -279,8 +280,8 @@ func TestImportMode(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
 
 	vals := []LockValidator{{
-		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x01", VRFSlots: 0,
-		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x03", CacheRoot: "0x05",
+		Scheme: scheme, Threshold: 2, Operators: 3, XMSSPubKey: "0x" + strings.Repeat("01", pqdv.PublicKeySize), VRFSlots: 0,
+		Leaves: []LeafRange{{First: 0, Last: 15}}, CacheSHA256: "0x" + strings.Repeat("03", 32), CacheRoot: "0x" + strings.Repeat("05", 32),
 	}}
 
 	dir := t.TempDir()
@@ -291,9 +292,49 @@ func TestImportMode(t *testing.T) {
 	_, err := ReadLock(path, ImportDKG)
 	require.NoError(t, err)
 	_, err = ReadLock(path, ImportDealer)
-	require.ErrorContains(t, err, "dealer")
+	require.ErrorContains(t, err, "drop --dealer")
 	_, err = ReadLock(path, 0)
 	require.ErrorContains(t, err, "explicit mode")
+	require.Equal(t, ImportDealer, ImportModeOf(true))
+	require.Equal(t, ImportDKG, ImportModeOf(false))
+
+	// A dealer's lock: every key of origin dealer, inside the hash and the signatures. It opens only as a dealer's, and
+	// its pin carries the origin to tlxmss.
+	dealer, err := NewDealerLock(lock.Definition, vals, keys)
+	require.NoError(t, err)
+	require.Empty(t, vals[0].Origin, "the caller's validators are not changed")
+	require.NotEqual(t, good.LockHash, dealer.LockHash)
+
+	dealerPath := filepath.Join(dir, "dealer.json")
+	require.NoError(t, WriteLock(dealerPath, dealer))
+
+	_, err = ReadLock(dealerPath, ImportDKG)
+	require.ErrorContains(t, err, "give --dealer")
+
+	read, err := ReadLock(dealerPath, ImportDealer)
+	require.NoError(t, err)
+
+	pin, err := read.Validators[0].Pin()
+	require.NoError(t, err)
+	require.Equal(t, pqdv.OriginDealer, pin.Origin)
+
+	pin, err = good.Validators[0].Pin()
+	require.NoError(t, err)
+	require.Equal(t, pqdv.OriginDKG, pin.Origin)
+
+	// The origin can't be dropped or changed without breaking the hash.
+	forged := dealer
+	forged.Validators = slices.Clone(dealer.Validators)
+	forged.Validators[0].Origin = ""
+	require.ErrorContains(t, verifyLock(forged), "hash mismatch")
+
+	_, err = NewDealerLock(lock.Definition, vals, keys[:2])
+	require.Error(t, err)
+
+	odd := vals[0]
+	odd.Origin = "someone"
+	_, err = odd.Pin()
+	require.ErrorContains(t, err, "unknown key origin")
 
 	// The same lock with its signatures stripped: its hash still matches, but it is not a completed DKG.
 	stripped := good
@@ -619,6 +660,83 @@ func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([pqdv.PublicK
 	return fakePubkey(mustValidator(string(b)) + 1), sha256.Sum256(append([]byte("root/"), b...)), nil
 }
 
+// OpenOneOffSigner provisions a stand-in one-off record and returns a fake signer over the gasper-v0-sized region of
+// a layout key (4 leaves here), whose round-1 parts XOR to rho.
+func (fakeEngine) OpenOneOffSigner(_ string, _ []byte, _, records string, pin pqdv.Pin) (oneOffSigner, error) {
+	if err := os.Mkdir(records, 0o700); err != nil {
+		return nil, errors.Wrap(err, "provision records") // A directory that exists is refused, as tlxmss does.
+	}
+
+	if err := os.WriteFile(filepath.Join(records, "leafguard-0"), pin.PublicKey[:], 0o600); err != nil {
+		return nil, errors.Wrap(err, "write record")
+	}
+
+	op, err := strconv.Atoi(filepath.Base(records)) // one_off_records/<operator>
+	if err != nil {
+		return nil, errors.Wrap(err, "records dir of no operator")
+	}
+
+	return &fakeOneOffSigner{pubkey: pin.PublicKey, op: op}, nil
+}
+
+type fakeOneOffSigner struct {
+	pubkey [pqdv.PublicKeySize]byte
+	op     int
+}
+
+func (*fakeOneOffSigner) OneOffLeaves() ([]uint32, error) { return []uint32{0, 1, 2, 3}, nil }
+
+// Round1Share is the operator's part for the quorum; the XOR of a quorum's parts is the same rho at every operator.
+func (s *fakeOneOffSigner) Round1Share(leaf uint32, quorum []int, _ [32]byte) ([pqdv.ShareSize]byte, error) {
+	return fakeRound1(s.pubkey, leaf, s.op, quorum), nil
+}
+
+func fakeRound1(pubkey [pqdv.PublicKeySize]byte, leaf uint32, op int, quorum []int) [pqdv.ShareSize]byte {
+	var resp [pqdv.ShareSize]byte
+
+	sum := sha256.Sum256(fmt.Appendf(nil, "%x/%d/%d/%v", pubkey, leaf, op, quorum))
+	copy(resp[:], sum[:])
+
+	return resp
+}
+
+func (*fakeOneOffSigner) CombineRound1(_ uint32, _ []int, shares [][pqdv.ShareSize]byte) ([pqdv.ShareSize]byte, error) {
+	var rho [pqdv.ShareSize]byte
+	for _, share := range shares {
+		for i := range rho {
+			rho[i] ^= share[i]
+		}
+	}
+
+	return rho, nil
+}
+
+func (s *fakeOneOffSigner) WriteOneOffRho(leaves []uint32, rhos [][pqdv.ShareSize]byte, path string) error {
+	m := make(map[string]string)
+	for i, leaf := range leaves {
+		m[strconv.FormatUint(uint64(leaf), 10)] = fmt.Sprintf("%#x", rhos[i])
+	}
+
+	b, err := json.Marshal(map[string]map[string]string{fmt.Sprintf("%#x", s.pubkey): m})
+	if err != nil {
+		return errors.Wrap(err, "marshal")
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Wrap(err, "create rho file")
+	}
+	defer f.Close()
+
+	if _, err := f.Write(b); err != nil {
+		return errors.Wrap(err, "write rho file")
+	}
+
+	return nil
+}
+
+func (*fakeOneOffSigner) Close() {}
+
 // fakePubkey is the public key of the fake engine for a session.
 func fakePubkey(session any) [pqdv.PublicKeySize]byte {
 	var resp [pqdv.PublicKeySize]byte
@@ -783,6 +901,66 @@ func TestRunFakeEngine(t *testing.T) {
 
 		pk := fakePubkey(v + 1)
 		require.Equal(t, fmt.Sprintf("%#x", pk), val.XMSSPubKey)
+	}
+}
+
+// TestRunFakeEngineOneOffs runs a 2-of-3 ceremony of layout keys: after the ceremonies each operator provisions its
+// one-off records, the first two operators broadcast their round-1 parts, and every operator writes the same
+// one_off_rho.json and a sidecar bound to the final lock.
+func TestRunFakeEngineOneOffs(t *testing.T) {
+	lock, keys, _ := cluster.NewForT(t, 2, 2, 3, 0, rand.New(rand.NewSource(0)))
+
+	dirs := runCluster(t, lock.Definition, keys, fakeEngine{frames: 10}, func(_ int, conf *Config) {
+		conf.Layout = dvlayout.GasperV0
+		conf.LifetimeEpochs = 4
+		conf.ClassLeaves = 1
+	})
+	pqLock := requireSameLocks(t, dirs, 2)
+
+	for v, val := range pqLock.Validators {
+		pubkey := fakePubkey(v + 1)
+		rho := make(map[string]string)
+
+		for _, leaf := range []uint32{0, 1, 2, 3} {
+			var r [pqdv.ShareSize]byte
+
+			for _, j := range []int{0, 1} {
+				part := fakeRound1(pubkey, leaf, j, []int{0, 1})
+				for i := range r {
+					r[i] ^= part[i]
+				}
+			}
+
+			rho[strconv.FormatUint(uint64(leaf), 10)] = fmt.Sprintf("%#x", r)
+		}
+
+		want, err := json.Marshal(map[string]map[string]string{val.XMSSPubKey: rho})
+		require.NoError(t, err)
+
+		for i, dir := range dirs {
+			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+
+			got, err := os.ReadFile(filepath.Join(vdir, OneOffRhoFile))
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), string(got))
+
+			records := OneOffRecords(vdir, i)
+			require.FileExists(t, filepath.Join(records, "leafguard-0"))
+
+			var sc OneOffSidecar
+
+			b, err := os.ReadFile(filepath.Join(records, OneOffSidecarFile))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, &sc))
+			require.Equal(t, OneOffSidecar{
+				Version:     OneOffSidecarVersion,
+				XMSSPubkey:  val.XMSSPubKey,
+				Operator:    i,
+				LockHash:    pqLock.LockHash,
+				ForkVersion: fmt.Sprintf("%#x", lock.ForkVersion),
+				Signed:      map[string]string{},
+			}, sc)
+		}
 	}
 }
 

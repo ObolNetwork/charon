@@ -31,10 +31,11 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-// The sizes of leanXMSS at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80), as tlxmss.h defines them (TLXMSS_*_SIZE; a
-// tagged test checks them).
+// The sizes of leanXMSS at leanVM bindings-v0.26.0 (N = 20, V = 80), as tlxmss.h defines them (TLXMSS_*_SIZE; a
+// tagged test checks them). The format is the one of ethereum/lean-xmss: the key is P || root, the leaf index is
+// big-endian in the signature's first 4 bytes, and the signed context is leanXMSS:160-v1.
 const (
-	// PublicKeySize is the size of a group public key, root || P.
+	// PublicKeySize is the size of a group public key, P || root.
 	PublicKeySize = 40
 	// RootSize is the size of the message that leanXMSS signs: a 32-byte consensus signing root padded with 8 zero
 	// bytes, as the pq-orbit specs' compute_signing_root returns it (see PadRoot).
@@ -206,6 +207,29 @@ type Pin struct {
 	Layout      string
 	Role        dvlayout.Role
 	AnchorEpoch uint64
+	// Origin is who made the key, as the signed lock records it: OriginDKG (a key ceremony) or OriginDealer (a trusted
+	// dealer). tlxmss opens a dealer's keystore only under a dealer pin, and a ceremony's only under a DKG pin.
+	Origin Origin
+}
+
+// Origin is who made a PQ key: a key ceremony or a trusted dealer.
+type Origin int
+
+const (
+	// OriginDKG is a key of a key ceremony (TLXMSS_ORIGIN_DKG), the zero value.
+	OriginDKG Origin = 0
+	// OriginDealer is a key of a trusted dealer (TLXMSS_ORIGIN_DEALER): the dealer saw every secret and could sign
+	// alone for as long as it kept them.
+	OriginDealer Origin = 1
+)
+
+// String returns the origin as the lock and the keystores name it: "dkg" or "dealer".
+func (o Origin) String() string {
+	if o == OriginDealer {
+		return "dealer"
+	}
+
+	return "dkg"
 }
 
 // CheckLayout returns an error unless the pin's layout is l (its name, role and anchor epoch), and the pinned ranges fit

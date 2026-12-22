@@ -5,7 +5,7 @@ through full 32-slot epochs on the wall clock with gloas timing, and checks that
 combined before its deadline, across a restart and with one node offline.
 
 ```sh
-export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release   # the leanvm-0.24 build matching dkg/pq/tlxmss.h
+export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release   # the tlxmss build matching dkg/pq/tlxmss.h (leanVM bindings-v0.26.0)
 CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run TestPQDVReadiness -integration -v -timeout 25m
 # -pq-slot-duration=12s for mainnet timing (about 16 minutes)
 ```

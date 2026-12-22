@@ -23,9 +23,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./dkg/pq/
 ```
 
 `tlxmss.h` is vendored from the tlxmss repository (`include/tlxmss.h`); keep it in step with the library version. It is
-the header of leanXMSS at leanVM bindings-v0.24.0-beta.1 (bf2fbc09, `leanXMSS:h32w4T160`, `N = 20`, `V = 80`):
-40-byte public keys, messages and VRF roots, 20-byte shares and ρ, 2,264-byte signatures (a 4-byte little-endian leaf
-index, then 2,260 bytes), and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
+the header of leanXMSS at leanVM bindings-v0.26.0 (5693a0f, the ethereum/lean-xmss format: context `leanXMSS:160-v1`,
+cache parameter set `leanXMSS:160-v1:h32w4T160`, `N = 20`, `V = 80`): 40-byte public keys (`P ‖ root`), messages and
+VRF roots, 20-byte shares and ρ, 2,264-byte signatures (a 4-byte big-endian leaf index, then 2,260 bytes), and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
 which the lock's `scheme` names too. The keystore follows the threshold keystore ERC (a nested `cache` of `sha256`
 and `size`, and `vrf` of `root` and `slots`), and a key of a leaf layout names it in `layout` (`gasper-v0` or
 `orbit-v0`). The formats change without migration until a key runs on a public devnet.
@@ -52,7 +52,7 @@ years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the
 
 ### Ceremony size
 
-The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.24.0-beta.1 (`N = 20`, `V = 80`) an
+The ceremony cost is per leaf, wherever the leaves are. At leanVM bindings-v0.24.0-beta.1 (`N = 20`, `V = 80`; 0.26.0 changes no size) an
 operator sends about 1.42 MB per leaf at 3-of-4 (1,423,845 B measured by the tlxmss bench, 1.11 times bindings-v0.23.0)
 and about 1.13 MB at 2-of-3 (scaled by 80/72, not re-measured), so a ceremony sends about leaves × 1.42 MB per operator
 at 3-of-4. The public cache and the staged tree are 4,820 B per leaf. At the default class leaves of each lifetime:
@@ -131,8 +131,31 @@ frames and the bounded queue of the ceremony. The receiver times the transfer an
 It then estimates the ceremony time (see `estimate.go`) and gives a go or no-go for `--max-hours`. Each peer row shows
 whether the link has the hybrid key exchange; a link without it is a no-go.
 
+## One-off files
+
+A key of a layout (`gasper-v0` or `orbit-v0`) leaves the files of tlxmss's trusted dealer in
+`<data-dir>/pq/validator_<i>`, so a fresh key's first one-off (the EIP-8394 deposit binding at leaf 1, the EIP-8483
+proof of possession at leaf 0) needs no override and only round 2:
+
+- `one_off_records/<operator>/`: the share's leaf records, provisioned once the ceremonies are over (one record per
+  guard partition; `leafguard-0` is the one-off region). They belong to one-off signing, apart from any duty signer's
+  records;
+- `one_off_rho.json`: ρ of every one-off leaf, `{"0x<pubkey>": {"<leaf>": "0x<rho>"}}`. The first t operators
+  broadcast their round-1 parts of every one-off leaf of every key (`/charon/dkg/tlxmss/one_off_round1`, a fixed
+  quorum, a round-1 context of the definition hash, key and leaf), and every operator combines and writes them through
+  `tlxmss_signer_write_one_off_rho`, which checks each value against its commitment. ρ is no key material, but with it
+  a quorum's round 2 signs, so only the one-off region gets it;
+- `one_off_records/<operator>/charon-one-off.json`: the sidecar that binds the records to the lock hash and fork
+  version (the tlxmss record has no chain field) and keeps the message signed at each one-off leaf. It is written once
+  the lock is signed.
+
+A lock records who made each key in `origin`: empty for a ceremony, `dealer` for a trusted dealer's keys. `ReadLock`
+takes the expected mode (`ImportDKG` or `ImportDealer`) and refuses the other origin, and `LockValidator.Pin` passes
+the origin to tlxmss, which refuses a dealer's keystore under a ceremony's pin and the other way round.
+
 ## Files
 
+- `oneoffs.go`: the one-off records, the precomputed round 1 and the sidecar.
 - `config.go`, `run.go`: the command, definition/lock loading, p2p setup and the ceremony loop (one ceremony per
   validator, sequentially).
 - `sync.go`: the dkg/sync session of the run.

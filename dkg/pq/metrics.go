@@ -17,6 +17,7 @@ const (
 	reasonExport   = "export"
 	reasonLock     = "lock_mismatch"
 	reasonErasure  = "erasure"
+	reasonOneOffs  = "one_offs"
 )
 
 var (

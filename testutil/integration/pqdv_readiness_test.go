@@ -1104,7 +1104,7 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 				require.True(t, c.at.Before(deadline), "slot %d validator %d node %d combined %s after the deadline", slot, d.ValidatorIndex, i, c.at.Sub(deadline))
 				require.Equal(t, leaf, c.leaf)
 				require.True(t, pqdv.Verify(v.xmss, pqdv.PadRoot(c.root), c.sig[:]), "slot %d validator %d node %d", slot, d.ValidatorIndex, i)
-				require.Equal(t, c.leaf, binary.LittleEndian.Uint32(c.sig[:4]))
+				require.Equal(t, c.leaf, binary.BigEndian.Uint32(c.sig[:4]))
 
 				if sig == nil {
 					sig = &c.sig

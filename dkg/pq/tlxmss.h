@@ -64,9 +64,10 @@ extern "C" {
  *              records of this share that exist, makes the missing ones, and marks every partition that is not
  *              exhausted pending, durably, before it returns. A pending partition refuses round 1 and round 2
  *              (TLXMSS_REFUSED) until tlxmss_signer_raise_floor installs its fence: for the attestation partition the
- *              leaf of the startup epoch + 2, for a counter partition its accepted recovery cursor, which may be its
- *              exclusive end (the partition is then exhausted). A damaged or foreign record is refused here too: move
- *              it aside.
+ *              leaf of epoch F = U + k + 1, U the epoch of the first trusted upper bound on the time at boot and k
+ *              the epochs of lookahead: C + 3 for the boot epoch C at k = 1 (U = C + 1). The caller computes it. For a
+ *              counter partition the fence is its accepted recovery cursor, which may be its exclusive end (the
+ *              partition is then exhausted). A damaged or foreign record is refused here too: move it aside.
  * The partitions of the records are the ranges of the key split at the regions of the layouts (the one-offs, the
  * attestation region, each counter class: tlxmss_signer_partitions), whatever the canonical ranges merge.
  * A byte-identical restore of old records cannot be told from current ones by the files alone: any restore of the
@@ -75,9 +76,9 @@ extern "C" {
 #define TLXMSS_OPEN_RESUME 2
 #define TLXMSS_OPEN_RECOVER 3
 
-/* The sizes of leanXMSS at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80) and of the PRAWNS parts. A test of the crate checks
+/* The sizes of leanXMSS at leanVM bindings-v0.26.0 (N = 20, V = 80) and of the PRAWNS parts. A test of the crate checks
  * them against the Rust constants. */
-#define TLXMSS_PUBLIC_KEY_SIZE 40 /* root || P */
+#define TLXMSS_PUBLIC_KEY_SIZE 40 /* P || root */
 #define TLXMSS_MESSAGE_SIZE 40    /* the signed root */
 #define TLXMSS_VALUE_SIZE 20      /* N: a round-1 share, rho, and each chain value of a round-2 share */
 #define TLXMSS_CONTEXT_SIZE 32    /* the context of a round-1 share */
@@ -110,7 +111,13 @@ typedef struct TlxmssPin {
     uint32_t operators;
     const TlxmssRange *ranges;
     size_t range_count;
+    uint32_t origin; /* who made the key, as the lock records it: TLXMSS_ORIGIN_DKG (0) or TLXMSS_ORIGIN_DEALER */
 } TlxmssPin;
+
+/* The origin of a key. A keystore of a dealer (keystore field "origin": "dealer") opens only under a pin of
+ * TLXMSS_ORIGIN_DEALER, and a key ceremony's only under TLXMSS_ORIGIN_DKG; the unpinned opens expect a key ceremony's. */
+#define TLXMSS_ORIGIN_DKG 0
+#define TLXMSS_ORIGIN_DEALER 1
 
 /* Opens a key share without a pin: for ceremony tooling that checks its own output before a lock exists. A validator
  * client imports with tlxmss_signer_open_pinned. `mode` is a TLXMSS_OPEN_*. */
@@ -210,6 +217,48 @@ int tlxmss_signer_guard_state(const TlxmssSigner *signer, uint32_t leaf, TlxmssG
  * TLXMSS_BUFFER if `cap` is too small, with `*len` set. */
 int tlxmss_signer_partitions(const TlxmssSigner *signer, TlxmssRange *partitions, size_t cap, size_t *len, char *err,
                              size_t err_len);
+
+/* EIP-8559 (ethereum/EIPs PR #12926), the interchange of the used leaves of a leanXMSS key. tlxmss knows no chain:
+ * the caller gives the 32-byte genesis_validators_root. The file has no per-leaf roots, so an import closes its leaves
+ * and cannot re-serve an identical signature at one of them. Call both only while the signer signs nothing.
+ *
+ * The export writes the file (UTF-8 JSON, no NUL) of the key's used leaves to `json`: every leaf below each window, the
+ * used leaves of the windows, the last signed leaves, and a pending or exhausted partition whole; empty signed_blocks
+ * and signed_attestations, which the records do not hold. `*json_len` gets its length, also with TLXMSS_BUFFER when
+ * `json_cap` is too small. */
+int tlxmss_signer_export_8559(const TlxmssSigner *signer, const uint8_t genesis_validators_root[32], uint8_t *json,
+                              size_t json_cap, size_t *json_len, char *err, size_t err_len);
+
+/* The import is a union with the records: every partition that is not exhausted becomes TLXMSS_GUARD_PENDING, durably
+ * (recovery level 1, as TLXMSS_OPEN_RECOVER), until tlxmss_signer_raise_floor installs its fence. A duty partition gets
+ * its floor past the highest imported leaf in it; the one-off region gets exactly the imported leaves marked used, so
+ * leaves 0 and 2 leave the preregistration at leaf 1 open; no leaf is reopened. It sets level 1 whatever the open mode, so open
+ * existing records with TLXMSS_OPEN_RESUME: an open with TLXMSS_OPEN_RECOVER already marks them pending, even when
+ * the file is then refused. TLXMSS_INVALID for a file that does not parse; TLXMSS_REFUSED for another
+ * interchange_format_version, genesis_validators_root, or a file with no item of the key (nothing changes then). `*blocks` and `*attestations`, if not NULL, get the counts of the key's signed_blocks and
+ * signed_attestations, which the records do not hold: import them into the validator client's slashing protection. */
+int tlxmss_signer_import_8559(const TlxmssSigner *signer, const uint8_t genesis_validators_root[32], const uint8_t *json,
+                              size_t json_len, size_t *blocks, size_t *attestations, char *err, size_t err_len);
+
+/* The one-off leaves after a key ceremony, so it leaves the files of a trusted dealer (see tlxmss_deal): the host
+ * provisions each share's records (TLXMSS_OPEN_PROVISION in "one_off_records/"), runs a round 1 of a quorum for each
+ * one-off leaf over its transport (tlxmss_round1_share, tlxmss_combine_round1, under a context that names this step),
+ * and writes the values with tlxmss_signer_write_one_off_rho to "one_off_rho.json".
+ *
+ * tlxmss_signer_one_off_leaves gives the leaves of the one-off region of the key's layout that the key covers,
+ * ascending: `*len` gets their count, `leaves` of `cap` entries gets them, TLXMSS_BUFFER if `cap` is too small (with
+ * `*len` set). None for a key whose keystore names no layout. */
+int tlxmss_signer_one_off_leaves(const TlxmssSigner *signer, uint32_t *leaves, size_t cap, size_t *len, char *err,
+                                 size_t err_len);
+
+/* Writes rho of the one-off leaves to the new file `path` (UTF-8 C string) in the format of a deal,
+ * {"0x<pubkey>": {"<leaf>": "0x<rho>"}}: `count` leaves in `leaves`, exactly those of tlxmss_signer_one_off_leaves in
+ * order, and TLXMSS_VALUE_SIZE bytes each in `rhos`. Each value is checked against its commitment (a signer without
+ * the cache needs the leaf's proof first) before anything is written. TLXMSS_REFUSED for a key without one-off
+ * leaves, TLXMSS_INVALID for other leaves, TLXMSS_FAILED for a value that does not open its commitment or a failed
+ * write (an existing file too). */
+int tlxmss_signer_write_one_off_rho(const TlxmssSigner *signer, const uint32_t *leaves, const uint8_t *rhos,
+                                    size_t count, const char *path, char *err, size_t err_len);
 
 /* Waits for the calls in flight, then drops the key share and releases the records (see "Handle lifetimes"). */
 void tlxmss_signer_free(TlxmssSigner *signer);
@@ -435,6 +484,50 @@ int tlxmss_dkg_export_layout(const char *dir, const uint8_t *password, size_t pa
  * exist; TLXMSS_ERASURE with every failure (files that may still hold secrets) otherwise; TLXMSS_INVALID, touching
  * nothing, for a directory that holds anything a ceremony does not write. Safe to call again. */
 int tlxmss_dkg_cleanup_staging(const char *staging_dir, char *err, size_t err_len);
+
+/*
+ * A trusted dealer (src/dealer.rs, src/ffi/deal.rs): one call makes one validator key alone and writes, for each
+ * operator, the artifacts of a key ceremony and its export (the keystore, encrypted under the operator's password,
+ * and the cache, the same bytes at every operator), plus the provisioned leaf records ("one_off_records/"), the round-1
+ * values rho of the layout's one-off region ("one_off_rho.json", {"0x<pubkey>": {"<leaf>": "0x<rho>"}}, each checked
+ * against its commitment) and a public manifest ("deal.json"). The keystores carry "origin": "dealer": open them
+ * only with TLXMSS_ORIGIN_DEALER in the pin. A dealer sees every secret and can sign alone for as long as it keeps
+ * them: use it for disposable keys, or where the dealer is trusted. The seed comes from the operating system and is
+ * zeroized; nothing secret but the keystores is written.
+ */
+typedef struct TlxmssDealSpec {
+    uint32_t threshold;
+    uint32_t operators;
+    const TlxmssRange *ranges; /* the leaves, as for tlxmss_dkg_new_ranges */
+    size_t range_count;
+    const char *layout;        /* the keystores' layout, e.g. "orbit-v0", or null for none */
+    uint64_t anchor_epoch;     /* the layout's parameters for the manifest, if lifetime_epochs is not 0 */
+    uint64_t start_epoch;
+    uint64_t lifetime_epochs;
+    const char *role;          /* "core" or "orbit" for orbit-v0, or null */
+    uint32_t has_vrf;          /* 1 for a VRF tree over vrf_first_slot..=vrf_last_slot, 0 for none */
+    uint32_t vrf_first_slot;
+    uint32_t vrf_last_slot;
+    uint32_t kdf;              /* TLXMSS_KDF_*, with kdf_param (0 for the default) */
+    uint32_t kdf_param;
+} TlxmssDealSpec;
+
+typedef struct TlxmssDealResult {
+    uint8_t public_key[TLXMSS_PUBLIC_KEY_SIZE];
+    uint8_t cache_sha256[32];
+    uint8_t cache_root[TLXMSS_CACHE_ROOT_SIZE];
+    uint64_t cache_size;
+    uint32_t has_vrf_root;
+    uint8_t vrf_root[TLXMSS_VRF_ROOT_SIZE];
+    uint8_t deal_id[16];
+    uint32_t one_off_leaves; /* the one-off leaves whose rho the dealer wrote */
+} TlxmssDealResult;
+
+/* Deals one key to `count` operators: output_dirs[i] (new or empty) gets operator i's files, its keystore under the
+ * password (passwords[i], password_lens[i] bytes, UTF-8). TLXMSS_INVALID for a bad argument, TLXMSS_FAILED if the deal
+ * refuses (shape, layout, output directory) or a write fails; a failed deal can leave files behind. */
+int tlxmss_deal(const TlxmssDealSpec *spec, const char *const *output_dirs, const uint8_t *const *passwords,
+                const size_t *password_lens, size_t count, TlxmssDealResult *result, char *err, size_t err_len);
 
 #ifdef __cplusplus
 }

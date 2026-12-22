@@ -11,7 +11,10 @@ import (
 	"slices"
 	"strings"
 
+	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
+
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/k1util"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
@@ -23,7 +26,8 @@ const (
 	// cluster package accepts, so charon run and the normal lock loading paths refuse a PQ lock.
 	lockVersion = "v2.0.0"
 	// scheme is the PQ signature scheme id: the scheme of the tlxmss keystores and caches (format v0, leanXMSS at
-	// leanVM bindings-v0.24.0-beta.1, parameter set leanXMSS:h32w4T160).
+	// leanVM bindings-v0.26.0, the lean-xmss format: key P || root, big-endian leaf index, context leanXMSS:160-v1,
+	// cache parameter set leanXMSS:160-v1:h32w4T160).
 	scheme = "leanxmss-threshold-prawns-v0"
 )
 
@@ -64,7 +68,14 @@ type LockValidator struct {
 	// derived by each node from its own fully verified cache and signed by every node in the lock hash. A VC that
 	// never opens the cache verifies each leaf's commitment by proof against it.
 	CacheRoot string `json:"cache_root"`
+	// Origin is who made the key: empty for a key ceremony, "dealer" for a trusted dealer (charon create cluster --pq
+	// --dealer). It is covered by the lock hash and the node signatures, and every open pins it: tlxmss refuses a
+	// dealer's keystore under a ceremony's pin and the other way round.
+	Origin string `json:"origin,omitempty"`
 }
+
+// OriginDealer is LockValidator.Origin of a key of a trusted dealer.
+const OriginDealer = "dealer"
 
 // LeafRange is an inclusive range of leaves (one-time keys) of a validator key.
 type LeafRange = dvlayout.Range
@@ -288,31 +299,108 @@ func readLock(path string) (Lock, error) {
 }
 
 // ImportMode is how the importer expects a PQ cluster lock to have been made. There is no inference from the lock
-// itself: a lock stripped of its signatures must not pass for one made another way.
+// itself: a lock stripped of its signatures must not pass for one made another way, and a dealer's lock never passes
+// for a ceremony's.
 type ImportMode int
 
 const (
-	// ImportDKG expects a lock of a completed DKG, signed by every operator over its lock hash. It is the default of
-	// every caller.
+	// ImportDKG expects a lock of a completed DKG, signed by every operator over its lock hash, whose keys are all of
+	// the ceremony (no origin). It is the default of every caller.
 	ImportDKG ImportMode = iota + 1
-	// ImportDealer expects a dealer-made lock. It is refused: a dealer lock needs an authenticated origin (a dealer
-	// identity and authorization bound to the lock hash), which this lock format does not carry yet.
+	// ImportDealer expects a lock of a trusted dealer (charon create cluster --pq --dealer): every key's origin is
+	// "dealer", inside the lock hash and the operator signatures. The dealer made the operators' keys too, so the
+	// signatures show the lock is the dealer's, not that the operators agreed: callers take it only behind an explicit
+	// --dealer.
 	ImportDealer
 )
 
-// ReadLock reads a PQ cluster lock made as mode expects and verifies it. Under ImportDKG it needs the lock hash and a
-// valid signature of every operator over it, so a failed ceremony's unsigned lock, or a signed lock with its
-// signatures removed, is refused. ImportDealer is refused. Import a key only with the pin of a lock read this way
-// (LockValidator.Pin).
+// ReadLock reads a PQ cluster lock made as mode expects and verifies it. It needs the lock hash and a valid signature
+// of every operator over it, so a failed ceremony's unsigned lock, or a signed lock with its signatures removed, is
+// refused. Under ImportDKG a lock with a dealer's key is refused, under ImportDealer a lock with any other key. Import
+// a key only with the pin of a lock read this way (LockValidator.Pin), which carries its origin to tlxmss.
 func ReadLock(path string, mode ImportMode) (Lock, error) {
+	var want string
+
 	switch mode {
 	case ImportDKG:
-		return readLock(path)
 	case ImportDealer:
-		return Lock{}, errors.New("dealer-made PQ locks are not supported: their origin is not authenticated")
+		want = OriginDealer
 	default:
 		return Lock{}, errors.New("PQ lock import needs an explicit mode", z.Int("mode", int(mode)))
 	}
+
+	lock, err := readLock(path)
+	if err != nil {
+		return Lock{}, err
+	}
+
+	for _, val := range lock.Validators {
+		switch {
+		case val.Origin == want:
+		case val.Origin == OriginDealer:
+			return Lock{}, errors.New("the PQ lock's keys were made by a trusted dealer, who saw every secret: give --dealer to accept them",
+				z.Str("xmss_pubkey", val.XMSSPubKey))
+		case mode == ImportDealer:
+			return Lock{}, errors.New("the PQ lock's keys were made by a key ceremony, not a dealer: drop --dealer",
+				z.Str("xmss_pubkey", val.XMSSPubKey), z.Str("origin", val.Origin))
+		default:
+			return Lock{}, errors.New("unknown key origin in PQ lock", z.Str("origin", val.Origin))
+		}
+	}
+
+	return lock, nil
+}
+
+// ImportModeOf returns the import mode of the --dealer flag of an import or run path.
+func ImportModeOf(dealer bool) ImportMode {
+	if dealer {
+		return ImportDealer
+	}
+
+	return ImportDKG
+}
+
+// NewDealerLock returns the lock of a trusted dealer's keys, each of origin "dealer", signed by every operator key
+// (the dealer made them all), in operator order.
+func NewDealerLock(def cluster.Definition, vals []LockValidator, keys []*k1.PrivateKey) (Lock, error) {
+	if len(keys) != len(def.Operators) {
+		return Lock{}, errors.New("a dealer lock needs every operator's key")
+	}
+
+	vals = slices.Clone(vals)
+	for i := range vals {
+		vals[i].Origin = OriginDealer
+	}
+
+	lock, err := newLock(def, vals)
+	if err != nil {
+		return Lock{}, err
+	}
+
+	hash, err := hashLock(lock)
+	if err != nil {
+		return Lock{}, err
+	}
+
+	sigs := make([][]byte, 0, len(keys))
+
+	for _, key := range keys {
+		sig, err := k1util.Sign(key, hash[:])
+		if err != nil {
+			return Lock{}, errors.Wrap(err, "sign dealer lock")
+		}
+
+		sigs = append(sigs, sig)
+	}
+
+	lock = setNodeSigs(lock, sigs)
+
+	return lock, verifyLock(lock)
+}
+
+// WriteLock writes a PQ lock, read-only, to a new file.
+func WriteLock(path string, lock Lock) error {
+	return writeLock(path, lock)
 }
 
 // mismatchReport is the diagnostic file of a ceremony whose lock differs from a peer's. It holds the unsigned lock
@@ -367,6 +455,17 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		return pqdv.Pin{}, errors.New("lock validator without leaves")
 	}
 
+	var origin pqdv.Origin
+
+	switch v.Origin {
+	case "":
+		origin = pqdv.OriginDKG
+	case OriginDealer:
+		origin = pqdv.OriginDealer
+	default:
+		return pqdv.Pin{}, errors.New("unknown key origin in lock", z.Str("origin", v.Origin))
+	}
+
 	return pqdv.Pin{
 		PublicKey:   [pqdv.PublicKeySize]byte(pubkey),
 		CacheSHA256: [32]byte(sum),
@@ -377,5 +476,6 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		Layout:      v.Layout,
 		Role:        v.Role,
 		AnchorEpoch: v.AnchorEpoch,
+		Origin:      origin,
 	}, nil
 }

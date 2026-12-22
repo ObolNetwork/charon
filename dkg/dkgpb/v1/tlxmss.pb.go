@@ -213,6 +213,125 @@ func (x *TlxmssTestResult) GetDurationNanos() int64 {
 	return 0
 }
 
+// TlxmssOneOffRound1 is broadcast (via bcast) after the key ceremonies by each operator of the round-1 quorum of the
+// one-off leaves: its round-1 parts for every validator, from which every operator combines the precomputed rho of
+// its one_off_rho.json.
+type TlxmssOneOffRound1 struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	PeerIndex uint32                 `protobuf:"varint,1,opt,name=peer_index,json=peerIndex,proto3" json:"peer_index,omitempty"`
+	// validators holds one entry per validator with one-off leaves, in validator order.
+	Validators    []*TlxmssOneOffParts `protobuf:"bytes,2,rep,name=validators,proto3" json:"validators,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TlxmssOneOffRound1) Reset() {
+	*x = TlxmssOneOffRound1{}
+	mi := &file_dkg_dkgpb_v1_tlxmss_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TlxmssOneOffRound1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TlxmssOneOffRound1) ProtoMessage() {}
+
+func (x *TlxmssOneOffRound1) ProtoReflect() protoreflect.Message {
+	mi := &file_dkg_dkgpb_v1_tlxmss_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TlxmssOneOffRound1.ProtoReflect.Descriptor instead.
+func (*TlxmssOneOffRound1) Descriptor() ([]byte, []int) {
+	return file_dkg_dkgpb_v1_tlxmss_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *TlxmssOneOffRound1) GetPeerIndex() uint32 {
+	if x != nil {
+		return x.PeerIndex
+	}
+	return 0
+}
+
+func (x *TlxmssOneOffRound1) GetValidators() []*TlxmssOneOffParts {
+	if x != nil {
+		return x.Validators
+	}
+	return nil
+}
+
+// TlxmssOneOffParts are an operator's round-1 parts of the one-off leaves of one validator key.
+type TlxmssOneOffParts struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	XmssPubkey []byte                 `protobuf:"bytes,1,opt,name=xmss_pubkey,json=xmssPubkey,proto3" json:"xmss_pubkey,omitempty"`
+	// leaves are the key's one-off leaves, ascending.
+	Leaves []uint32 `protobuf:"varint,2,rep,packed,name=leaves,proto3" json:"leaves,omitempty"`
+	// shares holds the 20-byte round-1 part of each leaf, in the order of leaves.
+	Shares        []byte `protobuf:"bytes,3,opt,name=shares,proto3" json:"shares,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TlxmssOneOffParts) Reset() {
+	*x = TlxmssOneOffParts{}
+	mi := &file_dkg_dkgpb_v1_tlxmss_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TlxmssOneOffParts) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TlxmssOneOffParts) ProtoMessage() {}
+
+func (x *TlxmssOneOffParts) ProtoReflect() protoreflect.Message {
+	mi := &file_dkg_dkgpb_v1_tlxmss_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TlxmssOneOffParts.ProtoReflect.Descriptor instead.
+func (*TlxmssOneOffParts) Descriptor() ([]byte, []int) {
+	return file_dkg_dkgpb_v1_tlxmss_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *TlxmssOneOffParts) GetXmssPubkey() []byte {
+	if x != nil {
+		return x.XmssPubkey
+	}
+	return nil
+}
+
+func (x *TlxmssOneOffParts) GetLeaves() []uint32 {
+	if x != nil {
+		return x.Leaves
+	}
+	return nil
+}
+
+func (x *TlxmssOneOffParts) GetShares() []byte {
+	if x != nil {
+		return x.Shares
+	}
+	return nil
+}
+
 var File_dkg_dkgpb_v1_tlxmss_proto protoreflect.FileDescriptor
 
 const file_dkg_dkgpb_v1_tlxmss_proto_rawDesc = "" +
@@ -230,7 +349,18 @@ const file_dkg_dkgpb_v1_tlxmss_proto_rawDesc = "" +
 	"peer_index\x18\x03 \x01(\rR\tpeerIndex\"O\n" +
 	"\x10TlxmssTestResult\x12\x14\n" +
 	"\x05bytes\x18\x01 \x01(\x04R\x05bytes\x12%\n" +
-	"\x0eduration_nanos\x18\x02 \x01(\x03R\rdurationNanosB,Z*github.com/obolnetwork/charon/dkg/dkgpb/v1b\x06proto3"
+	"\x0eduration_nanos\x18\x02 \x01(\x03R\rdurationNanos\"t\n" +
+	"\x12TlxmssOneOffRound1\x12\x1d\n" +
+	"\n" +
+	"peer_index\x18\x01 \x01(\rR\tpeerIndex\x12?\n" +
+	"\n" +
+	"validators\x18\x02 \x03(\v2\x1f.dkg.dkgpb.v1.TlxmssOneOffPartsR\n" +
+	"validators\"d\n" +
+	"\x11TlxmssOneOffParts\x12\x1f\n" +
+	"\vxmss_pubkey\x18\x01 \x01(\fR\n" +
+	"xmssPubkey\x12\x16\n" +
+	"\x06leaves\x18\x02 \x03(\rR\x06leaves\x12\x16\n" +
+	"\x06shares\x18\x03 \x01(\fR\x06sharesB,Z*github.com/obolnetwork/charon/dkg/dkgpb/v1b\x06proto3"
 
 var (
 	file_dkg_dkgpb_v1_tlxmss_proto_rawDescOnce sync.Once
@@ -244,18 +374,21 @@ func file_dkg_dkgpb_v1_tlxmss_proto_rawDescGZIP() []byte {
 	return file_dkg_dkgpb_v1_tlxmss_proto_rawDescData
 }
 
-var file_dkg_dkgpb_v1_tlxmss_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_dkg_dkgpb_v1_tlxmss_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_dkg_dkgpb_v1_tlxmss_proto_goTypes = []any{
-	(*TlxmssFrame)(nil),      // 0: dkg.dkgpb.v1.TlxmssFrame
-	(*TlxmssLockSig)(nil),    // 1: dkg.dkgpb.v1.TlxmssLockSig
-	(*TlxmssTestResult)(nil), // 2: dkg.dkgpb.v1.TlxmssTestResult
+	(*TlxmssFrame)(nil),        // 0: dkg.dkgpb.v1.TlxmssFrame
+	(*TlxmssLockSig)(nil),      // 1: dkg.dkgpb.v1.TlxmssLockSig
+	(*TlxmssTestResult)(nil),   // 2: dkg.dkgpb.v1.TlxmssTestResult
+	(*TlxmssOneOffRound1)(nil), // 3: dkg.dkgpb.v1.TlxmssOneOffRound1
+	(*TlxmssOneOffParts)(nil),  // 4: dkg.dkgpb.v1.TlxmssOneOffParts
 }
 var file_dkg_dkgpb_v1_tlxmss_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	4, // 0: dkg.dkgpb.v1.TlxmssOneOffRound1.validators:type_name -> dkg.dkgpb.v1.TlxmssOneOffParts
+	1, // [1:1] is the sub-list for method output_type
+	1, // [1:1] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_dkg_dkgpb_v1_tlxmss_proto_init() }
@@ -269,7 +402,7 @@ func file_dkg_dkgpb_v1_tlxmss_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_dkg_dkgpb_v1_tlxmss_proto_rawDesc), len(file_dkg_dkgpb_v1_tlxmss_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

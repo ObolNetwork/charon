@@ -33,3 +33,21 @@ message TlxmssTestResult {
   // duration_nanos is the time from the first to the last received frame.
   int64 duration_nanos = 2;
 }
+
+// TlxmssOneOffRound1 is broadcast (via bcast) after the key ceremonies by each operator of the round-1 quorum of the
+// one-off leaves: its round-1 parts for every validator, from which every operator combines the precomputed rho of
+// its one_off_rho.json.
+message TlxmssOneOffRound1 {
+  uint32 peer_index = 1;
+  // validators holds one entry per validator with one-off leaves, in validator order.
+  repeated TlxmssOneOffParts validators = 2;
+}
+
+// TlxmssOneOffParts are an operator's round-1 parts of the one-off leaves of one validator key.
+message TlxmssOneOffParts {
+  bytes xmss_pubkey = 1;
+  // leaves are the key's one-off leaves, ascending.
+  repeated uint32 leaves = 2;
+  // shares holds the 20-byte round-1 part of each leaf, in the order of leaves.
+  bytes shares = 3;
+}

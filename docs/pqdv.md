@@ -33,7 +33,7 @@ on ethresear.ch.
 | `charon alpha pq dkg`: dealerless ceremony over charon's p2p, from a cluster definition or lock | works |
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
 | Deterministic leaf layouts `gasper-v0` and `orbit-v0` (core or orbit role) in `eth2util/dvlayout`, `--pq-layout`, `--pq-role` | works; signing uses the epoch-indexed attestation leaves (gasper-v0, orbit-v0 core) |
-| leanXMSS at leanVM bindings-v0.24.0-beta.1 (`pq-orbit` eda0e51e): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
+| leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
 | Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process with mock VCs |
@@ -41,7 +41,9 @@ on ethresear.ch.
 | Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
-| One-off ceremonies and cold signing: `charon deposit sign`, `fetch`, `prepare`, `combine` | designed, not built |
+| One-off files at key generation: each share's one-off records provisioned (`one_off_records/<operator>/`), the round 1 of every one-off leaf precomputed among the first t operators (`one_off_rho.json`, tlxmss's dealer format), and a sidecar binding the records to the lock and its chain (`charon-one-off.json`) | works |
+| Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works; the dealer itself (`charon create cluster --pq --dealer`) is on `oisin/pq-deposit` |
+| One-off ceremonies and cold signing: `charon deposit sign`, `fetch`, `prepare`, `combine` | on `oisin/pq-deposit` |
 | Leaf-record interchange as EIP-8559 files | designed, not built |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
@@ -73,11 +75,12 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 
    Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
    just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
-2. **Signature parameters.** Done for leanVM bindings-v0.24.0-beta.1 (bf2fbc09, 160-bit leanXMSS, `N = 20`, `V = 80`,
-   `leanXMSS:h32w4T160`, keystore and cache scheme `leanxmss-threshold-prawns-v0`), which does not interoperate with
-   bindings-v0.23.0. A leanXMSS signature carries its leaf index as 4 bytes little-endian (lean-xmss #50), and the
-   EIP-8483 contract (sys-asm#62 at bc5fa024, `verify(bytes20,bytes20,bytes32,bytes8,bytes)`) takes the signature as
-   produced, so registration tooling passes a proof of possession through with no re-encode. The formats stay v0,
+2. **Signature parameters.** Done for leanVM bindings-v0.26.0 (5693a0f, spec pin lean-xmss 3b90ffe, 160-bit
+   leanXMSS, `N = 20`, `V = 80`, keystore and cache scheme `leanxmss-threshold-prawns-v0`): the format of
+   ethereum/lean-xmss and of the EIP-8483 contracts of sys-asm#62 (merged at f5e68060). The key is `P ‖ root`, the
+   leaf index is 4 bytes big-endian at the start of the signature, the signed context is `leanXMSS:160-v1`, and the
+   cache's parameter set is `leanXMSS:160-v1:h32w4T160` (cache header `105 + 16r` bytes), so a cache of the 0.24
+   format is refused. Sizes are those of 0.24. Registration tooling passes a signature through as produced. The formats stay v0,
    without migrations, until a key runs on a public devnet; a later pin changes them again.
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
@@ -101,8 +104,16 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    for EIP-8483, `deposit_registrations/deposit_registration_data-<timestamp>.json` for EIP-8205), plus an EIP-8559
    file per share for the leaves signed. By default `deposit sign` requires each share's one-off leaf record next to
    its key, matching the key and chain, and refuses while a running duty signer holds the records directory; a loudly
-   named developer override lifts these checks. Round 1 for the one-off leaves runs at key generation and is stored
-   with the cluster files, so cold signing is a single pass.
+   named developer override lifts these checks.
+
+   Done on this branch: the key ceremony leaves the same one-off files as tlxmss's trusted dealer. After the
+   ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/`, the
+   first t operators broadcast their round-1 parts of every one-off leaf (a fixed quorum, under a context of the
+   definition, key and leaf), and every operator combines and writes `validator_N/one_off_rho.json` through tlxmss,
+   which checks each ρ against its commitment. Once the lock is signed, a sidecar `charon-one-off.json` binds the
+   records to the lock hash and fork version. A fresh key's first one-off then needs no override, and cold signing is
+   a single pass. This needs tlxmss `dkg-one-offs` (`tlxmss_signer_one_off_leaves`,
+   `tlxmss_signer_write_one_off_rho`).
    
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.

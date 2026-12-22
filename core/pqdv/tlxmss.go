@@ -83,6 +83,11 @@ func cpin(pin Pin) (C.TlxmssPin, []C.TlxmssRange) {
 	p.operators = C.uint32_t(pin.Operators)
 	p.range_count = C.size_t(len(ranges))
 
+	p.origin = C.TLXMSS_ORIGIN_DKG
+	if pin.Origin == OriginDealer {
+		p.origin = C.TLXMSS_ORIGIN_DEALER
+	}
+
 	return p, ranges
 }
 
@@ -315,6 +320,55 @@ func (s *Signer) Partitions() ([]dvlayout.Range, error) {
 	}
 
 	return resp, nil
+}
+
+// OneOffLeaves returns the leaves of the one-off region of the key's layout that the key covers, ascending; none for a
+// key whose keystore names no layout.
+func (s *Signer) OneOffLeaves() ([]uint32, error) {
+	var (
+		leaves = make([]C.uint32_t, 256) // the largest one-off region: gasper-v0's 256 leaves
+		count  C.size_t
+		buf    = make([]byte, errLen)
+	)
+
+	if code := C.tlxmss_signer_one_off_leaves(s.h, &leaves[0], C.size_t(len(leaves)), &count, cbuf(buf), errLen); code != C.TLXMSS_OK {
+		return nil, ffiError(code, buf)
+	}
+
+	resp := make([]uint32, 0, int(count))
+	for _, l := range leaves[:count] {
+		resp = append(resp, uint32(l))
+	}
+
+	return resp, nil
+}
+
+// WriteOneOffRho writes rho of the one-off leaves (exactly OneOffLeaves, in order) to the new file path in the format
+// of a trusted dealer's one_off_rho.json. tlxmss checks each value against its commitment before writing anything.
+func (s *Signer) WriteOneOffRho(leaves []uint32, rhos [][ShareSize]byte, path string) error {
+	if len(leaves) == 0 || len(leaves) != len(rhos) {
+		return errors.New("one-off leaves and values differ in count")
+	}
+
+	var (
+		cleaves = make([]C.uint32_t, 0, len(leaves))
+		flat    = flattenRound1(rhos)
+		buf     = make([]byte, errLen)
+		cpath   = C.CString(path)
+	)
+	defer C.free(unsafe.Pointer(cpath))
+
+	for _, l := range leaves {
+		cleaves = append(cleaves, C.uint32_t(l))
+	}
+
+	code := C.tlxmss_signer_write_one_off_rho(s.h, unsafe.SliceData(cleaves), (*C.uint8_t)(&flat[0]), C.size_t(len(leaves)),
+		cpath, cbuf(buf), errLen)
+	if code != C.TLXMSS_OK {
+		return ffiError(code, buf)
+	}
+
+	return nil
 }
 
 // Round1Share returns this operator's round-1 share of rho at leaf for the quorum, masked under the context.

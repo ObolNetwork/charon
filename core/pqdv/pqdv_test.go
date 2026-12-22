@@ -958,7 +958,7 @@ func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 		// The full leanXMSS signature verifies, and fails for another message.
 		// It is a plain 2,264-byte leanXMSS signature of the padded root, starting with its leaf.
 		require.Equal(t, 2264, pqdv.SignatureSize)
-		require.Equal(t, s.Leaf, binary.LittleEndian.Uint32(s.Signature[:4]))
+		require.Equal(t, s.Leaf, binary.BigEndian.Uint32(s.Signature[:4]))
 		require.True(t, pqdv.Verify(tc.xmss, pqdv.PadRoot(s.Root), s.Signature[:]))
 		require.False(t, pqdv.Verify(tc.xmss, [pqdv.RootSize]byte{}, s.Signature[:]))
 
@@ -1939,6 +1939,19 @@ func TestPinnedImport(t *testing.T) {
 		_, err = pqdv.OpenProvedSigner(f.keystore, f.password, t.TempDir(), pqdv.OpenProvision, pin)
 		require.ErrorContains(t, err, name, "signer without the cache")
 	}
+
+	// A ceremony's key under a dealer's pin: the origin goes to tlxmss, which refuses it.
+	dealerPin := f.pin
+	dealerPin.Origin = pqdv.OriginDealer
+
+	_, err = pqdv.OpenCombiner(f.public, f.cache, dealerPin)
+	require.ErrorContains(t, err, "not by the expected dealer", "combiner")
+
+	_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, dealerPin)
+	require.ErrorContains(t, err, "not by the expected dealer", "signer")
+
+	_, err = pqdv.OpenProvedSigner(f.keystore, f.password, t.TempDir(), pqdv.OpenProvision, dealerPin)
+	require.ErrorContains(t, err, "not by the expected dealer", "signer without the cache")
 
 	// The combiner serves the root it computed, the lock's.
 	c, err := pqdv.OpenCombiner(f.public, f.cache, f.pin)

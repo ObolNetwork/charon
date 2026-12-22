@@ -332,6 +332,10 @@ func (tlxmssEngine) CheckKeystore(keystore string, password []byte, cache string
 	return s.PublicKey, s.CacheRoot, nil
 }
 
+func (tlxmssEngine) OpenOneOffSigner(keystore string, password []byte, cache, records string, pin pqdv.Pin) (oneOffSigner, error) {
+	return pqdv.OpenSigner(keystore, password, cache, records, pqdv.OpenProvision, pin)
+}
+
 func (tlxmssEngine) Sizes(ranges []dvlayout.Range, batchSize int) (ceremonySizes, error) {
 	if len(ranges) == 0 {
 		return ceremonySizes{}, errors.New("no leaf ranges")

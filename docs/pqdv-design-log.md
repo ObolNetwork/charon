@@ -72,7 +72,7 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - Output files follow ethstaker-deposit-cli's names and contents, so tools that read its files read ours:
       `pq_registrations/pq_registration_data-<timestamp>.json` (EIP-8483 registrations and 128 B consolidation
       entries) and `deposit_registrations/deposit_registration_data-<timestamp>.json` (EIP-8205), plus an EIP-8559
-      file per share. Signatures go in as produced, with the leaf index little-endian.
+      file per share. Signatures go in as produced (since leanVM 0.26, the leaf index is big-endian).
     - By default `deposit sign` requires each share's one-off record next to its key, matching key and chain, and
       refuses while a running duty signer holds the records directory (tlxmss's single-writer lock). The one-off
       region is its own guard partition, so a cold copy is the normal way to sign. A loudly named developer override

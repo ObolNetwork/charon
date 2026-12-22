@@ -238,7 +238,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 	session := newSession(string(ProtocolID), def.DefinitionHash, paramsDigest(conf, t, n, numVals))
 
 	tr := newTransport(p2pNode, ProtocolID, self, peerIDs)
-	lockSigCaster := newLockSigs(peers, self, bcast.New(p2pNode, peerIDs, key, session))
+	bcastComp := bcast.New(p2pNode, peerIDs, key, session)
+	lockSigCaster := newLockSigs(peers, self, bcastComp)
+	oneOffCaster := newOneOffRound1s(peers, self, bcastComp)
 
 	// Snapshot the links before the p2p node shuts down.
 	defer func() { report.Peers = tr.peerReports() }()
@@ -321,6 +323,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return fail(reasonConnect, errors.Wrap(err, "wait for peers to finish"))
 	}
 
+	// Leave the one-off files of a trusted dealer: provisioned one-off records and the precomputed round 1 of the
+	// one-off leaves, so a fresh key's first one-off needs no override and a single pass on a cold machine.
+	if err := writeOneOffs(ctx, eng, oneOffCaster, def.DefinitionHash, vals, pqDir, password, self, t, lockWait); err != nil {
+		return fail(reasonOneOffs, err)
+	}
+
 	sigs, mismatch, err := lockSigCaster.exchange(ctx, key, lockHash, lockWait)
 	if err != nil {
 		return fail(reasonLock, errors.Wrap(err, "exchange lock signatures"))
@@ -347,6 +355,10 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	if err := writeLock(lockPath, lock); err != nil {
 		return err
+	}
+
+	if err := writeOneOffSidecars(lock, pqDir, self); err != nil {
+		return fail(reasonOneOffs, err)
 	}
 
 	if err := syncer.shutdown(ctx, lockWait); err != nil {

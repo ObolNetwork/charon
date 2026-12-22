@@ -20,12 +20,13 @@ const (
 	roundTripsPerBatch = 110
 	// defaultBatchSize is the tlxmss batch size: the chains of a chain batch and the keys of a commitment batch.
 	defaultBatchSize = 128
-	// chainsPerLeaf is V, the hash chains of a leanXMSS key at leanVM bindings-v0.24.0-beta.1.
+	// chainsPerLeaf is V, the hash chains of a leanXMSS key at leanVM bindings-v0.26.0 (as at 0.24.0-beta.1).
 	chainsPerLeaf = 80
 )
 
 // bytesPerLeaf are the bytes that one operator sends per leaf in a tlxmss ceremony (to all peers together), by shape,
-// at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80): at 3-of-4 the mean of the tlxmss bench (256 leaves); at 2-of-3
+// measured at leanVM bindings-v0.24.0-beta.1 (N = 20, V = 80; bindings-v0.26.0 changes no size, only the order of the
+// key, the leaf index encoding and the context): at 3-of-4 the mean of the tlxmss bench (256 leaves); at 2-of-3
 // and 3-of-5 the bindings-v0.23.0 figures (1,015,593 B measured, 1,229,322 B scaled) times 80/72, the ratio of the
 // chains, which the 3-of-4 bench matches (1.112).
 var bytesPerLeaf = map[[2]int]uint64{

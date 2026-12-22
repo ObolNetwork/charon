@@ -116,6 +116,84 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	require.NoError(t, err)
 
 	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}}, []uint32{att, rare})
+	requireOneOffFiles(t, dirs, pqLock)
+}
+
+// requireOneOffFiles checks the one-off files of the ceremony, as a trusted dealer writes them: each operator's
+// provisioned records with a sidecar bound to the lock and its chain, and the same one_off_rho.json at every operator,
+// with which a quorum signs at the proof-of-possession leaf from those records with round 2 alone.
+func requireOneOffFiles(t *testing.T, dirs []string, lock Lock) {
+	t.Helper()
+
+	for v, val := range lock.Validators {
+		pin, err := val.Pin()
+		require.NoError(t, err)
+
+		var (
+			rhoFile []byte
+			signers = make([]*pqdv.Signer, len(dirs))
+		)
+
+		for i, dir := range dirs {
+			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+			records := OneOffRecords(vdir, i)
+
+			require.FileExists(t, filepath.Join(records, "leafguard-0"))
+
+			var sc OneOffSidecar
+
+			b, err := os.ReadFile(filepath.Join(records, OneOffSidecarFile))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, &sc))
+			require.Equal(t, NewOneOffSidecar(lock, val, i), sc)
+
+			b, err = os.ReadFile(filepath.Join(vdir, OneOffRhoFile))
+			require.NoError(t, err)
+
+			if i == 0 {
+				rhoFile = b
+			}
+
+			require.Equal(t, string(rhoFile), string(b), "every operator writes the same rho")
+
+			password, err := os.ReadFile(filepath.Join(vdir, passwordName))
+			require.NoError(t, err)
+
+			s, err := pqdv.OpenSigner(filepath.Join(vdir, keystoreName), password, filepath.Join(vdir, cacheName), records, pqdv.OpenResume, pin)
+			require.NoError(t, err)
+
+			defer s.Close()
+
+			signers[i] = s
+		}
+
+		var rhos map[string]map[string]string
+		require.NoError(t, json.Unmarshal(rhoFile, &rhos))
+
+		leaves := rhos[val.XMSSPubKey]
+		require.Len(t, leaves, 256, "the gasper-v0 one-off region")
+
+		rhoBytes, err := hex.DecodeString(strings.TrimPrefix(leaves["0"], "0x"))
+		require.NoError(t, err)
+
+		var (
+			rho    = [pqdv.ShareSize]byte(rhoBytes)
+			quorum = []int{1, 2, 3}
+			msg    = pqdv.PadRoot([32]byte{0x0f, byte(v)})
+			shares [][]byte
+		)
+
+		for _, j := range quorum {
+			share, err := signers[j].Round2Shares(0, msg, quorum, rho)
+			require.NoError(t, err)
+
+			shares = append(shares, share)
+		}
+
+		sig, err := signers[1].CombineRound2(0, msg, quorum, rho, shares)
+		require.NoError(t, err)
+		require.True(t, pqdv.Verify(pin.PublicKey, msg, sig[:]))
+	}
 }
 
 // requireKeysSign loads every operator's keystore of each validator and signs one message per quorum at its own leaf.
