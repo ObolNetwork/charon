@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -38,8 +39,14 @@ func errPQOperators(operators int) error {
 // limiting it.
 type pqSpeed struct {
 	LeavesPerSecond float64
-	// BytesPerLeaf is the traffic the operator sends to all its peers together for one leaf.
+	// BytesPerLeaf is the traffic the operator sends to all its peers together for one leaf. It is measured, and it
+	// depends on the number of operators only, not on the machine. In MB, for 2 to 10 operators:
+	// 1.12, 1.12, 1.41, 1.35, 1.51, 1.46, 1.56, 1.53, 1.60.
 	BytesPerLeaf float64
+	// LeavesPerBatch and RoundsPerBatch are the leaves and the network rounds of one batch of the ceremony. The rounds
+	// of a batch follow each other, and each waits for the messages of the peers.
+	LeavesPerBatch float64
+	RoundsPerBatch int
 }
 
 type testPQConfig struct {
@@ -49,6 +56,9 @@ type testPQConfig struct {
 	LockFile       string
 	DefinitionFile string
 	Duration       time.Duration
+
+	InternetTestServersOnly    []string
+	InternetTestServersExclude []string
 }
 
 func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCategoryResult, error)) *cobra.Command {
@@ -57,7 +67,7 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	cmd := &cobra.Command{
 		Use:   pqTestCategory,
 		Short: "Run post-quantum key ceremony tests",
-		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
+		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster, and how fast its internet connection lets it. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			// Zero operators stand for no flag, so a zero from the flag is refused here.
@@ -79,15 +89,24 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL, instead of a lock file.")
 	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the key ceremony work for.")
 
+	cmd.Flags().StringSliceVar(&config.InternetTestServersOnly, "internet-test-servers-only", []string{}, "List of specific server names to be included for the internet tests, the best performing one is chosen. If not provided, closest and best performing servers are chosen automatically.")
+	cmd.Flags().StringSliceVar(&config.InternetTestServersExclude, "internet-test-servers-exclude", []string{}, "List of server names to be excluded from the tests. To be specified only if you experience issues with a server that is wrongly considered best performing.")
+
 	cmd.MarkFlagsMutuallyExclusive("operators", "definition-file", "lock-file")
 
 	return cmd
 }
 
-func supportedPQTestCases() map[testCaseName]func(int, pqSpeed) testResult {
-	return map[testCaseName]func(int, pqSpeed) testResult{
-		{name: "CeremonySpeed", order: 1}:  pqCeremonySpeedTest,
-		{name: "CeremonyUpload", order: 2}: pqCeremonyUploadTest,
+// pqTest is a test of the suite. It takes the operators of the cluster and the speed of the key ceremony work.
+type pqTest func(ctx context.Context, cfg *testPQConfig, operators int, speed pqSpeed) testResult
+
+func supportedPQTestCases() map[testCaseName]pqTest {
+	return map[testCaseName]pqTest{
+		{name: "CeremonySpeed", order: 1}:         pqCeremonySpeedTest,
+		{name: "CeremonyUpload", order: 2}:        pqCeremonyUploadTest,
+		{name: "InternetLatency", order: 3}:       pqInternetLatencyTest,
+		{name: "InternetDownloadSpeed", order: 4}: pqInternetDownloadSpeedTest,
+		{name: "InternetUploadSpeed", order: 5}:   pqInternetUploadSpeedTest,
 	}
 }
 
@@ -144,7 +163,7 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 			continue
 		}
 
-		results = append(results, testCases[t](operators, speed))
+		results = append(results, testCases[t](timeoutCtx, &cfg, operators, speed))
 	}
 
 	// No score: the speeds of a good, an average and a poor verdict are not decided yet.
@@ -248,7 +267,7 @@ func loadPQDefinitionOperators(ctx context.Context, file string) (int, error) {
 }
 
 // pqCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
-func pqCeremonySpeedTest(operators int, speed pqSpeed) testResult {
+func pqCeremonySpeedTest(_ context.Context, _ *testPQConfig, operators int, speed pqSpeed) testResult {
 	measurement := strconv.FormatFloat(speed.LeavesPerSecond, 'f', 1, 64) + " leaves/s with " +
 		strconv.Itoa(operators) + " operators"
 
@@ -256,7 +275,7 @@ func pqCeremonySpeedTest(operators int, speed pqSpeed) testResult {
 }
 
 // pqCeremonyUploadTest reports the upload speed the operator needs to sustain the speed of pqCeremonySpeedTest.
-func pqCeremonyUploadTest(_ int, speed pqSpeed) testResult {
+func pqCeremonyUploadTest(_ context.Context, _ *testPQConfig, _ int, speed pqSpeed) testResult {
 	mbps := speed.LeavesPerSecond * speed.BytesPerLeaf * 8 / 1e6
 
 	return testResult{
@@ -264,4 +283,85 @@ func pqCeremonyUploadTest(_ int, speed pqSpeed) testResult {
 		Verdict:     testVerdictOk,
 		Measurement: strconv.FormatFloat(mbps, 'f', 0, 64) + " Mb/s needed",
 	}
+}
+
+// pqInternetLatencyTest reports the internet latency and the leaves per second that it allows.
+func pqInternetLatencyTest(ctx context.Context, cfg *testPQConfig, _ int, speed pqSpeed) testResult {
+	testRes := testResult{Name: "InternetLatency"}
+
+	latency, err := measureInternetLatency(ctx, pqInternetConfig(cfg))
+	if err != nil {
+		return failedTestResult(testRes, err)
+	}
+
+	testRes.Verdict = testVerdictOk
+	testRes.Measurement = latency.Round(time.Microsecond).String() + ", " +
+		pqLeavesPerSecond(pqLatencySpeed(latency, pqBatchesInFlight(), speed))
+
+	return testRes
+}
+
+// pqInternetDownloadSpeedTest reports the internet download speed and the leaves per second that it allows.
+func pqInternetDownloadSpeedTest(ctx context.Context, cfg *testPQConfig, _ int, speed pqSpeed) testResult {
+	testRes := testResult{Name: "InternetDownloadSpeed"}
+
+	mbps, err := measureInternetDownloadSpeed(ctx, pqInternetConfig(cfg))
+	if err != nil {
+		return failedTestResult(testRes, err)
+	}
+
+	return pqBandwidthResult(testRes, mbps, speed)
+}
+
+// pqInternetUploadSpeedTest reports the internet upload speed and the leaves per second that it allows.
+func pqInternetUploadSpeedTest(ctx context.Context, cfg *testPQConfig, _ int, speed pqSpeed) testResult {
+	testRes := testResult{Name: "InternetUploadSpeed"}
+
+	mbps, err := measureInternetUploadSpeed(ctx, pqInternetConfig(cfg))
+	if err != nil {
+		return failedTestResult(testRes, err)
+	}
+
+	return pqBandwidthResult(testRes, mbps, speed)
+}
+
+// pqInternetConfig returns the config of the internet tests of the infra suite.
+func pqInternetConfig(cfg *testPQConfig) *testInfraConfig {
+	return &testInfraConfig{
+		InternetTestServersOnly:    cfg.InternetTestServersOnly,
+		InternetTestServersExclude: cfg.InternetTestServersExclude,
+	}
+}
+
+// pqBandwidthResult reports a download or an upload speed and the leaves per second that it allows.
+func pqBandwidthResult(testRes testResult, mbps float64, speed pqSpeed) testResult {
+	testRes.Verdict = testVerdictOk
+	testRes.Measurement = strconv.FormatFloat(mbps, 'f', 2, 64) + " Mb/s, " +
+		pqLeavesPerSecond(pqBandwidthSpeed(mbps, speed))
+
+	return testRes
+}
+
+// pqBandwidthSpeed returns the leaves per second that a download or an upload speed allows. The operator sends
+// BytesPerLeaf for a leaf, and it receives as much: each peer sends it the same share that it sends that peer.
+func pqBandwidthSpeed(mbps float64, speed pqSpeed) float64 {
+	return mbps * 1e6 / 8 / speed.BytesPerLeaf
+}
+
+// pqLatencySpeed returns the leaves per second that a latency allows with a number of batches in flight. Each round
+// of a batch waits for the messages of the peers, which take half of the latency, a round trip.
+func pqLatencySpeed(latency time.Duration, batches int, speed pqSpeed) float64 {
+	batchSeconds := float64(speed.RoundsPerBatch) * latency.Seconds() / 2
+
+	return float64(batches) * speed.LeavesPerBatch / batchSeconds
+}
+
+// pqBatchesInFlight returns the batches that the operator runs at the same time: two for each thread, the default
+// of tlxmss.
+func pqBatchesInFlight() int {
+	return 2 * runtime.NumCPU()
+}
+
+func pqLeavesPerSecond(leaves float64) string {
+	return strconv.FormatFloat(leaves, 'f', 1, 64) + " leaves/s"
 }
