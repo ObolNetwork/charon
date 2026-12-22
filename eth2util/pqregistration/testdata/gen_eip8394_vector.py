@@ -42,8 +42,8 @@ message = digest + bytes(8)  # leanxmss_verify(pubkey, digest + bytes(8), signat
 
 occupancy_slot = int.from_bytes(keccak256(OCCUPANCY_SLOT_DOMAIN + pubkey), "big")
 
-# A stand-in signature: leaf 1, little-endian, as the EIP's text describes the 2,264-byte encoding.
-signature = (1).to_bytes(4, "little") + b"\xaa" * 2260
+# A stand-in signature: leaf 1, big-endian, as leanXMSS encodes the leaf index since leanVM 0.25 (lean-xmss 627950c).
+signature = (1).to_bytes(4, "big") + b"\xaa" * 2260
 
 top_up_record = pubkey + amount.to_bytes(8, "little")
 

@@ -3,7 +3,8 @@
 // Package pqregistration encodes the execution layer requests that bind a post-quantum (leanXMSS) key to a validator:
 //
 //   - the EIP-8483 migration registration of an existing BLS validator, as the validator registration contract of
-//     ethereum/sys-asm#62 (bc5fa024) takes it: bls_pubkey (48) ‖ pq_data (80: xmss_pubkey (40) ‖ vrf_root (40)) ‖
+//     ethereum/sys-asm (#62 and #63, main at 38c6ece) takes it: bls_pubkey (48) ‖ pq_data (80: xmss_pubkey (40, P ‖
+//     root) ‖ vrf_root (40)) ‖
 //     sweep_threshold (2, little-endian ETH) ‖ a 2,264-byte leanXMSS proof of possession, 2,394 bytes;
 //   - the EIP-8483 consolidation (consensus-specs #5987): bls_pubkey (48) ‖ 32 zero bytes ‖ target_pubkey (48), 128
 //     bytes, with no proof of possession;
@@ -55,12 +56,15 @@ const (
 // FeeWei is the fixed fee of a request to the EIP-8483 validator registration contract (sys-asm#62 FEE, 0.0005 ETH).
 var FeeWei = big.NewInt(500_000_000_000_000)
 
-// VerifierAddress is the EIP-7997 CREATE2 address of the standalone leanXMSS verifier (ethereum/lean-xmss) that
-// sys-asm#62 STATICCALLs, derived with the placeholder salt 42: it changes once the salt is fixed.
-const VerifierAddress = "0x55A0529f56631235589839885Be55f8a40f704f8"
+// VerifierAddress is the EIP-7997 CREATE2 address of the standalone leanXMSS verifier (ethereum/lean-xmss 627950c)
+// that the sys-asm EIP-8483 contracts STATICCALL, with the salt 5845599 of sys-asm#63.
+const VerifierAddress = "0x0435CdB9d078c10dD7bf49838f916C1A260c8483"
 
-// VerifySelector is the selector of verify(bytes20,bytes20,bytes32,bytes8,bytes) on the verifier.
-var VerifySelector = [4]byte{0xfa, 0x09, 0xdd, 0x53}
+// VerifySelector is the selector of verify(bytes,bytes,bytes) on the verifier: the key, the message and the signature.
+var VerifySelector = [4]byte{0xde, 0x8f, 0x50, 0xa1}
+
+// VerifierCalldataSize is the size of the canonical ABI calldata of a verify call (sys-asm VERIFIER_CALLDATA_SIZE).
+const VerifierCalldataSize = 2596
 
 // PoPDomain is keccak256("leanXMSS registration proof of possession v1").
 var PoPDomain = [32]byte(crypto.Keccak256([]byte("leanXMSS registration proof of possession v1")))
@@ -83,13 +87,9 @@ func PoPMessage(chainID *big.Int, blsPubkey [BLSPubkeySize]byte, xmssPubkey [XMS
 	return msg, nil
 }
 
-// LeafIndex returns the leaf index that a leanXMSS signature carries, little-endian in its first 4 bytes.
+// LeafIndex returns the leaf index that a leanXMSS signature carries, big-endian in its first 4 bytes.
 func LeafIndex(sig []byte) (uint32, error) {
-	if len(sig) != SignatureSize {
-		return 0, errors.New("leanXMSS signature has the wrong size", z.Int("size", len(sig)), z.Int("expected", SignatureSize))
-	}
-
-	return binary.LittleEndian.Uint32(sig[:LeafIndexSize]), nil
+	return PinnedFormat.LeafIndex(sig)
 }
 
 // CheckSweepThreshold returns an error unless threshold is 0 (none) or whole ETH between 32 and 2048.
@@ -189,36 +189,32 @@ func DecodeRegistration(calldata []byte) (Registration, error) {
 	return r, nil
 }
 
-// VerifierCalldata returns the ABI call verify(root, P, m0, m1, sig) on the leanXMSS verifier exactly as sys-asm#62
-// encodes it (2,468 bytes): root and P are the halves of the public key, m0 and m1 the first 32 and last 8 bytes of
-// the message.
+// VerifierCalldata returns the ABI call verify(pk, message, sig) on the leanXMSS verifier exactly as the sys-asm
+// EIP-8483 contracts encode it (VerifierCalldataSize bytes for a 2,264-byte signature): canonical offsets, then the
+// 40-byte key, the 40-byte message and the signature, each length-prefixed and zero-padded to words.
 func VerifierCalldata(xmssPubkey [XMSSPubkeySize]byte, msg [MessageSize]byte, sig []byte) []byte {
-	word := func(b []byte) []byte { // left-aligned bytesN
+	uint256 := func(v int) []byte {
 		w := make([]byte, 32)
-		copy(w, b)
+		binary.BigEndian.PutUint64(w[24:], uint64(v))
 
 		return w
 	}
 
-	uint256 := func(v uint64) []byte {
-		w := make([]byte, 32)
-		binary.BigEndian.PutUint64(w[24:], v)
-
-		return w
+	// bytesArg is the ABI tail of a bytes argument: its length and its bytes, zero-padded to 32-byte words.
+	bytesArg := func(b []byte) []byte {
+		return append(append(uint256(len(b)), b...), make([]byte, (len(b)+31)/32*32-len(b))...)
 	}
 
-	padded := (len(sig) + 31) / 32 * 32
+	pk, m, s := bytesArg(xmssPubkey[:]), bytesArg(msg[:]), bytesArg(sig)
 
-	out := make([]byte, 0, 4+6*32+padded)
+	out := make([]byte, 0, 4+3*32+len(pk)+len(m)+len(s))
 	out = append(out, VerifySelector[:]...)
-	out = append(out, word(xmssPubkey[:20])...)
-	out = append(out, word(xmssPubkey[20:])...)
-	out = append(out, word(msg[:32])...)
-	out = append(out, word(msg[32:])...)
-	out = append(out, uint256(0xa0)...)
-	out = append(out, uint256(uint64(len(sig)))...)
-	out = append(out, sig...)
-	out = append(out, make([]byte, padded-len(sig))...)
+	out = append(out, uint256(3*32)...)
+	out = append(out, uint256(3*32+len(pk))...)
+	out = append(out, uint256(3*32+len(pk)+len(m))...)
+	out = append(out, pk...)
+	out = append(out, m...)
+	out = append(out, s...)
 
 	return out
 }

@@ -1,6 +1,6 @@
 """Writes ethstaker_vector.json: ethstaker-deposit-cli's EIP-8483 encodings run on the inputs of vector.json.
 
-Run from an ethstaker-deposit-cli checkout (feat/eip-8483) with its environment:
+Run from an ethstaker-deposit-cli checkout (main at 3f8ac01, py-lean-pq 0.25.0: the lean-xmss format) with its environment:
     cd <ethstaker-deposit-cli> && uv run python <this file> <dir of vector.json>
 """
 import json

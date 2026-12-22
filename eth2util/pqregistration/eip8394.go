@@ -25,9 +25,9 @@ import (
 //     exactly its amount in gwei times 10^9; there is no fee.
 //   - The contract address (CREDENTIAL_DEPOSIT_CONTRACT_ADDRESS) is TBD, and it is part of the signed message: a
 //     binding signed against a stand-in address is worthless on the real contract, and burns the key's sign-once leaf.
-//   - The EIP's text encodes the key as root ‖ P and the leaf index little-endian, the leanVM 0.24 format that charon's
-//     tlxmss pin uses; EIP-8483 on main has moved to the lean-xmss spec format (P ‖ root, big-endian index). Which one
-//     the activating fork verifies is open.
+//   - The EIP's text still describes the key as root ‖ P and the leaf index little-endian, leanVM 0.24's format.
+//     charon signs the lean-xmss format of EIP-8483 and sys-asm (P ‖ root, big-endian index), on the assumption that
+//     EIP-8394 follows it; which one the activating fork verifies is open.
 const (
 	// Eip8394RecordSize is a CredentialDepositRequest: pubkey (40) ‖ vrf_material (40) ‖ withdrawal_credentials (32) ‖
 	// sweep_threshold (8, little-endian gwei) ‖ amount (8, little-endian gwei).

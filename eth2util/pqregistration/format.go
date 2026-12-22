@@ -9,30 +9,33 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 )
 
-// Format is a leanXMSS wire format. The sizes are the same in both; the key's halves, the leaf index's byte order and
-// the signed context differ, so a signature of one format does not verify in the other.
+// Format is a leanXMSS wire format: the order of the key's halves, the leaf index's byte order and the signed context.
+// A signature of one format does not verify in another.
 type Format string
 
 const (
-	// FormatLeanVM is leanVM bindings-v0.24.0-beta.1, which charon's tlxmss pin signs: the key is root ‖ P and the leaf
-	// index little-endian. sys-asm#62 at bc5fa024 and the EIP-8394 text of EIPs#12968 use it.
-	FormatLeanVM Format = "leanvm-0.24"
-	// FormatLeanXMSSSpec is the ethereum/lean-xmss spec format (leanVM 0.25 and later, EIP-8483 on main): the key is
-	// P ‖ root, the leaf index big-endian and the context leanXMSS:160-v1. tlxmss has it behind its lean-xmss-spec
-	// feature; charon's pin does not sign it yet, so charon only decodes it.
-	FormatLeanXMSSSpec Format = "lean-xmss-spec"
+	// FormatLeanXMSS is the format of ethereum/lean-xmss (627950c and later), which leanVM signs since bindings-v0.25.0
+	// and charon's tlxmss pin (bindings-v0.26.0) signs: the key is P ‖ root, the leaf index big-endian in the
+	// signature's first 4 bytes, the signed context leanXMSS:160-v1. The EIP-8483 contracts of sys-asm#62 verify it.
+	FormatLeanXMSS Format = "leanxmss-160-v1"
 
-	// PinnedFormat is the format of charon's tlxmss pin, the default.
-	PinnedFormat = FormatLeanVM
+	// PinnedFormat is the format of charon's tlxmss pin, the default and the only one.
+	PinnedFormat = FormatLeanXMSS
+
+	// formatLeanVM024 is the earlier format of leanVM bindings-v0.24.0-beta.1 (root ‖ P, little-endian leaf index),
+	// refused by name.
+	formatLeanVM024 = "leanvm-0.24"
 )
 
 // ParseFormat returns the format of a flag value.
 func ParseFormat(s string) (Format, error) {
 	switch f := Format(s); f {
-	case FormatLeanVM, FormatLeanXMSSSpec:
+	case FormatLeanXMSS:
 		return f, nil
+	case formatLeanVM024:
+		return "", errors.New("the leanVM 0.24 format (root ‖ P, little-endian leaf index) is no longer supported: charon signs the lean-xmss format", z.Str("format", s))
 	default:
-		return "", errors.New("unknown leanXMSS format, expected leanvm-0.24 or lean-xmss-spec", z.Str("format", s))
+		return "", errors.New("unknown leanXMSS format, expected "+string(FormatLeanXMSS), z.Str("format", s))
 	}
 }
 
@@ -42,9 +45,5 @@ func (f Format) LeafIndex(sig []byte) (uint32, error) {
 		return 0, errors.New("leanXMSS signature has the wrong size", z.Int("size", len(sig)), z.Int("expected", SignatureSize))
 	}
 
-	if f == FormatLeanXMSSSpec {
-		return binary.BigEndian.Uint32(sig[:LeafIndexSize]), nil
-	}
-
-	return binary.LittleEndian.Uint32(sig[:LeafIndexSize]), nil
+	return binary.BigEndian.Uint32(sig[:LeafIndexSize]), nil
 }

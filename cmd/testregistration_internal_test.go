@@ -524,7 +524,7 @@ func TestRegistrationConsolidationAndWrite(t *testing.T) {
 // fakeDepositSig is a stand-in signature at leaf 1; the tests that use it leave out SignatureVerify.
 func fakeDepositSig() string {
 	sig := bytes.Repeat([]byte{0xaa}, pqreg.SignatureSize)
-	copy(sig, []byte{1, 0, 0, 0})
+	copy(sig, []byte{0, 0, 0, 1}) // leaf 1, big-endian
 
 	return "0x" + hex.EncodeToString(sig)
 }
@@ -604,7 +604,7 @@ func TestRegistrationDeposit(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, uint64(2048_000_000_000), entries[0].SweepThreshold)
 	require.Equal(t, uint64(32_000_000_000), entries[0].Amount)
-	require.Equal(t, "leanvm-0.24", entries[0].LeanXMSSFormat)
+	require.Equal(t, string(pqreg.PinnedFormat), entries[0].LeanXMSSFormat)
 
 	// The file checks on its own, entry by entry.
 	fromFile := testRegistrationConfig{
@@ -634,18 +634,22 @@ func TestRegistrationDeposit(t *testing.T) {
 	// A signature at another leaf works on chain, but is not charon's layout.
 	other := signed
 	other.WriteDir = ""
-	other.Signature = "0x07" + fakeDepositSig()[4:]
+	other.Signature = "0x00000007" + fakeDepositSig()[10:]
 	res, err = runTestRegistration(t.Context(), io.Discard, other)
 	require.NoError(t, err)
 	require.Equal(t, testVerdictAvg, findResult(t, res, "Signature").Verdict)
 
-	// The lean-xmss spec format reads the leaf index big-endian.
-	spec := other
-	spec.Format = string(pqreg.FormatLeanXMSSSpec)
-	spec.Signature = "0x00000001" + fakeDepositSig()[10:]
-	res, err = runTestRegistration(t.Context(), io.Discard, spec)
+	// The leaf index is big-endian: the little-endian leaf 1 of leanVM 0.24 reads as another leaf.
+	old := other
+	old.Signature = "0x01000000" + fakeDepositSig()[10:]
+	res, err = runTestRegistration(t.Context(), io.Discard, old)
 	require.NoError(t, err)
-	require.Equal(t, testVerdictOk, findResult(t, res, "Signature").Verdict)
+	require.Equal(t, testVerdictAvg, findResult(t, res, "Signature").Verdict)
+
+	// The leanVM 0.24 format is refused by name.
+	old.Format = "leanvm-0.24"
+	_, err = runTestRegistration(t.Context(), io.Discard, old)
+	require.ErrorContains(t, err, "no longer supported")
 }
 
 // TestRegistrationDepositKeyRegistry reads the three states of the key's registry word.
@@ -826,6 +830,24 @@ func TestRegistrationFromLocks(t *testing.T) {
 	require.Equal(t, mustHex(t, e.XMSSPubkey), r.XMSSPubkey[:])
 	require.Equal(t, mustHex(t, e.VRFRoot), r.VRFRoot[:])
 	require.Equal(t, "0", r.LockIdx)
+
+	// The lock's key origin must be the expected one: --dealer for a dealer's key, and only then.
+	cfg.Dealer = true
+	cfg.requests = nil
+	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
+	require.ErrorContains(t, cfg.requests[0].loadErr, "drop --dealer")
+
+	pqLock["distributed_validators"].([]map[string]any)[0]["origin"] = "dealer"
+	b, err = json.Marshal(pqLock)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(pqLockFile, b, 0o600))
+
+	cfg.Dealer = false
+	cfg.requests = nil
+	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
+	require.ErrorContains(t, cfg.requests[0].loadErr, "give --dealer")
+
+	delete(pqLock["distributed_validators"].([]map[string]any)[0], "origin")
 
 	// A keystore of another key than the PQ lock's is refused.
 	pqLock["distributed_validators"].([]map[string]any)[0]["xmss_pubkey"] = "0x" + strings.Repeat("11", 40)

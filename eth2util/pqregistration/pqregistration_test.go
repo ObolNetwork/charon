@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
@@ -16,7 +17,7 @@ import (
 
 func sigAt(leaf uint32) []byte {
 	sig := bytes.Repeat([]byte{0xaa}, pqreg.SignatureSize)
-	binary.LittleEndian.PutUint32(sig, leaf)
+	binary.BigEndian.PutUint32(sig, leaf)
 
 	return sig
 }
@@ -24,8 +25,9 @@ func sigAt(leaf uint32) []byte {
 func TestPoPDomain(t *testing.T) {
 	// ethstaker-deposit-cli tests/test_pq_registration_vectors/leanxmss_pop_vector.json popDomain.
 	require.Equal(t, "2fe199f0484c92004a7143682fc0a7d76126031eb8591245f6db46fed8589497", hex.EncodeToString(pqreg.PoPDomain[:]))
-	// sys-asm#62 VERIFY_SELECTOR, keccak256("verify(bytes20,bytes20,bytes32,bytes8,bytes)")[:4].
-	require.Equal(t, [4]byte{0xfa, 0x09, 0xdd, 0x53}, pqreg.VerifySelector)
+	// sys-asm VERIFY_SELECTOR (pq_pop.eas), keccak256("verify(bytes,bytes,bytes)")[:4].
+	require.Equal(t, [4]byte(crypto.Keccak256([]byte("verify(bytes,bytes,bytes)"))), pqreg.VerifySelector)
+	require.Equal(t, [4]byte{0xde, 0x8f, 0x50, 0xa1}, pqreg.VerifySelector)
 }
 
 func TestPoPMessage(t *testing.T) {
@@ -110,15 +112,24 @@ func TestVerifierCalldata(t *testing.T) {
 	msg := [40]byte{2}
 
 	cd := pqreg.VerifierCalldata(xmss, msg, sigAt(0))
-	require.Len(t, cd, 2468, "sys-asm#62 VERIFIER_CALLDATA_SIZE")
+	require.Len(t, cd, pqreg.VerifierCalldataSize, "sys-asm VERIFIER_CALLDATA_SIZE")
+	require.Len(t, cd, 2596)
 	require.Equal(t, pqreg.VerifySelector[:], cd[:4])
-	require.Equal(t, xmss[:20], cd[4:24])
-	require.Equal(t, xmss[20:], cd[36:56])
-	require.Equal(t, msg[:32], cd[68:100])
-	require.Equal(t, msg[32:], cd[100:108])
-	require.Equal(t, byte(0xa0), cd[4+4*32+31])
-	require.Equal(t, uint64(2264), binary.BigEndian.Uint64(cd[4+5*32+24:4+6*32]))
-	require.Equal(t, sigAt(0), cd[0xc4:0xc4+2264])
+
+	word := func(at int) uint64 { return binary.BigEndian.Uint64(cd[at+24 : at+32]) }
+
+	// The canonical offsets and lengths of sys-asm's pq_pop.eas, relative to the arguments at 0x04.
+	require.Equal(t, uint64(0x60), word(0x04))
+	require.Equal(t, uint64(0xc0), word(0x24))
+	require.Equal(t, uint64(0x120), word(0x44))
+	require.Equal(t, uint64(40), word(0x64))
+	require.Equal(t, xmss[:], cd[0x84:0xac])
+	require.Equal(t, make([]byte, 24), cd[0xac:0xc4])
+	require.Equal(t, uint64(40), word(0xc4))
+	require.Equal(t, msg[:], cd[0xe4:0x10c])
+	require.Equal(t, uint64(2264), word(0x124))
+	require.Equal(t, sigAt(0), cd[0x144:0x144+2264])
+	require.Equal(t, make([]byte, 8), cd[0xa1c:])
 }
 
 func TestExecutionCredentials(t *testing.T) {
@@ -134,13 +145,21 @@ func TestExecutionCredentials(t *testing.T) {
 func TestFormatLeafIndex(t *testing.T) {
 	sig := sigAt(1)
 
-	leaf, err := pqreg.FormatLeanVM.LeafIndex(sig)
+	leaf, err := pqreg.FormatLeanXMSS.LeafIndex(sig)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), leaf)
+	require.Equal(t, []byte{0, 0, 0, 1}, sig[:4], "big-endian")
+
+	leaf, err = pqreg.LeafIndex(sig)
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), leaf)
 
-	leaf, err = pqreg.FormatLeanXMSSSpec.LeafIndex(sig)
+	f, err := pqreg.ParseFormat("leanxmss-160-v1")
 	require.NoError(t, err)
-	require.Equal(t, uint32(1<<24), leaf, "big-endian")
+	require.Equal(t, pqreg.PinnedFormat, f)
+
+	_, err = pqreg.ParseFormat("leanvm-0.24")
+	require.ErrorContains(t, err, "no longer supported")
 
 	_, err = pqreg.ParseFormat("other")
 	require.Error(t, err)

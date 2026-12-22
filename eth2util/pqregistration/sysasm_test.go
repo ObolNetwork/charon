@@ -22,7 +22,7 @@ import (
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
-// TestSysAsmContract runs the validator registration contract and the leanXMSS verifier of sys-asm#62 (bc5fa024) in an
+// TestSysAsmContract runs the validator registration contract and the leanXMSS verifier of sys-asm (main at 38c6ece) in an
 // in-process EVM on the tlxmss-signed vector: the contract's own STATICCALL verifies the proof of possession.
 func TestSysAsmContract(t *testing.T) {
 	readHex := func(path string) []byte {
@@ -103,6 +103,36 @@ func TestSysAsmContract(t *testing.T) {
 
 		_, err := call(31337, bad, pqreg.FeeWei)
 		require.Error(t, err)
+	})
+
+	t.Run("verifier call", func(t *testing.T) {
+		msg, err := pqreg.PoPMessage(big.NewInt(31337), [48]byte(calldata[:48]), [40]byte(calldata[48:88]))
+		require.NoError(t, err)
+
+		sig := calldata[pqreg.RegistrationSize-pqreg.SignatureSize:]
+		input := pqreg.VerifierCalldata([40]byte(calldata[48:88]), msg, sig)
+		require.Len(t, input, pqreg.VerifierCalldataSize)
+
+		verify := func(input []byte) []byte {
+			st, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+			require.NoError(t, err)
+
+			verifier := common.HexToAddress(pqreg.VerifierAddress)
+			st.SetCode(verifier, readHex("testdata/leanxmss.hex"), tracing.CodeChangeUnspecified)
+
+			out, _, err := runtime.Call(verifier, input, &runtime.Config{ChainConfig: params.MergedTestChainConfig, GasLimit: 30_000_000, State: st})
+			if err != nil {
+				return nil
+			}
+
+			return out
+		}
+
+		one := append(make([]byte, 31), 1)
+		require.Equal(t, one, verify(input), "charon's verify calldata, as sys-asm encodes it")
+
+		msg[0] ^= 1
+		require.NotEqual(t, one, verify(pqreg.VerifierCalldata([40]byte(calldata[48:88]), msg, sig)))
 	})
 
 	t.Run("consolidation", func(t *testing.T) {

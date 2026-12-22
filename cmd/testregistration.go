@@ -51,15 +51,17 @@ type testRegistrationConfig struct {
 	Request string
 
 	// Key inputs.
-	BLSPubkey     string
-	TargetPubkey  string
-	XMSSPubkey    string
-	VRFRoot       string
-	Keystores     []string
-	PasswordFile  string
-	CacheFile     string
-	LockFile      string
-	PQLockFile    string
+	BLSPubkey    string
+	TargetPubkey string
+	XMSSPubkey   string
+	VRFRoot      string
+	Keystores    []string
+	PasswordFile string
+	CacheFile    string
+	LockFile     string
+	PQLockFile   string
+	// Dealer expects the PQ lock's keys to be a trusted dealer's.
+	Dealer        bool
 	ValidatorIdxs []int
 	// ValidatorIdx is the validator of one request, from ValidatorIdxs.
 	ValidatorIdx int
@@ -304,6 +306,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
 	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address.")
 	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "PQ cluster lock (charon alpha pq dkg, v2.0.0) for the leanXMSS public key and VRF root.")
+	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --pq --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
@@ -313,7 +316,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold of a registration or deposit in whole ETH: 0 for none, or 32 to 2048. A deposit signs it (in gwei).")
 	f.Uint64Var(&c.AmountETH, "amount", 32, "Deposit: amount in whole ETH of the deposit and finalize calls. It is not signed.")
 	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "0x02", "Withdrawal credentials prefix of a deposit: 0x01 or 0x02.")
-	f.StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format of the signature: leanvm-0.24 (charon's tlxmss pin, little-endian leaf index) or lean-xmss-spec (big-endian leaf index; decoded, not verified locally).")
+	f.StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format of the signature: leanxmss-160-v1, the lean-xmss format that charon's tlxmss pin signs (P ‖ root keys, big-endian leaf index). The leanVM 0.24 format is no longer supported.")
 	f.StringVar(&c.WithdrawalHex, "withdrawal-address", "", "Withdrawal address that sends the request; taken from --lock-file when empty.")
 	f.StringVar(&c.Network, "network", "", "Network name (mainnet, hoodi, sepolia, ...) for the chain id and genesis fork version, and the network_name of a written file.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id that the proof of possession or deposit binding signs; overrides --network. Checked against the execution node's.")
@@ -777,6 +780,13 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 		pin, err := v.Pin()
 		if err != nil {
 			return fail(errors.Wrap(err, "PQ lock key"))
+		}
+
+		switch {
+		case pin.Origin == pqdv.OriginDealer && !cfg.Dealer:
+			return fail(errors.New("the PQ lock's key was made by a trusted dealer, who saw every secret: give --dealer to accept it"))
+		case pin.Origin != pqdv.OriginDealer && cfg.Dealer:
+			return fail(errors.New("the PQ lock's key was made by a key ceremony, not a dealer: drop --dealer"))
 		}
 
 		lockPin, hasLockPin = pin, true
@@ -1477,14 +1487,6 @@ func regSignatureVerifyTest(_ context.Context, _ *testRegistrationConfig, r *reg
 		return res
 	}
 
-	if r.Format != pqreg.PinnedFormat {
-		res.Verdict = testVerdictSkipped
-		res.Measurement = string(r.Format) + " not verified"
-		res.Suggestion = "charon's tlxmss pin verifies leanvm-0.24 signatures only; the lean-xmss spec format is a follow-up."
-
-		return res
-	}
-
 	if !pqdv.Supported {
 		res.Verdict = testVerdictSkipped
 		res.Measurement = "built without pq"
@@ -1818,9 +1820,6 @@ func regELVerifierTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 		return res
 	case r.Signature == nil || !r.HasMessage:
 		res.Measurement = "no signature"
-		return res
-	case r.Format != pqreg.PinnedFormat:
-		res.Measurement = string(r.Format) + ": another verifier ABI"
 		return res
 	}
 
