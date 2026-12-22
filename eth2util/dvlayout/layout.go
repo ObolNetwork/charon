@@ -8,7 +8,7 @@
 //
 //	                              gasper-v0                         orbit-v0
 //	leaf 0                        proof of possession (EIP-8483)    proof of possession (EIP-8483)
-//	leaf 1                        preregistration (EIP-8205)        preregistration (EIP-8205)
+//	leaf 1                        deposit binding (EIP-8394)        deposit binding (EIP-8394)
 //	leaf 2                        voluntary exit                    voluntary exit
 //	leaves 3 ..                   spare, to 2^8 - 1                 spare, to 2^4 - 1
 //	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          as gasper-v0, every role;
@@ -29,7 +29,7 @@
 // attesters of an epoch. pq-orbit has no aggregation, so orbit-v0 has no aggregate class.
 //
 // The one-off region has a fixed leaf per kind (OneOff, Layout.OneOffLeaf): the proof of possession and the exit are
-// canonical messages, so a re-sign is idempotent and the leaf guard refuses another; the preregistration is signed
+// canonical messages, so a re-sign is idempotent and the leaf guard refuses another; the deposit binding is signed
 // once, at leaf 1 for a key with no binding. A re-bind goes to a spare leaf (3 to RebindLastLeaf) only behind an
 // explicit flag of tlxmss (Signer::one_off_shares); tlxmss refuses the spare leaves in the generic round 2 of a layout
 // key.
@@ -61,7 +61,8 @@ const (
 	OrbitV0 = "orbit-v0"
 	// PoPLeaf is the leaf of the EIP-8483 proof of possession, a canonical message.
 	PoPLeaf uint32 = 0
-	// PreregistrationLeaf is the leaf of the EIP-8205 withdrawal-credentials preregistration, signed once by default.
+	// PreregistrationLeaf is the leaf of the deposit binding, the EIP-8394 deposit or preregistration message (one
+	// signature serves both calls), signed once by default.
 	PreregistrationLeaf uint32 = 1
 	// ExitLeaf is the leaf of the voluntary exit, a canonical message.
 	ExitLeaf uint32 = 2
@@ -399,7 +400,7 @@ type OneOffKind int
 const (
 	// OneOffPoP is the EIP-8483 registration proof of possession, at PoPLeaf.
 	OneOffPoP OneOffKind = iota
-	// OneOffPreregistration is the EIP-8205 withdrawal-credentials preregistration, at PreregistrationLeaf.
+	// OneOffPreregistration is the EIP-8394 deposit binding (deposit or preregistration), at PreregistrationLeaf.
 	OneOffPreregistration
 	// OneOffExit is the voluntary exit, at ExitLeaf.
 	OneOffExit

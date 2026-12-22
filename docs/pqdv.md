@@ -59,7 +59,7 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 `pq` branch this work started from. We'll follow whichever runs first, in roughly this order:
 
 1. **Layouts named after their consensus.** Done: `dv-v1` is now `gasper-v0`, and `orbit-v0` is ported from tlxmss:
-   - fixed one-off leaves: the proof of possession at 0, the preregistration at 1, the exit at 2, spares to 15 (255 in
+   - fixed one-off leaves: the proof of possession at 0, the EIP-8394 deposit binding at 1, the exit at 2, spares to 15 (255 in
      `gasper-v0`);
    - epoch-indexed attestations for core validators;
    - a planned attestation class (class 4) for orbit validators, whose set is fixed one epoch ahead: at the start of
@@ -85,7 +85,7 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
 4. **Registration tooling before the fork.** For each cluster:
-   - the proof of possession, preregistration and a pre-signed exit;
+   - the proof of possession, the deposit binding and a pre-signed exit;
    - consolidation entries, so that validators sharing a withdrawal address need one key ceremony between them. A
      consolidating source needs no leanXMSS proof of possession and burns no leaf of the target's key
      (consensus-specs #5987, EIP-8483 PR #12927), so the only fan-in limit is EIP-8483's per-target cap.

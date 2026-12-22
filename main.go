@@ -22,6 +22,6 @@ func main() {
 
 	if err != nil {
 		log.Error(ctx, "Application failed to start", err)
-		os.Exit(1)
+		os.Exit(cmd.ExitCode(err))
 	}
 }
