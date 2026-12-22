@@ -48,6 +48,8 @@ func TestPQTestCmd(t *testing.T) {
 	cfg := testPQConfig{
 		LockFile: lockFile,
 		Duration: time.Millisecond,
+		// The internet tests need the network.
+		TestCases: []string{"CeremonySpeed", "CeremonyUpload"},
 
 		Timeout:    time.Minute,
 		OutputJSON: outputJSON,
@@ -88,6 +90,8 @@ func TestPQTestCmd(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, measured.LeavesPerSecond)
 	require.Positive(t, measured.BytesPerLeaf)
+	require.Positive(t, measured.LeavesPerBatch)
+	require.Positive(t, measured.RoundsPerBatch)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -178,13 +182,21 @@ func TestPQTestCmdFlags(t *testing.T) {
 }
 
 func TestPQResults(t *testing.T) {
-	speed := pqSpeed{LeavesPerSecond: 231.04, BytesPerLeaf: 1_408_986}
+	speed := pqSpeed{LeavesPerSecond: 231.04, BytesPerLeaf: 1_408_986, LeavesPerBatch: 384.0 / 241, RoundsPerBatch: 198}
 
-	res := pqCeremonySpeedTest(4, speed)
+	res := pqCeremonySpeedTest(t.Context(), nil, 4, speed)
 	require.Equal(t, testResult{Name: "CeremonySpeed", Verdict: testVerdictOk, Measurement: "231.0 leaves/s with 4 operators"}, res)
 
-	res = pqCeremonyUploadTest(4, speed)
+	res = pqCeremonyUploadTest(t.Context(), nil, 4, speed)
 	require.Equal(t, testResult{Name: "CeremonyUpload", Verdict: testVerdictOk, Measurement: "2604 Mb/s needed"}, res)
+
+	// 100 Mb/s are 12.5 MB/s, of 1.41 MB for each leaf.
+	res = pqBandwidthResult(testResult{Name: "InternetUploadSpeed"}, 100, speed)
+	require.Equal(t, testResult{Name: "InternetUploadSpeed", Verdict: testVerdictOk, Measurement: "100.00 Mb/s, 8.9 leaves/s"}, res)
+
+	// A batch of 198 rounds takes 1.98s at 10ms for each message, and 16 batches in flight have 25.5 leaves.
+	require.InDelta(t, 12.88, pqLatencySpeed(20*time.Millisecond, 16, speed), 0.01)
+	require.Equal(t, "12.9 leaves/s", pqLeavesPerSecond(12.88))
 }
 
 // TestPQResultFile checks the result file of the pq category, and that the category does not change the file of the
@@ -193,7 +205,7 @@ func TestPQResultFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output.json")
 	res := testCategoryResult{
 		CategoryName: pqTestCategory,
-		Targets:      map[string][]testResult{"local": {pqCeremonySpeedTest(4, pqSpeed{LeavesPerSecond: 1})}},
+		Targets:      map[string][]testResult{"local": {pqCeremonySpeedTest(t.Context(), nil, 4, pqSpeed{LeavesPerSecond: 1})}},
 	}
 	require.NoError(t, writeResultToFile(res, path))
 

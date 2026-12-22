@@ -11,7 +11,7 @@ package cmd
 
 // From include/tlxmss.h of https://github.com/ObolNetwork/tlxmss.
 int tlxmss_dkg_dry_run(uint32_t n, uint32_t threads, uint64_t millis, double *leaves_per_second, double *bytes_per_leaf,
-                       char *err, size_t err_len);
+                       double *leaves_per_batch, uint64_t *rounds_per_batch, char *err, size_t err_len);
 */
 import "C"
 
@@ -32,8 +32,9 @@ const pqSupported = true
 // duration, against peers that echo its messages.
 func measurePQCeremony(operators int, duration time.Duration) (pqSpeed, error) {
 	var (
-		leaves, bytes C.double
-		reason        [512]C.char
+		leaves, bytes, batchLeaves C.double
+		batchRounds                C.uint64_t
+		reason                     [512]C.char
 	)
 
 	if operators < pqMinOperators || operators > pqMaxOperators || duration <= 0 {
@@ -41,10 +42,15 @@ func measurePQCeremony(operators int, duration time.Duration) (pqSpeed, error) {
 	}
 
 	code := C.tlxmss_dkg_dry_run(C.uint32_t(operators), 0, C.uint64_t(duration.Milliseconds()),
-		&leaves, &bytes, &reason[0], C.size_t(len(reason)))
+		&leaves, &bytes, &batchLeaves, &batchRounds, &reason[0], C.size_t(len(reason)))
 	if code != 0 {
 		return pqSpeed{}, errors.New("tlxmss dry run", z.Int("code", int(code)), z.Str("reason", C.GoString(&reason[0])))
 	}
 
-	return pqSpeed{LeavesPerSecond: float64(leaves), BytesPerLeaf: float64(bytes)}, nil
+	return pqSpeed{
+		LeavesPerSecond: float64(leaves),
+		BytesPerLeaf:    float64(bytes),
+		LeavesPerBatch:  float64(batchLeaves),
+		RoundsPerBatch:  int(batchRounds),
+	}, nil
 }
