@@ -407,6 +407,8 @@ func writeResultToWriter(res testCategoryResult, w io.Writer) error {
 		lines = append(lines, mevASCII()...)
 	case infraTestCategory:
 		lines = append(lines, infraASCII()...)
+	case pqTestCategory:
+		lines = append(lines, pqASCII()...)
 	default:
 		lines = append(lines, categoryDefaultASCII()...)
 	}

@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -17,11 +18,12 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 )
 
-// writePQCluster writes the lock and the definition of a cluster of the operators, and returns their paths.
+// writePQCluster writes the lock and the definition of a cluster of the operators and 3 validators, and returns their
+// paths.
 func writePQCluster(t *testing.T, operators int) (string, string) {
 	t.Helper()
 
-	lock, _, _ := cluster.NewForT(t, 1, operators, operators, 0, rand.New(rand.NewSource(0)))
+	lock, _, _ := cluster.NewForT(t, 3, operators, operators, 0, rand.New(rand.NewSource(0)))
 	dir := t.TempDir()
 
 	write := func(name string, v any) string {
@@ -49,7 +51,7 @@ func TestPQTestCmd(t *testing.T) {
 		LockFile: lockFile,
 		Duration: time.Millisecond,
 		// The internet tests need the network.
-		TestCases: []string{"CeremonySpeed", "CeremonyUpload"},
+		TestCases: []string{"CeremonySpeed"},
 
 		Timeout:    time.Minute,
 		OutputJSON: outputJSON,
@@ -60,14 +62,12 @@ func TestPQTestCmd(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pqTestCategory, res.CategoryName)
 	require.Empty(t, res.Score)
-	require.Len(t, res.Targets["local"], 2)
+	require.Len(t, res.Targets["4 operator ceremony"], 1)
 
-	speed, upload := res.Targets["local"][0], res.Targets["local"][1]
+	speed := res.Targets["4 operator ceremony"][0]
 	require.Equal(t, "CeremonySpeed", speed.Name)
 	require.Equal(t, testVerdictOk, speed.Verdict)
-	require.Regexp(t, `^\d+\.\d leaves/s with 4 operators$`, speed.Measurement)
-	require.Equal(t, "CeremonyUpload", upload.Name)
-	require.Regexp(t, `^\d+ Mb/s needed$`, upload.Measurement)
+	require.Regexp(t, `^\d+\.\d leaves/s$`, speed.Measurement)
 
 	b, err := os.ReadFile(outputJSON)
 	require.NoError(t, err)
@@ -83,8 +83,8 @@ func TestPQTestCmd(t *testing.T) {
 
 	res, err = runTestPQ(t.Context(), io.Discard, cfg)
 	require.NoError(t, err)
-	require.Len(t, res.Targets["local"], 1)
-	require.Contains(t, res.Targets["local"][0].Measurement, "leaves/s with 7 operators")
+	require.Len(t, res.Targets["7 operator ceremony"], 1)
+	require.Contains(t, res.Targets["7 operator ceremony"][0].Measurement, "leaves/s")
 
 	measured, err := measurePQCeremony(4, time.Millisecond)
 	require.NoError(t, err)
@@ -122,6 +122,7 @@ func TestPQTestCmdErrors(t *testing.T) {
 		{"zero duration", func(c *testPQConfig) { c.Duration = 0 }, "the duration must be positive"},
 		{"negative duration", func(c *testPQConfig) { c.Duration = -time.Second }, "the duration must be positive"},
 		{"duration of the timeout", func(c *testPQConfig) { c.Duration = c.Timeout }, "shorter than the timeout"},
+		{"negative batches", func(c *testPQConfig) { c.BatchesInFlight = -1 }, "batches in flight must not be negative"},
 		{"one operator", func(c *testPQConfig) { c.Operators = 1 }, "unsupported number of operators"},
 		{"negative operators", func(c *testPQConfig) { c.Operators = -1 }, "unsupported number of operators"},
 		{"many operators", func(c *testPQConfig) { c.Operators = 11 }, "unsupported number of operators"},
@@ -140,25 +141,28 @@ func TestPQTestCmdErrors(t *testing.T) {
 	}
 }
 
-func TestLoadPQOperators(t *testing.T) {
+func TestLoadPQCluster(t *testing.T) {
 	lockFile, definitionFile := writePQCluster(t, 5)
 
-	operators, err := loadPQOperators(t.Context(), testPQConfig{LockFile: lockFile})
+	operators, validators, err := loadPQCluster(t.Context(), testPQConfig{LockFile: lockFile})
 	require.NoError(t, err)
 	require.Equal(t, 5, operators)
+	require.Equal(t, 3, validators)
 
-	operators, err = loadPQOperators(t.Context(), testPQConfig{DefinitionFile: definitionFile})
+	operators, validators, err = loadPQCluster(t.Context(), testPQConfig{DefinitionFile: definitionFile})
 	require.NoError(t, err)
 	require.Equal(t, 5, operators)
+	require.Equal(t, 3, validators)
 
-	operators, err = loadPQOperators(t.Context(), testPQConfig{Operators: 7})
+	operators, validators, err = loadPQCluster(t.Context(), testPQConfig{Operators: 7})
 	require.NoError(t, err)
 	require.Equal(t, 7, operators)
+	require.Equal(t, 1, validators)
 
-	_, err = loadPQOperators(t.Context(), testPQConfig{DefinitionFile: filepath.Join(t.TempDir(), "missing.json")})
+	_, _, err = loadPQCluster(t.Context(), testPQConfig{DefinitionFile: filepath.Join(t.TempDir(), "missing.json")})
 	require.ErrorContains(t, err, "read definition file")
 
-	_, err = loadPQOperators(t.Context(), testPQConfig{LockFile: definitionFile + ".missing"})
+	_, _, err = loadPQCluster(t.Context(), testPQConfig{LockFile: definitionFile + ".missing"})
 	require.ErrorContains(t, err, "read lock file")
 }
 
@@ -184,28 +188,40 @@ func TestPQTestCmdFlags(t *testing.T) {
 func TestPQResults(t *testing.T) {
 	speed := pqSpeed{LeavesPerSecond: 231.04, BytesPerLeaf: 1_408_986, LeavesPerBatch: 384.0 / 241, RoundsPerBatch: 198}
 
-	res := pqCeremonySpeedTest(t.Context(), nil, 4, speed)
-	require.Equal(t, testResult{Name: "CeremonySpeed", Verdict: testVerdictOk, Measurement: "231.0 leaves/s with 4 operators"}, res)
-
-	res = pqCeremonyUploadTest(t.Context(), nil, 4, speed)
-	require.Equal(t, testResult{Name: "CeremonyUpload", Verdict: testVerdictOk, Measurement: "2604 Mb/s needed"}, res)
+	res, leaves := pqCeremonySpeedTest(t.Context(), nil, speed)
+	require.Equal(t, testResult{Name: "CeremonySpeed", Verdict: testVerdictOk, Measurement: "231.0 leaves/s"}, res)
+	require.InDelta(t, 231.04, leaves, 0.001)
+	require.Equal(t, "4 operator ceremony", pqTarget(4))
 
 	// 100 Mb/s are 12.5 MB/s, of 1.41 MB for each leaf.
-	res = pqBandwidthResult(testResult{Name: "InternetUploadSpeed"}, 100, speed)
+	res, leaves = pqBandwidthResult(testResult{Name: "InternetUploadSpeed"}, 100, speed)
 	require.Equal(t, testResult{Name: "InternetUploadSpeed", Verdict: testVerdictOk, Measurement: "100.00 Mb/s, 8.9 leaves/s"}, res)
+	require.InDelta(t, 8.87, leaves, 0.01)
 
 	// A batch of 198 rounds takes 1.98s at 10ms for each message, and 16 batches in flight have 25.5 leaves.
 	require.InDelta(t, 12.88, pqLatencySpeed(20*time.Millisecond, 16, speed), 0.01)
 	require.Equal(t, "12.9 leaves/s", pqLeavesPerSecond(12.88))
+	require.Equal(t, 32, pqBatchesInFlight(32))
+	require.Equal(t, 2*runtime.NumCPU(), pqBatchesInFlight(0))
+
+	// 312,336 leaves at 34.9 leaves/s take 8,949 seconds.
+	require.Equal(t, 312_336, pqKeyLeaves)
+	require.Equal(t, "The bottleneck is the internet latency, at 34.9 leaves/s.\n"+
+		"A validator key for 3 years of signing has about 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
+		pqSummary("internet latency", 34.9, 1))
+	require.Contains(t, pqSummary("CPU", 34.9, 100), "leaves. 100 validator keys take about 10d 8h at this speed.")
+	require.Equal(t, "45m", pqTimeString(45*time.Minute+10*time.Second))
+	require.Equal(t, "3d 14h", pqTimeString(86*time.Hour+20*time.Minute))
 }
 
 // TestPQResultFile checks the result file of the pq category, and that the category does not change the file of the
 // other suites.
 func TestPQResultFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output.json")
+	speed, _ := pqCeremonySpeedTest(t.Context(), nil, pqSpeed{LeavesPerSecond: 1})
 	res := testCategoryResult{
 		CategoryName: pqTestCategory,
-		Targets:      map[string][]testResult{"local": {pqCeremonySpeedTest(t.Context(), nil, 4, pqSpeed{LeavesPerSecond: 1})}},
+		Targets:      map[string][]testResult{pqTarget(4): {speed}},
 	}
 	require.NoError(t, writeResultToFile(res, path))
 
