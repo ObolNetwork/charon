@@ -59,6 +59,17 @@ func infraASCII() []string {
 	}
 }
 
+func pqASCII() []string {
+	return []string{
+		"  _____   ____                                                  ",
+		" |  __ \\ / __ \\                                                 ",
+		" | |__) | |  | |                                                ",
+		" |  ___/| |  | |                                                ",
+		" | |    | |__| |                                                ",
+		" |_|     \\___\\_\\                                                ",
+	}
+}
+
 func categoryDefaultASCII() []string {
 	return []string{
 		"                                                                ",
