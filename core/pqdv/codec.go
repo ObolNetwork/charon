@@ -32,6 +32,15 @@ type DutyCode uint8
 // DutyAttestation is the code of an attestation duty; the duty key is its slot.
 const DutyAttestation DutyCode = 1
 
+// The codes of the one-offs, signed outside the VC path at their fixed leaves (flow spec §4.0, §6.6). They have no QBFT
+// rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). The flow spec reserves 7 and 8;
+// 9 for the proof of possession is provisional.
+const (
+	DutyExit              DutyCode = 7
+	DutyPreregistration   DutyCode = 8
+	DutyProofOfPossession DutyCode = 9
+)
+
 // round1Domain is the domain of the round-1 mask context.
 const round1Domain = "eth-dv/prawns/round1/v1"
 

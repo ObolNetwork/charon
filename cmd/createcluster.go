@@ -38,6 +38,7 @@ import (
 	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/consensus/protocols"
+	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
 	"github.com/obolnetwork/charon/eth2util/enr"
@@ -97,6 +98,18 @@ type clusterConfig struct {
 	ProposerConfigSeed proposerconfig.Seed
 	// ProposerConfigSeedFile is the seed file path or URL, the alternative to the seeding flags.
 	ProposerConfigSeedFile string
+
+	// PQ and Dealer make experimental post-quantum keys with a trusted dealer instead of BLS keys (pq build tag).
+	PQ     bool
+	Dealer bool
+	// PQNoDeposit makes the keys without a deposit binding; PQDepositContract signs each key's EIP-8394 binding to the
+	// lock's withdrawal address at creation instead. One of them is required.
+	PQNoDeposit       bool
+	PQDepositContract string
+	PQSweepETH        uint64
+	PQConf            pq.Config
+	pqRole            string
+	pqDevnet          bool
 }
 
 func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig) error) *cobra.Command {
@@ -117,8 +130,13 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 	bindNetworkFlags(cmd.Flags(), &conf.Network, &conf.testnetConfig)
 	bindProposerConfigSeedFlags(cmd, &conf.ProposerConfigSeed, proposerConfigSignedUsage)
 	bindProposerConfigSeedFileFlag(cmd, &conf.ProposerConfigSeedFile)
+	bindPQDealerFlags(cmd, &conf)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
+		if err := checkPQDealerFlags(cmd, &conf); err != nil {
+			return err
+		}
+
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
 
 		if thresholdPresent {
@@ -174,6 +192,10 @@ func bindInsecureFlags(flags *pflag.FlagSet, insecureKeys *bool) {
 }
 
 func runCreateCluster(ctx context.Context, w io.Writer, conf clusterConfig) error {
+	if conf.PQ {
+		return runCreatePQCluster(ctx, w, conf)
+	}
+
 	// Reject a bad seed before any work: it is signed by every operator.
 	seed, err := resolveProposerConfigSeed(ctx, conf.ProposerConfigSeedFile, conf.ProposerConfigSeed)
 	if err != nil {

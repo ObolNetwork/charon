@@ -11,3 +11,8 @@ const Supported = false
 func defaultEngine() engine {
 	return nil
 }
+
+// deal is unsupported without the `pq` build tag.
+func deal(dealSpec, []string, [][]byte) (dealResult, error) {
+	return dealResult{}, ErrUnsupported
+}

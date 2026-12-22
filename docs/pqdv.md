@@ -42,8 +42,9 @@ on ethresear.ch.
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
 | One-off files at key generation: each share's one-off records provisioned (`one_off_records/<operator>/`), the round 1 of every one-off leaf precomputed among the first t operators (`one_off_rho.json`, tlxmss's dealer format), and a sidecar binding the records to the lock and its chain (`charon-one-off.json`) | works |
-| Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works; the dealer itself (`charon create cluster --pq --dealer`) is on `oisin/pq-deposit` |
-| One-off ceremonies and cold signing: `charon deposit sign`, `fetch`, `prepare`, `combine` | on `oisin/pq-deposit` |
+| Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works |
+| Trusted dealer: `charon create cluster --pq --dealer` with `--pq-no-deposit` or `--pq-deposit-contract` | works, for disposable keys |
+| One-off signing: `charon alpha pq deposit sign`, `fetch`, `prepare`, `combine`, `charon create registration`; files and stubbed API, no override for keys of the ceremony or the dealer | works; the p2p ceremony is a stub |
 | Leaf-record interchange as EIP-8559 files | designed, not built |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
@@ -90,23 +91,30 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
      consolidating source needs no leanXMSS proof of possession and burns no leaf of the target's key
      (consensus-specs #5987, EIP-8483 PR #12927), so the only fan-in limit is EIP-8483's per-target cap.
 
-   Proposed design, not built: one request and partial format for one-off signing that works as a synchronous p2p
-   ceremony (like the proposer-config edit), asynchronously through the Obol API, or as files carried between cold
-   machines. `charon deposit sign` and `charon deposit fetch` produce the EIP-8205 preregistration (pq-orbit deposits
-   are unsigned); `charon deposit prepare` and `charon deposit combine` serve the offline flow, and
-   `--validator-private-keys` names the key shares to open:
-   - all shares on one cold machine: `charon deposit sign --offline --validator-private-keys ks0,ks1,ks2 --lock
-     cluster-lock.json --withdrawal-address 0x…` signs with each share and combines locally;
-   - separate cold machines, one round trip: `prepare` writes `request.json`, each machine runs
-     `sign --offline --request` and writes `partial-N.json`, and `combine` checks everything against the lock.
+   Built on `oisin/pq-deposit` (experimental, `pq` build tag): one request and partial format for one-off signing,
+   as files carried between cold machines or through the Obol API (stubbed until it has endpoints); the synchronous
+   p2p ceremony is a stub. `charon alpha pq deposit sign|fetch|prepare|combine` sign the EIP-8394 deposit binding at
+   leaf 1, as ethereum/EIPs#12968 revises EIP-8394 (EIP-8205 was declined and is gone); `charon create registration`
+   signs the EIP-8483 proof of possession at leaf 0:
+   - all shares on one cold machine: `charon alpha pq deposit sign --offline --validator-private-keys ks0,ks1,ks2`
+     signs with each share and combines locally;
+   - separate cold machines, one round trip: `prepare` writes `request.json` (with each key's ρ from its
+     `one_off_rho.json`), each machine runs `sign --offline --request` and writes `partial-N.json`, and `combine`
+     checks everything against the lock.
 
    Output files follow ethstaker-deposit-cli's names and contents (`pq_registrations/pq_registration_data-<timestamp>.json`
-   for EIP-8483, `deposit_registrations/deposit_registration_data-<timestamp>.json` for EIP-8205), plus an EIP-8559
-   file per share for the leaves signed. By default `deposit sign` requires each share's one-off leaf record next to
-   its key, matching the key and chain, and refuses while a running duty signer holds the records directory; a loudly
-   named developer override lifts these checks.
+   for EIP-8483, `deposits/deposit_data-<timestamp>.json` for EIP-8394). By default `deposit sign` requires each
+   share's one-off record next to its key, bound to the lock's chain, and refuses while a running duty signer holds
+   the records directory; `--unsafe-risk-key-leakage` lifts these checks, for keys made by neither the key ceremony
+   nor the dealer. The EIP-8559 file per share is still to do.
 
-   Done on this branch: the key ceremony leaves the same one-off files as tlxmss's trusted dealer. After the
+   `charon create cluster --pq --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
+   validator and writes every operator's node directory (p2p key, keystores, caches, the one-off files below and a PQ
+   lock whose keys say `origin: dealer`, signed by every node key). `--pq-no-deposit` leaves the keys unbound;
+   `--pq-deposit-contract` signs each binding at creation. Every command that loads a dealer's lock needs `--dealer`,
+   and refuses a ceremony's lock with it.
+
+   The one-off files (from `oisin/pqdv`): the key ceremony leaves the same ones as tlxmss's trusted dealer. After the
    ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/`, the
    first t operators broadcast their round-1 parts of every one-off leaf (a fixed quorum, under a context of the
    definition, key and leaf), and every operator combines and writes `validator_N/one_off_rho.json` through tlxmss,
@@ -120,8 +128,8 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 
 ## Wishlist
 
-- **Keys made by a dealer:** `charon create cluster` as the dealer, for an owner moving an existing validator into a
-  DV. The artifacts and VC code are the same as after a DKG.
+- **Keys made by a dealer from an existing key:** `charon create cluster --pq --dealer` deals fresh keys today; an
+  owner moving an existing validator into a DV is still to do. The artifacts and VC code are the same as after a DKG.
 - **More duties:** proposals and payload envelopes, PTC, proposer preferences.
 - **VC test vectors and a conformance harness,** so a validator client team can check its DV mode without running a
   cluster.
