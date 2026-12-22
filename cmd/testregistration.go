@@ -22,27 +22,27 @@ import (
 )
 
 const (
-	pqTestCategory = "pq"
-	// pqMinOperators and pqMaxOperators are the smallest and the largest cluster the test accepts.
-	pqMinOperators = 2
-	pqMaxOperators = 10
+	registrationTestCategory = "registration"
+	// registrationMinOperators and registrationMaxOperators are the smallest and the largest cluster the test accepts.
+	registrationMinOperators = 2
+	registrationMaxOperators = 10
 
-	// pqKeyLeaves is the number of leaves of the key of one validator for 3 years of signing, in the gasper-v0 layout
+	// registrationKeyLeaves is the number of leaves of the key of one validator for 3 years of signing, in the gasper-v0 layout
 	// of tlxmss: 256 one-off leaves, an attestation leaf for each of 246,544 epochs, and 16,384 leaves for each of the
 	// 4 classes of rare duties (proposer, proposer preferences, PTC and aggregate).
-	pqKeyLeaves = 256 + 246_544 + 4*16_384
+	registrationKeyLeaves = 256 + 246_544 + 4*16_384
 
-	pqUnsupportedMsg = "charon is built without post-quantum support, build it with the pq build tag and the tlxmss library"
+	registrationUnsupportedMsg = "charon is built without post-quantum support, build it with the pq build tag and the tlxmss library"
 )
 
-func errPQOperators(operators int) error {
+func errRegistrationOperators(operators int) error {
 	return errors.New("unsupported number of operators",
-		z.Int("operators", operators), z.Int("min", pqMinOperators), z.Int("max", pqMaxOperators))
+		z.Int("operators", operators), z.Int("min", registrationMinOperators), z.Int("max", registrationMaxOperators))
 }
 
-// pqSpeed is the speed of this machine as one operator of a key ceremony, with its peers and the network not
+// registrationSpeed is the speed of this machine as one operator of a key ceremony, with its peers and the network not
 // limiting it.
-type pqSpeed struct {
+type registrationSpeed struct {
 	LeavesPerSecond float64
 	// BytesPerLeaf is the traffic the operator sends to all its peers together for one leaf. It is measured, and it
 	// depends on the number of operators only, not on the machine. In MB, for 2 to 10 operators:
@@ -54,7 +54,7 @@ type pqSpeed struct {
 	RoundsPerBatch int
 }
 
-type testPQConfig struct {
+type testRegistrationConfig struct {
 	testConfig
 
 	Operators      int
@@ -68,18 +68,18 @@ type testPQConfig struct {
 	InternetTestServersExclude []string
 }
 
-func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCategoryResult, error)) *cobra.Command {
-	var config testPQConfig
+func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error)) *cobra.Command {
+	var config testRegistrationConfig
 
 	cmd := &cobra.Command{
-		Use:   pqTestCategory,
+		Use:   registrationTestCategory,
 		Short: "Run post-quantum key ceremony tests",
 		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster, and how fast its internet connection lets it. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			// Zero operators stand for no flag, so a zero from the flag is refused here.
 			if cmd.Flags().Changed("operators") && config.Operators == 0 {
-				return errPQOperators(config.Operators)
+				return errRegistrationOperators(config.Operators)
 			}
 
 			return mustOutputToFileOnQuiet(cmd)
@@ -105,30 +105,30 @@ func newTestPQCmd(runFunc func(context.Context, io.Writer, testPQConfig) (testCa
 	return cmd
 }
 
-// pqTest is a test of the suite. It takes the speed of the key ceremony work, and it returns its result and the
+// registrationTest is a test of the suite. It takes the speed of the key ceremony work, and it returns its result and the
 // leaves per second that what it measures allows, or 0 if it fails.
-type pqTest func(ctx context.Context, cfg *testPQConfig, speed pqSpeed) (testResult, float64)
+type registrationTest func(ctx context.Context, cfg *testRegistrationConfig, speed registrationSpeed) (testResult, float64)
 
-// pqTestCase is a test and the name of what it measures, for the bottleneck of the summary.
-type pqTestCase struct {
+// registrationTestCase is a test and the name of what it measures, for the bottleneck of the summary.
+type registrationTestCase struct {
 	limit string
-	run   pqTest
+	run   registrationTest
 }
 
-func supportedPQTestCases() map[testCaseName]pqTestCase {
-	return map[testCaseName]pqTestCase{
-		{name: "CeremonySpeed", order: 1}:         {limit: "CPU", run: pqCeremonySpeedTest},
-		{name: "InternetLatency", order: 2}:       {limit: "internet latency", run: pqInternetLatencyTest},
-		{name: "InternetDownloadSpeed", order: 3}: {limit: "download bandwidth", run: pqInternetDownloadSpeedTest},
-		{name: "InternetUploadSpeed", order: 4}:   {limit: "upload bandwidth", run: pqInternetUploadSpeedTest},
+func supportedRegistrationTestCases() map[testCaseName]registrationTestCase {
+	return map[testCaseName]registrationTestCase{
+		{name: "CeremonySpeed", order: 1}:         {limit: "CPU", run: registrationCeremonySpeedTest},
+		{name: "InternetLatency", order: 2}:       {limit: "internet latency", run: registrationInternetLatencyTest},
+		{name: "InternetDownloadSpeed", order: 3}: {limit: "download bandwidth", run: registrationInternetDownloadSpeedTest},
+		{name: "InternetUploadSpeed", order: 4}:   {limit: "upload bandwidth", run: registrationInternetUploadSpeedTest},
 	}
 }
 
-func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCategoryResult, err error) {
+func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationConfig) (res testCategoryResult, err error) {
 	log.Info(ctx, "Starting post-quantum key ceremony test")
 
-	if !pqSupported {
-		return res, errors.New(pqUnsupportedMsg)
+	if !registrationSupported {
+		return res, errors.New(registrationUnsupportedMsg)
 	}
 
 	if cfg.Publish {
@@ -145,16 +145,16 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 			z.Any("duration", cfg.Duration), z.Any("timeout", cfg.Timeout))
 	}
 
-	operators, validators, err := loadPQCluster(ctx, cfg)
+	operators, validators, err := loadRegistrationCluster(ctx, cfg)
 	if err != nil {
 		return res, err
 	}
 
-	if operators < pqMinOperators || operators > pqMaxOperators {
-		return res, errPQOperators(operators)
+	if operators < registrationMinOperators || operators > registrationMaxOperators {
+		return res, errRegistrationOperators(operators)
 	}
 
-	testCases := supportedPQTestCases()
+	testCases := supportedRegistrationTestCases()
 
 	queuedTests := filterTests(slices.Collect(maps.Keys(testCases)), cfg.testConfig)
 	if len(queuedTests) == 0 {
@@ -170,9 +170,9 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 
 	log.Info(ctx, "Running the key ceremony work of one operator...",
 		z.Int("operators", operators), z.Any("duration", cfg.Duration),
-		z.Int("batches_in_flight", pqBatchesInFlight(cfg.BatchesInFlight)))
+		z.Int("batches_in_flight", registrationBatchesInFlight(cfg.BatchesInFlight)))
 
-	speed, err := runPQCeremony(timeoutCtx, operators, cfg.Duration)
+	speed, err := runRegistrationCeremony(timeoutCtx, operators, cfg.Duration)
 
 	var (
 		results []testResult
@@ -197,8 +197,8 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 
 	// No score: the speeds of a good, an average and a poor verdict are not decided yet.
 	res = testCategoryResult{
-		CategoryName:  pqTestCategory,
-		Targets:       map[string][]testResult{pqTarget(operators): results},
+		CategoryName:  registrationTestCategory,
+		Targets:       map[string][]testResult{registrationTarget(operators): results},
 		ExecutionTime: Duration{time.Since(startTime)},
 	}
 
@@ -209,7 +209,7 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 		}
 
 		if bottleneck != "" {
-			_, err = io.WriteString(w, pqSummary(bottleneck, slowest, validators))
+			_, err = io.WriteString(w, registrationSummary(bottleneck, slowest, validators))
 			if err != nil {
 				return res, errors.Wrap(err, "write summary")
 			}
@@ -226,39 +226,39 @@ func runTestPQ(ctx context.Context, w io.Writer, cfg testPQConfig) (res testCate
 	return res, nil
 }
 
-// runPQCeremony returns the speed of measurePQCeremony, or an error once the context is done. The measurement cannot
+// runRegistrationCeremony returns the speed of measureRegistrationCeremony, or an error once the context is done. The measurement cannot
 // be interrupted: it then ends on its own after the duration.
-func runPQCeremony(ctx context.Context, operators int, duration time.Duration) (pqSpeed, error) {
+func runRegistrationCeremony(ctx context.Context, operators int, duration time.Duration) (registrationSpeed, error) {
 	type outcome struct {
-		speed pqSpeed
+		speed registrationSpeed
 		err   error
 	}
 
 	done := make(chan outcome, 1)
 
 	go func() {
-		speed, err := measurePQCeremony(operators, duration)
+		speed, err := measureRegistrationCeremony(operators, duration)
 		done <- outcome{speed: speed, err: err}
 	}()
 
 	select {
 	case <-ctx.Done():
-		return pqSpeed{}, errors.Wrap(ctx.Err(), "key ceremony test interrupted")
+		return registrationSpeed{}, errors.Wrap(ctx.Err(), "key ceremony test interrupted")
 	case o := <-done:
 		return o.speed, o.err
 	}
 }
 
-// loadPQCluster returns the numbers of operators and of validators of the cluster: of the definition file, else of
+// loadRegistrationCluster returns the numbers of operators and of validators of the cluster: of the definition file, else of
 // the lock file. With the operators flag there is no cluster, and it returns the flag and one validator.
 // The speed of the ceremony depends on the number of operators only.
-func loadPQCluster(ctx context.Context, cfg testPQConfig) (operators, validators int, err error) {
+func loadRegistrationCluster(ctx context.Context, cfg testRegistrationConfig) (operators, validators int, err error) {
 	if cfg.Operators != 0 {
 		return cfg.Operators, 1, nil
 	}
 
 	if cfg.DefinitionFile != "" {
-		return loadPQDefinition(ctx, cfg.DefinitionFile)
+		return loadRegistrationDefinition(ctx, cfg.DefinitionFile)
 	}
 
 	f, err := os.ReadFile(cfg.LockFile)
@@ -276,9 +276,9 @@ func loadPQCluster(ctx context.Context, cfg testPQConfig) (operators, validators
 	return len(lock.Operators), lock.NumValidators, nil
 }
 
-// loadPQDefinition returns the numbers of operators and of validators of the definition at the path or URL. It does
+// loadRegistrationDefinition returns the numbers of operators and of validators of the definition at the path or URL. It does
 // not verify the definition, so one that its operators have not signed yet is fine.
-func loadPQDefinition(ctx context.Context, file string) (operators, validators int, err error) {
+func loadRegistrationDefinition(ctx context.Context, file string) (operators, validators int, err error) {
 	var def cluster.Definition
 
 	if validURI(file) {
@@ -301,32 +301,32 @@ func loadPQDefinition(ctx context.Context, file string) (operators, validators i
 	return len(def.Operators), def.NumValidators, nil
 }
 
-// pqCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
-func pqCeremonySpeedTest(_ context.Context, _ *testPQConfig, speed pqSpeed) (testResult, float64) {
+// registrationCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
+func registrationCeremonySpeedTest(_ context.Context, _ *testRegistrationConfig, speed registrationSpeed) (testResult, float64) {
 	return testResult{
 		Name:        "CeremonySpeed",
 		Verdict:     testVerdictOk,
-		Measurement: pqLeavesPerSecond(speed.LeavesPerSecond),
+		Measurement: registrationLeavesPerSecond(speed.LeavesPerSecond),
 	}, speed.LeavesPerSecond
 }
 
-// pqSummary returns the lines after the results: the bottleneck, the leaves per second that it allows, and the time
+// registrationSummary returns the lines after the results: the bottleneck, the leaves per second that it allows, and the time
 // that the keys of the validators take at this speed.
-func pqSummary(bottleneck string, leaves float64, validators int) string {
+func registrationSummary(bottleneck string, leaves float64, validators int) string {
 	keys := "1 validator key takes"
 	if validators != 1 {
 		keys = strconv.Itoa(validators) + " validator keys take"
 	}
 
-	seconds := float64(validators) * pqKeyLeaves / leaves
+	seconds := float64(validators) * registrationKeyLeaves / leaves
 
-	return "The bottleneck is the " + bottleneck + ", at " + pqLeavesPerSecond(leaves) + ".\n" +
-		"A validator key for 3 years of signing has about " + strconv.Itoa(pqKeyLeaves) + " leaves. " +
-		keys + " about " + pqTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed.\n\n"
+	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
+		"A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
+		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed.\n\n"
 }
 
-// pqTimeString returns a time in days, hours and minutes, with its two largest units.
-func pqTimeString(d time.Duration) string {
+// registrationTimeString returns a time in days, hours and minutes, with its two largest units.
+func registrationTimeString(d time.Duration) string {
 	minutes := int(d.Round(time.Minute) / time.Minute)
 	days, hours, minutes := minutes/(24*60), minutes/60%24, minutes%60
 
@@ -340,85 +340,85 @@ func pqTimeString(d time.Duration) string {
 	}
 }
 
-// pqTarget returns the name of the results of a ceremony of a number of operators.
-func pqTarget(operators int) string {
+// registrationTarget returns the name of the results of a ceremony of a number of operators.
+func registrationTarget(operators int) string {
 	return strconv.Itoa(operators) + " operator ceremony"
 }
 
-// pqInternetLatencyTest reports the internet latency and the leaves per second that it allows.
-func pqInternetLatencyTest(ctx context.Context, cfg *testPQConfig, speed pqSpeed) (testResult, float64) {
+// registrationInternetLatencyTest reports the internet latency and the leaves per second that it allows.
+func registrationInternetLatencyTest(ctx context.Context, cfg *testRegistrationConfig, speed registrationSpeed) (testResult, float64) {
 	testRes := testResult{Name: "InternetLatency"}
 
-	latency, err := measureInternetLatency(ctx, pqInternetConfig(cfg))
+	latency, err := measureInternetLatency(ctx, registrationInternetConfig(cfg))
 	if err != nil {
 		return failedTestResult(testRes, err), 0
 	}
 
-	leaves := pqLatencySpeed(latency, pqBatchesInFlight(cfg.BatchesInFlight), speed)
+	leaves := registrationLatencySpeed(latency, registrationBatchesInFlight(cfg.BatchesInFlight), speed)
 	testRes.Verdict = testVerdictOk
-	testRes.Measurement = latency.Round(time.Microsecond).String() + ", " + pqLeavesPerSecond(leaves)
+	testRes.Measurement = latency.Round(time.Microsecond).String() + ", " + registrationLeavesPerSecond(leaves)
 
 	return testRes, leaves
 }
 
-// pqInternetDownloadSpeedTest reports the internet download speed and the leaves per second that it allows.
-func pqInternetDownloadSpeedTest(ctx context.Context, cfg *testPQConfig, speed pqSpeed) (testResult, float64) {
+// registrationInternetDownloadSpeedTest reports the internet download speed and the leaves per second that it allows.
+func registrationInternetDownloadSpeedTest(ctx context.Context, cfg *testRegistrationConfig, speed registrationSpeed) (testResult, float64) {
 	testRes := testResult{Name: "InternetDownloadSpeed"}
 
-	mbps, err := measureInternetDownloadSpeed(ctx, pqInternetConfig(cfg))
+	mbps, err := measureInternetDownloadSpeed(ctx, registrationInternetConfig(cfg))
 	if err != nil {
 		return failedTestResult(testRes, err), 0
 	}
 
-	return pqBandwidthResult(testRes, mbps, speed)
+	return registrationBandwidthResult(testRes, mbps, speed)
 }
 
-// pqInternetUploadSpeedTest reports the internet upload speed and the leaves per second that it allows.
-func pqInternetUploadSpeedTest(ctx context.Context, cfg *testPQConfig, speed pqSpeed) (testResult, float64) {
+// registrationInternetUploadSpeedTest reports the internet upload speed and the leaves per second that it allows.
+func registrationInternetUploadSpeedTest(ctx context.Context, cfg *testRegistrationConfig, speed registrationSpeed) (testResult, float64) {
 	testRes := testResult{Name: "InternetUploadSpeed"}
 
-	mbps, err := measureInternetUploadSpeed(ctx, pqInternetConfig(cfg))
+	mbps, err := measureInternetUploadSpeed(ctx, registrationInternetConfig(cfg))
 	if err != nil {
 		return failedTestResult(testRes, err), 0
 	}
 
-	return pqBandwidthResult(testRes, mbps, speed)
+	return registrationBandwidthResult(testRes, mbps, speed)
 }
 
-// pqInternetConfig returns the config of the internet tests of the infra suite.
-func pqInternetConfig(cfg *testPQConfig) *testInfraConfig {
+// registrationInternetConfig returns the config of the internet tests of the infra suite.
+func registrationInternetConfig(cfg *testRegistrationConfig) *testInfraConfig {
 	return &testInfraConfig{
 		InternetTestServersOnly:    cfg.InternetTestServersOnly,
 		InternetTestServersExclude: cfg.InternetTestServersExclude,
 	}
 }
 
-// pqBandwidthResult reports a download or an upload speed and the leaves per second that it allows.
-func pqBandwidthResult(testRes testResult, mbps float64, speed pqSpeed) (testResult, float64) {
-	leaves := pqBandwidthSpeed(mbps, speed)
+// registrationBandwidthResult reports a download or an upload speed and the leaves per second that it allows.
+func registrationBandwidthResult(testRes testResult, mbps float64, speed registrationSpeed) (testResult, float64) {
+	leaves := registrationBandwidthSpeed(mbps, speed)
 	testRes.Verdict = testVerdictOk
-	testRes.Measurement = strconv.FormatFloat(mbps, 'f', 2, 64) + " Mb/s, " + pqLeavesPerSecond(leaves)
+	testRes.Measurement = strconv.FormatFloat(mbps, 'f', 2, 64) + " Mb/s, " + registrationLeavesPerSecond(leaves)
 
 	return testRes, leaves
 }
 
-// pqBandwidthSpeed returns the leaves per second that a download or an upload speed allows. The operator sends
+// registrationBandwidthSpeed returns the leaves per second that a download or an upload speed allows. The operator sends
 // BytesPerLeaf for a leaf, and it receives as much: each peer sends it the same share that it sends that peer.
-func pqBandwidthSpeed(mbps float64, speed pqSpeed) float64 {
+func registrationBandwidthSpeed(mbps float64, speed registrationSpeed) float64 {
 	return mbps * 1e6 / 8 / speed.BytesPerLeaf
 }
 
-// pqLatencySpeed returns the leaves per second that a latency allows with a number of batches in flight. Each round
+// registrationLatencySpeed returns the leaves per second that a latency allows with a number of batches in flight. Each round
 // of a batch waits for the messages of the peers, which take half of the latency, a round trip.
-func pqLatencySpeed(latency time.Duration, batches int, speed pqSpeed) float64 {
+func registrationLatencySpeed(latency time.Duration, batches int, speed registrationSpeed) float64 {
 	batchSeconds := float64(speed.RoundsPerBatch) * latency.Seconds() / 2
 
 	return float64(batches) * speed.LeavesPerBatch / batchSeconds
 }
 
-// pqBatchesInFlight returns the batches that the operator runs at the same time: those of the flag, else two for each
+// registrationBatchesInFlight returns the batches that the operator runs at the same time: those of the flag, else two for each
 // thread, the default of tlxmss. More batches in flight hide the latency, and take more memory.
-func pqBatchesInFlight(flag int) int {
+func registrationBatchesInFlight(flag int) int {
 	if flag != 0 {
 		return flag
 	}
@@ -426,6 +426,6 @@ func pqBatchesInFlight(flag int) int {
 	return 2 * runtime.NumCPU()
 }
 
-func pqLeavesPerSecond(leaves float64) string {
+func registrationLeavesPerSecond(leaves float64) string {
 	return strconv.FormatFloat(leaves, 'f', 1, 64) + " leaves/s"
 }
