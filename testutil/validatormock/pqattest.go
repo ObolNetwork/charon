@@ -63,8 +63,8 @@ type PQAttesterConfig struct {
 	AskOffset func(slot uint64) time.Duration
 	// Deadline returns the duty's usefulness deadline (pqdv.DeadlineFunc): the VC gives up on a slot after it.
 	Deadline func(slot uint64) time.Time
-	// PostSlot is the slot of the epoch at which the VC posts the next epoch's round-1 shares; 0 is two thirds of the
-	// epoch (slot 21 of 32), after the next epoch's attesting set is fixed.
+	// PostSlot is the slot of the epoch at which the VC posts the next epoch's round-1 shares; 0 is five eighths of
+	// the epoch (slot 20 of 32, the devnet-1 profile's post slot), after the next epoch's attesting set is fixed.
 	PostSlot uint64
 	// Report receives the outcome of every duty of the VC.
 	Report func(PQReport)
@@ -110,7 +110,7 @@ type PQPost struct {
 //     times) and submits the PQ partials to the attestation pool endpoint.
 func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 	if conf.PostSlot == 0 {
-		conf.PostSlot = conf.SlotsPerEpoch * 2 / 3
+		conf.PostSlot = conf.SlotsPerEpoch * 5 / 8
 	}
 
 	vc := &pqVC{conf: conf, keys: make(map[eth2p0.ValidatorIndex]PQKey), duties: make(map[uint64][]*eth2v1.AttesterDuty), posted: make(map[uint64]bool)}

@@ -157,7 +157,7 @@ const (
 //
 //   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
 //     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
-//     past the 6.6 s cutoff. K = 3 covers every round that can still decide in time; a later decision uses round 0.
+//     past the 6.6 s deadline. K = 3 covers every round that can still decide in time; a later decision uses round 0.
 //     It costs 4 × C(n−1, t−1) × 20 B per attestation: 240 B at 3-of-4.
 //   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
 //     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round, round 0 for the slow path.

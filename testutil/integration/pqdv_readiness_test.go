@@ -115,9 +115,9 @@ func TestPQDVReadiness(t *testing.T) {
 	keys := pqKeys(t, lock.Definition, p2pKeys)
 	t.Logf("PQ DKG of %d orbit-v0 keys: %s", pqValidators, time.Since(start).Round(time.Millisecond))
 
-	// Start 3 slots before slot 21 of the anchor epoch, the VCs' epoch-ahead post.
+	// Start 3 slots before slot 20 of the anchor epoch, the VCs' epoch-ahead post.
 	// Whole seconds, as the beacon API's genesis_time: charon's timers and the harness share one clock.
-	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(pqAnchorEpoch*pqSlotsPerEpoch+18) * slotDuration)
+	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(pqAnchorEpoch*pqSlotsPerEpoch+17) * slotDuration)
 
 	set := beaconmock.PQOrbitSet{OrbitSize: pqOrbitSize}
 	for v := range pqValidators {

@@ -140,7 +140,7 @@ func PartialCapacity(chains int) int {
 //	10  1  q, the quorum blocks (>= 1)
 //	11  1  m, the opened chains
 //	12  4  leaf index, u32le
-//	16  q x (2 + 18m)  per quorum: the bitmask (u16le), then the round-2 output
+//	16  q x (2 + 20m)  per quorum: the bitmask (u16le), then the round-2 output
 //	rest   zero
 func EncodePartial(p Partial) ([]byte, error) {
 	if p.Operator < 0 || p.Operator >= maxOperators {

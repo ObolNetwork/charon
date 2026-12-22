@@ -31,7 +31,7 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
 - **Validator clients.** Each operator has a mock PQ VC (`validatormock.RunPQAttester`) holding its tlxmss shares of
   all 32 keys, opened without the cache (commitments come by proof). The VC:
   - fetches duties;
-  - posts next epoch's round-1 shares for rounds 0..3 at slot 21;
+  - posts next epoch's round-1 shares for rounds 0..3 at slot 20;
   - verifies the commitment proofs of the reply;
   - at 2500 bps, fetches `attestation_data`, checks the `Eth-DV-Selections` signing root and posts round 0 just in
     time if rho is missing;
@@ -131,7 +131,7 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - duties go to the VC straight from the beaconmock, since charon's duty endpoints don't map PQ keys.
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
   epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs
-  or round 0. A restart after slot 21 also loses the next epoch's shares, so the node contributes none for two
+  or round 0. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two
   epochs. A VC could re-post the current and next epoch when its charon's process changes.
 - **Not covered:** proposals, PTC, sync committees, the fork-boundary just-in-time round 1, latency between nodes, and
   a VC restart.
