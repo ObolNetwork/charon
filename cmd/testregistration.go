@@ -51,15 +51,17 @@ type testRegistrationConfig struct {
 	Request string
 
 	// Key inputs.
-	BLSPubkey    string
-	TargetPubkey string
-	XMSSPubkey   string
-	VRFRoot      string
-	Keystores    []string
-	PasswordFile string
-	CacheFile    string
-	LockFile     string
-	PQLockFile   string
+	BLSPubkey     string
+	TargetPubkey  string
+	XMSSPubkey    string
+	VRFRoot       string
+	Keystores     []string
+	PasswordFile  string
+	CacheFile     string
+	LockFile      string
+	PQLockFile    string
+	ValidatorIdxs []int
+	// ValidatorIdx is the validator of one request, from ValidatorIdxs.
 	ValidatorIdx int
 	SignPoP      bool
 	// ProvisionRecords lets --sign-pop create fresh leaf records for a share without any.
@@ -85,6 +87,8 @@ type testRegistrationConfig struct {
 	Verifier             string
 
 	WriteDir string
+	// JSON prints one cliResult object to stdout instead of the table.
+	JSON bool
 
 	// Bench.
 	Bench          bool
@@ -96,6 +100,8 @@ type testRegistrationConfig struct {
 	BenchNodes     int
 	BenchVals      int
 
+	// result collects the --json result; nil in tests that call runTestRegistration directly.
+	result *cliResult
 	// requests are the requests under test, one target each; built by loadRegistrationRequests.
 	requests []*regRequest
 	// httpClient is used for the EL and CL reads.
@@ -233,7 +239,19 @@ It builds the calldata from the key and the withdrawal address, verifies the sig
 simulates the call on an execution node, reads the EIP-8394 key registry, reads the beacon node for an existing
 registration or validator, and can bench a local key ceremony. It never sends a transaction. With --sign-pop and at
 least threshold key shares of one key on this machine it signs the canonical proof of possession at leaf 0, which
-updates each share's leaf records; it never signs a deposit binding (charon alpha pq deposit does).`,
+updates each share's leaf records; it never signs a deposit binding (charon alpha pq deposit does).
+It checks a batch in one run: every validator of the locks (or --validator-indices), or every entry of
+--registration-file. A request with a failed check exits 3; --write leaves it out. An unreachable execution or
+beacon node shows as failed checks (exit 3); a failed --publish exits 4.
+
+` + exitCodesHelp,
+		Example: `  # Check every deposit binding of a deposit_data file, and the keys' EIP-8394 registry words, as one JSON object.
+  charon alpha test registration --request deposit --registration-file deposits/deposit_data-1765000000.json \
+    --deposit-contract 0x... --execution-endpoint http://localhost:8545 --json
+
+  # Check the registrations of validators 0 and 2 of a cluster from its locks, and write the checked ones.
+  charon alpha test registration --lock-file .charon/cluster-lock.json --pq-lock-file .charon/pq/cluster-lock.json \
+    --validator-indices 0,2 --signature ... --write out`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return mustOutputToFileOnQuiet(cmd)
@@ -243,7 +261,26 @@ updates each share's leaf records; it never signs a deposit binding (charon alph
 				return err
 			}
 
-			_, err := runFunc(cmd.Context(), cmd.OutOrStdout(), config)
+			res := newCLIResult("charon alpha test registration")
+			config.result = res
+
+			w := cmd.OutOrStdout()
+			if config.JSON {
+				w = io.Discard // The one JSON object is all stdout holds.
+			}
+
+			_, err := runFunc(cmd.Context(), w, config)
+			if err == nil {
+				err = partialErr(res.failedEntries(), len(res.Entries))
+			}
+
+			if config.JSON {
+				res.finish(err)
+
+				if werr := res.writeJSON(cmd.OutOrStdout()); werr != nil && err == nil {
+					err = werr
+				}
+			}
 
 			return err
 		},
@@ -267,7 +304,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
 	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address.")
 	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "PQ cluster lock (charon alpha pq dkg, v2.0.0) for the leanXMSS public key and VRF root.")
-	f.IntVar(&c.ValidatorIdx, "validator-index", 0, "Index of the validator in --lock-file and --pq-lock-file.")
+	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
 	f.StringVar(&c.RecordsDir, "records-dir", "", "Directory of the leaf records of the --keystore shares for --sign-pop, one subdirectory per operator index. Use the shares' own one-off records: they refuse a second, different message at leaf 0.")
@@ -286,6 +323,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the EIP-8394 deposit contract (CREDENTIAL_DEPOSIT_CONTRACT_ADDRESS, not fixed yet). A deposit binding signs it, so a deposit needs it.")
 	f.StringVar(&c.Verifier, "verifier-address", pqreg.VerifierAddress, "Address of the leanXMSS verifier that the registration contract calls (ethereum/lean-xmss, EIP-7997 CREATE2 with the placeholder salt 42).")
 	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for deposits. Never sends them.")
+	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout (entries with their checks, written files, errors with stable codes) instead of the table; logs go to stderr.")
 	f.BoolVar(&c.Bench, "bench", false, "Run a short CPU-only key ceremony of all operators on this machine and extrapolate it to a key of the layout and lifetime.")
 	f.StringVar(&c.BenchLayout, "layout", dvlayout.OrbitV0, "Leaf layout of the extrapolated key: gasper-v0 or orbit-v0.")
 	f.StringVar(&c.BenchRole, "role", string(dvlayout.RoleCore), "Role of an orbit-v0 key: core or orbit.")
@@ -373,6 +411,8 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		testResults["dkg bench (local)"] = regBench(timeoutCtx, &cfg)
 	}
 
+	addRegistrationEntries(cfg.result, cfg.requests, testResults)
+
 	var score categoryScore
 
 	for _, t := range testResults {
@@ -399,6 +439,8 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		if err := writeResultToFile(res, cfg.OutputJSON); err != nil {
 			return res, err
 		}
+
+		cfg.result.addFile("test_result", cfg.OutputJSON)
 	}
 
 	if cfg.WriteDir != "" {
@@ -419,16 +461,98 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 
 		for _, p := range paths {
 			log.Info(ctx, "Wrote registration data, not sent", z.Str("path", p))
+			cfg.result.addFile(registrationFileKind(p), p)
 		}
 	}
 
 	if cfg.Publish {
 		if err := publishResultToObolAPI(ctx, allCategoriesResult{Registration: res}, cfg.PublishAddr, cfg.PublishPrivateKeyFile); err != nil {
-			return res, err
+			return res, networkErr(err)
 		}
 	}
 
 	return res, nil
+}
+
+// addRegistrationEntries adds an entry per request, in request order, and the bench's, to a --json result.
+func addRegistrationEntries(res *cliResult, reqs []*regRequest, results map[string][]testResult) {
+	if res == nil {
+		return
+	}
+
+	for _, r := range reqs {
+		e := cliEntry{Label: r.Label, MessageType: r.Kind, Status: entryOK}
+
+		if i, err := strconv.Atoi(r.LockIdx); err == nil {
+			e.Index = new(i)
+		}
+
+		if r.HasXMSS {
+			e.XMSSPubkey = hx(r.XMSSPubkey[:])
+		}
+
+		if r.HasBLS {
+			e.BLSPubkey = hx(r.BLSPubkey[:])
+		}
+
+		if r.ChainID != nil && res.ChainID == 0 {
+			res.ChainID, res.NetworkName = r.ChainID.Uint64(), r.NetworkName
+		}
+
+		e.Checks, e.Error = registrationChecks(results[r.Label])
+		if e.Error != nil {
+			e.Status = entryFailed
+		}
+
+		res.addEntry(e)
+	}
+
+	if bench, ok := results["dkg bench (local)"]; ok {
+		e := cliEntry{Label: "dkg bench (local)", Status: entryOK}
+
+		e.Checks, e.Error = registrationChecks(bench)
+		if e.Error != nil {
+			e.Status = entryFailed
+		}
+
+		res.addEntry(e)
+	}
+}
+
+// registrationChecks returns the checks of a target and, if any failed, the entry error naming them.
+func registrationChecks(results []testResult) ([]cliCheck, *cliErrorJSON) {
+	var (
+		checks []cliCheck
+		failed []string
+	)
+
+	for _, t := range results {
+		c := cliCheck{Name: t.Name, Verdict: string(t.Verdict)}
+		if t.Error.error != nil {
+			c.Error = t.Error.Error()
+		}
+
+		if t.Verdict == testVerdictFail {
+			failed = append(failed, t.Name)
+		}
+
+		checks = append(checks, c)
+	}
+
+	if len(failed) == 0 {
+		return checks, nil
+	}
+
+	return checks, &cliErrorJSON{Code: codeCheckFailed, Message: "failed checks: " + strings.Join(failed, ", ")}
+}
+
+// registrationFileKind is the --json kind of a written registration file.
+func registrationFileKind(path string) string {
+	if filepath.Base(filepath.Dir(path)) == "deposits" {
+		return "deposit_data"
+	}
+
+	return "pq_registration_data"
 }
 
 // loadRegistrationRequests builds the requests under test from the flags: one request from the key inputs, or one per
@@ -491,23 +615,99 @@ func loadRegistrationRequests(ctx context.Context, cfg *testRegistrationConfig) 
 		return nil
 	}
 
-	r := requestFromFlags(ctx, cfg)
-
-	for i := range entries {
-		e := entries[i]
-		if strings.EqualFold(strings.TrimPrefix(e.BLSPubkey, "0x"), hex.EncodeToString(r.BLSPubkey[:])) {
-			r.FileEntry = &e
-			break
-		}
+	reqs, err := requestsFromFlags(ctx, cfg)
+	if err != nil {
+		return err
 	}
 
-	cfg.requests = append(cfg.requests, r)
+	for _, r := range reqs {
+		for i := range entries {
+			e := entries[i]
+			if strings.EqualFold(strings.TrimPrefix(e.BLSPubkey, "0x"), hex.EncodeToString(r.BLSPubkey[:])) {
+				r.FileEntry = &e
+				break
+			}
+		}
+
+		cfg.requests = append(cfg.requests, r)
+	}
 
 	return nil
 }
 
+// requestsFromFlags builds one request per validator of --validator-indices: by default every validator of the locks,
+// or index 0 alone when a single-key input (a keystore, a public key or a signature) names one key.
+func requestsFromFlags(ctx context.Context, cfg *testRegistrationConfig) ([]*regRequest, error) {
+	singleKey := cfg.BLSPubkey != "" || cfg.XMSSPubkey != "" || cfg.VRFRoot != "" || len(cfg.Keystores) > 0 ||
+		cfg.TargetPubkey != "" || cfg.Signature != "" || cfg.SignPoP
+
+	idxs := cfg.ValidatorIdxs
+
+	switch {
+	case singleKey && len(idxs) > 1:
+		return nil, usageErr(errors.New("--validator-indices names more than one validator, but a single-key input " +
+			"(--keystore, --bls-pubkey, --xmss-pubkey, --vrf-root, --target-pubkey, --signature or --sign-pop) names one key"))
+	case len(idxs) == 0 && singleKey:
+		idxs = []int{0}
+	case len(idxs) == 0 || len(idxs) > 1:
+		n, err := lockValidatorCount(cfg)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(idxs) > 1 && n == 0 {
+			return nil, usageErr(errors.New("--validator-indices needs --lock-file or --pq-lock-file"))
+		}
+
+		if idxs, err = selectValidators(n, nil, idxs, nil); err != nil {
+			return nil, err
+		}
+	default: // One index: requestFromFlags checks it against the locks.
+	}
+
+	if len(idxs) == 0 {
+		idxs = []int{0} // No lock and no key input: KeyMaterial reports what is missing.
+	}
+
+	reqs := make([]*regRequest, 0, len(idxs))
+
+	for _, i := range idxs {
+		c := *cfg
+		c.ValidatorIdx = i
+		reqs = append(reqs, requestFromFlags(ctx, &c))
+	}
+
+	return reqs, nil
+}
+
+// lockValidatorCount returns the number of validators of --pq-lock-file, else of --lock-file, else 0.
+func lockValidatorCount(cfg *testRegistrationConfig) (int, error) {
+	path := cfg.PQLockFile
+	if path == "" {
+		path = cfg.LockFile
+	}
+
+	if path == "" {
+		return 0, nil
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, errors.Wrap(err, "read lock file", z.Str("path", path))
+	}
+
+	var lock struct {
+		Validators []json.RawMessage `json:"distributed_validators"`
+	}
+	if err := json.Unmarshal(b, &lock); err != nil {
+		return 0, errors.Wrap(err, "parse lock file", z.Str("path", path))
+	}
+
+	return len(lock.Validators), nil
+}
+
 // requestFromFlags builds the request of the key inputs. Input errors land in loadErr, which KeyMaterial reports.
-func requestFromFlags(ctx context.Context, cfg *testRegistrationConfig) *regRequest {
+func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regRequest {
 	r := &regRequest{Kind: cfg.Request, SweepThreshold: cfg.SweepETH, AmountGwei: cfg.AmountETH * pqreg.GweiPerETH, Format: pqreg.Format(cfg.Format)}
 	r.Label = r.Kind
 
@@ -812,16 +1012,21 @@ func loadDepositRequests(ctx context.Context, cfg *testRegistrationConfig) error
 		return nil
 	}
 
-	r := requestFromFlags(ctx, cfg)
-
-	for i := range entries {
-		if hexEqual(entries[i].Pubkey, hex.EncodeToString(r.XMSSPubkey[:])) {
-			r.DepositFile = &entries[i]
-			break
-		}
+	reqs, err := requestsFromFlags(ctx, cfg)
+	if err != nil {
+		return err
 	}
 
-	cfg.requests = append(cfg.requests, r)
+	for _, r := range reqs {
+		for i := range entries {
+			if hexEqual(entries[i].Pubkey, hex.EncodeToString(r.XMSSPubkey[:])) {
+				r.DepositFile = &entries[i]
+				break
+			}
+		}
+
+		cfg.requests = append(cfg.requests, r)
+	}
 
 	return nil
 }
