@@ -23,6 +23,8 @@ import (
 
 const (
 	registrationTestCategory = "registration"
+	// registrationSoloCmd is the subcommand of the tests that one operator runs alone.
+	registrationSoloCmd = "solo"
 	// registrationMinOperators and registrationMaxOperators are the smallest and the largest cluster the test accepts.
 	registrationMinOperators = 2
 	registrationMaxOperators = 10
@@ -68,13 +70,25 @@ type testRegistrationConfig struct {
 	InternetTestServersExclude []string
 }
 
-func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error)) *cobra.Command {
+func newTestRegistrationCmd(cmds ...*cobra.Command) *cobra.Command {
+	root := &cobra.Command{
+		Use:   registrationTestCategory,
+		Short: "Subcommands provide post-quantum key ceremony tests",
+		Long:  "Subcommands provide post-quantum key ceremony tests. Experimental: they need a charon built with the pq build tag.",
+	}
+
+	root.AddCommand(cmds...)
+
+	return root
+}
+
+func newTestRegistrationSoloCmd(runFunc func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error)) *cobra.Command {
 	var config testRegistrationConfig
 
 	cmd := &cobra.Command{
-		Use:   registrationTestCategory,
-		Short: "Run post-quantum key ceremony tests",
-		Long:  `Run post-quantum key ceremony tests. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster, and how fast its internet connection lets it. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
+		Use:   registrationSoloCmd,
+		Short: "Run post-quantum key ceremony tests of this machine alone",
+		Long:  `Run post-quantum key ceremony tests of this machine alone. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster, and how fast its internet connection lets it. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			// Zero operators stand for no flag, so a zero from the flag is refused here.
