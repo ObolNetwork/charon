@@ -168,7 +168,7 @@ func TestLoadRegistrationCluster(t *testing.T) {
 
 func TestRegistrationTestCmdFlags(t *testing.T) {
 	run := func(args ...string) error {
-		cmd := newTestRegistrationCmd(func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error) {
+		cmd := newTestRegistrationSoloCmd(func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error) {
 			return testCategoryResult{}, nil
 		})
 		cmd.SetArgs(args)
