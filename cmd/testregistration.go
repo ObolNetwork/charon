@@ -271,48 +271,55 @@ func loadRegistrationCluster(ctx context.Context, cfg testRegistrationConfig) (o
 		return cfg.Operators, 1, nil
 	}
 
-	if cfg.DefinitionFile != "" {
-		return loadRegistrationDefinition(ctx, cfg.DefinitionFile)
-	}
-
-	f, err := os.ReadFile(cfg.LockFile)
+	def, err := loadRegistrationDefinition(ctx, cfg.DefinitionFile, cfg.LockFile)
 	if err != nil {
-		return 0, 0, errors.Wrap(err, "read lock file", z.Str("path", cfg.LockFile))
-	}
-
-	var lock cluster.Lock
-
-	err = json.Unmarshal(f, &lock)
-	if err != nil {
-		return 0, 0, errors.Wrap(err, "unmarshal lock json", z.Str("path", cfg.LockFile))
-	}
-
-	return len(lock.Operators), lock.NumValidators, nil
-}
-
-// loadRegistrationDefinition returns the numbers of operators and of validators of the definition at the path or URL. It does
-// not verify the definition, so one that its operators have not signed yet is fine.
-func loadRegistrationDefinition(ctx context.Context, file string) (operators, validators int, err error) {
-	var def cluster.Definition
-
-	if validURI(file) {
-		def, err = cluster.FetchDefinition(ctx, file)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "fetch definition", z.Str("url", file))
-		}
-	} else {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "read definition file", z.Str("path", file))
-		}
-
-		err = json.Unmarshal(b, &def)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "unmarshal definition json", z.Str("path", file))
-		}
+		return 0, 0, err
 	}
 
 	return len(def.Operators), def.NumValidators, nil
+}
+
+// loadRegistrationDefinition returns the definition at the path or URL, else that of the lock file. It does not verify
+// it, so a definition that its operators have not signed yet is fine.
+func loadRegistrationDefinition(ctx context.Context, definitionFile, lockFile string) (cluster.Definition, error) {
+	if definitionFile == "" {
+		f, err := os.ReadFile(lockFile)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "read lock file", z.Str("path", lockFile))
+		}
+
+		var lock cluster.Lock
+
+		err = json.Unmarshal(f, &lock)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "unmarshal lock json", z.Str("path", lockFile))
+		}
+
+		return lock.Definition, nil
+	}
+
+	if validURI(definitionFile) {
+		def, err := cluster.FetchDefinition(ctx, definitionFile)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "fetch definition", z.Str("url", definitionFile))
+		}
+
+		return def, nil
+	}
+
+	b, err := os.ReadFile(definitionFile)
+	if err != nil {
+		return cluster.Definition{}, errors.Wrap(err, "read definition file", z.Str("path", definitionFile))
+	}
+
+	var def cluster.Definition
+
+	err = json.Unmarshal(b, &def)
+	if err != nil {
+		return cluster.Definition{}, errors.Wrap(err, "unmarshal definition json", z.Str("path", definitionFile))
+	}
+
+	return def, nil
 }
 
 // registrationCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
@@ -327,6 +334,12 @@ func registrationCeremonySpeedTest(_ context.Context, _ *testRegistrationConfig,
 // registrationSummary returns the lines after the results: the bottleneck, the leaves per second that it allows, and the time
 // that the keys of the validators take at this speed.
 func registrationSummary(bottleneck string, leaves float64, validators int) string {
+	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
+		registrationKeyTime(leaves, validators) + "\n\n"
+}
+
+// registrationKeyTime returns the sentences on the time that the keys of the validators take at the leaves per second.
+func registrationKeyTime(leaves float64, validators int) string {
 	keys := "1 validator key takes"
 	if validators != 1 {
 		keys = strconv.Itoa(validators) + " validator keys take"
@@ -334,9 +347,8 @@ func registrationSummary(bottleneck string, leaves float64, validators int) stri
 
 	seconds := float64(validators) * registrationKeyLeaves / leaves
 
-	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
-		"A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
-		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed.\n\n"
+	return "A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
+		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed."
 }
 
 // registrationTimeString returns a time in days, hours and minutes, with its two largest units.
