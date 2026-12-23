@@ -76,6 +76,7 @@ func New() *cobra.Command {
 				newTestInfraCmd(runTestInfra),
 				newTestRegistrationCmd(
 					newTestRegistrationSoloCmd(runTestRegistration),
+					newTestRegistrationClusterCmd(runTestRegistrationCluster),
 				),
 			),
 		),

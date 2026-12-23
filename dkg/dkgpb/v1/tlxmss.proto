@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package dkg.dkgpb.v1;
+
+option go_package = "github.com/obolnetwork/charon/dkg/dkgpb/v1";
+
+// TlxmssFrame is one length-delimited message on the long-lived ordered stream between two operators of the
+// experimental post-quantum (threshold leanXMSS) key ceremony, protocol /charon/dkg/tlxmss/0.1.0.
+message TlxmssFrame {
+  // validator is the index of the validator whose key ceremony the frame belongs to.
+  uint32 validator = 1;
+  // tag is the opaque tlxmss frame tag.
+  uint64 tag = 2;
+  // payload is the opaque tlxmss frame: 64-bit words, little endian.
+  bytes payload = 3;
+  // done is set on the last message of a stream: the sender finished and closes the stream.
+  bool done = 4;
+}
