@@ -169,6 +169,64 @@ func TestRemoveOperatorsProtocol_MoreThanF(t *testing.T) {
 	}
 }
 
+// TestRemoveOperatorsProtocol_LeadingOperators removes the leading operators, such that the compacted
+// indices of the remaining nodes do not overlap with the original indices of any participating node.
+func TestRemoveOperatorsProtocol_LeadingOperators(t *testing.T) {
+	const (
+		numValidators    = 1
+		numNodes         = 9
+		threshold        = 6
+		numRemoved       = 6 // Operators 0-5 are removed, 6-8 remain.
+		firstParticipant = 3 // Operators 3-8 participate, 3-5 are removed but needed to reach the threshold.
+	)
+
+	srcClusterDir := createTestCluster(t, numNodes, threshold, numValidators)
+	dstClusterDir := t.TempDir()
+
+	lockFilePath := path.Join(nodeDir(srcClusterDir, 0), clusterLockFile)
+	lock, err := dkg.LoadAndVerifyClusterLock(t.Context(), lockFilePath, "", false)
+	require.NoError(t, err)
+
+	enrs := make([]string, 0, numNodes)
+	for _, op := range lock.Operators {
+		enrs = append(enrs, op.ENR)
+	}
+
+	outputNodeDirs := getNodeDirs(dstClusterDir, numNodes, getNodeIdxs(numRemoved)...)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	runProtocol(t, numNodes, func(relayAddr string, n int) error {
+		if n < firstParticipant {
+			// Non-participating nodes do not run the protocol.
+			return nil
+		}
+
+		dkgConfig := createDKGConfig(t, relayAddr)
+		ndir := nodeDir(srcClusterDir, n)
+		removeConfig := dkg.RemoveOperatorsConfig{
+			LockFilePath:       path.Join(ndir, clusterLockFile),
+			PrivateKeyPath:     p2p.KeyPath(ndir),
+			ValidatorKeysDir:   path.Join(ndir, validatorKeysDir),
+			OutputDir:          nodeDir(dstClusterDir, n),
+			RemovingENRs:       enrs[:numRemoved],
+			ParticipatingENRs:  enrs[firstParticipant:],
+			ProposerConfigFile: proposerconfig.FilePath(ndir),
+			OverridesFile:      overridesPath(ndir),
+		}
+
+		err := dkg.RunRemoveOperatorsProtocol(ctx, removeConfig, dkgConfig)
+		if err != nil {
+			return failNode(t, cancel, n, err)
+		}
+
+		return nil
+	})
+
+	verifyClusterValidators(t, numValidators, outputNodeDirs)
+}
+
 func TestRemoveOperatorsProtocol_AllNodes(t *testing.T) {
 	const (
 		numValidators = 3
