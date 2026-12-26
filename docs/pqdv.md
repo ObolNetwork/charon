@@ -43,8 +43,8 @@ on ethresear.ch.
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
 | One-off files at key generation: each share's one-off records provisioned (`one_off_records/<operator>/`), the round 1 of every one-off leaf precomputed among the first t operators (`one_off_rho.json`, tlxmss's dealer format), and a sidecar binding the records to the lock and its chain (`charon-one-off.json`) | works |
 | Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works |
-| Trusted dealer: `charon create cluster --pq --dealer` with `--pq-no-deposit` or `--pq-deposit-contract` | works, for disposable keys |
-| One-off signing: `charon alpha pq deposit sign`, `fetch`, `prepare`, `combine`, `charon create registration`; files and stubbed API, no override for keys of the ceremony or the dealer | works; the p2p ceremony is a stub |
+| Trusted dealer: `charon create cluster --pq --dealer`, keys unbound by default (`--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs bindings) | works, for disposable keys |
+| One-off signing: `charon alpha pq deposit sign`, `fetch`, `prepare`, `combine`, `charon create registration`; files and stubbed API, no override for keys of the ceremony or the dealer | works; the p2p ceremony is a stub; deposit bindings (leaf 1) are dormant and need `--enable-dormant-one-offs` |
 | Leaf-record interchange as EIP-8559 files | designed, not built |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
