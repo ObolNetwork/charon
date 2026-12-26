@@ -46,9 +46,10 @@ const (
 	// Eip8394TopUpSize is the calldata of a top-up of an occupied key: 0x01 ‖ top-up record.
 	Eip8394TopUpSize = 1 + Eip8394TopUpRecordSize // 49
 
-	// DepositLeaf is the leaf of the deposit binding in charon's leaf layouts (dvlayout.PreregistrationLeaf), signed
-	// once per key. The contract accepts any leaf.
-	DepositLeaf = PreregistrationLeaf
+	// DepositLeaf is the leaf of the deposit binding in charon's leaf layouts (dvlayout.DepositBindingLeaf), signed
+	// once per key. The contract accepts any leaf. Dormant at consensus-specs v1.7.3 (no consensus consumer yet):
+	// charon signs it only when dormant one-offs are enabled explicitly.
+	DepositLeaf = 1
 
 	// GweiPerETH converts the whole-ETH flags to the gwei of the records.
 	GweiPerETH = 1_000_000_000
