@@ -146,13 +146,14 @@ followed:
   binds a key to its withdrawal credentials before the first deposit lands. Anyone who sees a deposit for a key in the
   mempool can send a cheaper one with their own credentials first, and the victim's deposit then tops up the
   attacker's validator; a reorg that drops the first deposit opens the same race again. Our tooling mitigates this:
-  - **private submission:** send deposits through a private transaction RPC or builder, never the public mempool;
+  - **private submission:** send deposits through a private transaction RPC or builder, never the public mempool
+    (charon never sends a transaction; its checks say so);
   - **wait for finality:** fund a new key with a small first deposit, and send the rest only once that deposit is
     finalized and the beacon node shows the key with our execution address;
-  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request deposit` (on
+  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request izar-deposit` (on
     `oisin/pq-test-registration`) fails a key that the beacon node already knows, or has pending, with another
-    execution address, so a top-up never lands on
-    someone else's validator.
+    execution address, so a top-up never lands on someone else's validator, and warns while the key's first deposit
+    is not finalized. It also builds and writes the unsigned deposits (`--write`).
 
   The "blank keys now, addresses later" flow is safe only once a binding exists again (EIP-8394-rev or similar).
 - **sys-asm.** charon's EIP-8483 constants (proof-of-possession domain, fee, verifier address and ABI length,
