@@ -54,13 +54,15 @@ The supported shapes are 3-of-4 (one fault) and 2-of-3 (testing). 5-of-7 is refu
 
 ## Roadmap
 
-The consensus target is moving. The [pq-orbit](https://github.com/ethereum/consensus-specs/tree/pq-orbit) spec (a
-capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregation) may land on devnets before the
-`pq` branch this work started from. We'll follow whichever runs first, in roughly this order:
+The consensus target is moving. Orbit (EIP-8558: a capped attesting set of a core and an orbit, Gasper with
+leanXMSS, no aggregation) is now part of Izar in consensus-specs v1.7.3 (f6c55716, 12-23), which supersedes the
+`pq-orbit` branch; orb-devnet-1 runs it from genesis. The gasper `pq` branch this work started from is unchanged. See
+[consensus-specs v1.7.3](#consensus-specs-v173) for what changed for us. We'll follow whichever runs first, in roughly
+this order:
 
 1. **Layouts named after their consensus.** Done: `dv-v1` is now `gasper-v0`, and `orbit-v0` is ported from tlxmss:
-   - fixed one-off leaves: the proof of possession at 0, the preregistration at 1, the exit at 2, spares to 15 (255 in
-     `gasper-v0`);
+   - fixed one-off leaves: the proof of possession at 0, the deposit binding at 1 and the exit at 2 (both dormant at
+     v1.7.3), spares to 15 (255 in `gasper-v0`);
    - epoch-indexed attestations for core validators;
    - a planned attestation class (class 4) for orbit validators, whose set is fixed one epoch ahead: at the start of
      epoch E for E + 1. At the fork the upgrade epoch and the next are drawn late, so round 1 for them runs just in
@@ -70,7 +72,7 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    Each class covers a default count of leaves that scales with the key's lifetime: 16,384 for 3 years, 1,024 for the
    devnet lifetime of 12,600 epochs. A devnet `orbit-v0` key is then 16,712 leaves (a `gasper-v0` one 16,952), and its
    ceremony sends about leaves × 1.42 MB = 23.8 GB per operator at 3-of-4
-   ([sizes](../dkg/pq/README.md#ceremony-size)). `pq-orbit` eda0e51e has `CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024, 8,192
+   ([sizes](../dkg/pq/README.md#ceremony-size)). Izar at v1.7.3 has `CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024, 8,192
    attesters an epoch, which sizes the PTC class.
 
    Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
@@ -85,15 +87,15 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
 4. **Registration tooling before the fork.** For each cluster:
-   - the proof of possession, preregistration and a pre-signed exit;
+   - the EIP-8483 proof of possession (the deposit binding and a pre-signed exit are dormant at v1.7.3);
    - consolidation entries, so that validators sharing a withdrawal address need one key ceremony between them. A
      consolidating source needs no leanXMSS proof of possession and burns no leaf of the target's key
      (consensus-specs #5987, EIP-8483 PR #12927), so the only fan-in limit is EIP-8483's per-target cap.
 
    Proposed design, not built: one request and partial format for one-off signing that works as a synchronous p2p
    ceremony (like the proposer-config edit), asynchronously through the Obol API, or as files carried between cold
-   machines. `charon deposit sign` and `charon deposit fetch` produce the EIP-8205 preregistration (pq-orbit deposits
-   are unsigned); `charon deposit prepare` and `charon deposit combine` serve the offline flow, and
+   machines. `charon deposit sign` and `charon deposit fetch` produce the deposit binding (EIP-8394 as
+   ethereum/EIPs#12968 revises it; dormant, since Izar deposits are unsigned); `charon deposit prepare` and `charon deposit combine` serve the offline flow, and
    `--validator-private-keys` names the key shares to open:
    - all shares on one cold machine: `charon deposit sign --offline --validator-private-keys ks0,ks1,ks2 --lock
      cluster-lock.json --withdrawal-address 0x…` signs with each share and combines locally;
@@ -101,7 +103,7 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
      `sign --offline --request` and writes `partial-N.json`, and `combine` checks everything against the lock.
 
    Output files follow ethstaker-deposit-cli's names and contents (`pq_registrations/pq_registration_data-<timestamp>.json`
-   for EIP-8483, `deposit_registrations/deposit_registration_data-<timestamp>.json` for EIP-8205), plus an EIP-8559
+   for EIP-8483, `deposits/deposit_data-<timestamp>.json` for deposits), plus an EIP-8559
    file per share for the leaves signed. By default `deposit sign` requires each share's one-off leaf record next to
    its key, matching the key and chain, and refuses while a running duty signer holds the records directory; a loudly
    named developer override lifts these checks.
@@ -117,6 +119,46 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
    
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
+
+## consensus-specs v1.7.3
+
+v1.7.3 (f6c55716) is the base of orb-devnet-1. What changed for this branch, against the `pq-orbit` eda0e51e it
+followed:
+
+- **Orbit is in Izar.** The attesting set (`get_attesting_set`, `CORE_SIZE` 7,168, `ORBIT_SIZE` 1,024,
+  `ATTESTING_SET_EPOCHS` 3), the PTC, the signing root padding and the signing functions are unchanged, so
+  `orbit-v0` keeps its name and leaves; only the spec it cites changes. `MAX_EFFECTIVE_BALANCE_IZAR` is 8,192 ETH.
+- **No EIP-8205 preregistrations** (#6056) and **no voluntary exits** (#6069): a validator exits with a full-exit EL
+  withdrawal request from its execution address, which needs no validator signature. The Izar validator record keeps
+  an `execution_address` and a `max_effective_balance`, not withdrawal credentials.
+- **Izar deposits are unsigned.** The deposit's 48 B `pubkey` is `0x00×8 ‖ XMSS key`, its 96 B `signature` field holds
+  the VRF root and 56 zero bytes, and the CL checks no signature. The last 20 bytes of the withdrawal credentials
+  become the execution address; bytes 1 and 2 can set the sweep threshold in whole ETH, little-endian (below 32 or
+  above 8,192 it is 8,192). A `0x00` prefix creates no validator, and a deposit to a key already in the registry tops
+  it up. Beacon APIs may show the key as 40 B or as the padded 48 B; tooling accepts both.
+- **One-off leaves 1 and 2 are dormant.** Leaf 1 (the deposit binding, now EIP-8394 as ethereum/EIPs#12968 revises it)
+  has no CL consumer; its only consumer would be that draft's EL key registry, which is open and may fall outside
+  Hegotá. Leaf 2 (exit) has no consumer on the Izar line. Both stay reserved, and the key ceremony still precomputes
+  their round 1, but nothing signs them unless dormant one-offs are enabled with an explicit flag marked "no
+  consensus consumer yet" (`dvlayout.OneOffKind.Dormant`, `ErrDormantOneOff`). Leaf 0, the EIP-8483 proof of
+  possession, stays live. The gasper `pq` line is unchanged.
+- **Unsigned deposits bring back front-running and reorg risk.** With no signature and no preregistration, nothing
+  binds a key to its withdrawal credentials before the first deposit lands. Anyone who sees a deposit for a key in the
+  mempool can send a cheaper one with their own credentials first, and the victim's deposit then tops up the
+  attacker's validator; a reorg that drops the first deposit opens the same race again. Our tooling mitigates this:
+  - **private submission:** send deposits through a private transaction RPC or builder, never the public mempool;
+  - **wait for finality:** fund a new key with a small first deposit, and send the rest only once that deposit is
+    finalized and the beacon node shows the key with our execution address;
+  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request deposit` (on
+    `oisin/pq-test-registration`) fails a key that the beacon node already knows, or has pending, with another
+    execution address, so a top-up never lands on
+    someone else's validator.
+
+  The "blank keys now, addresses later" flow is safe only once a binding exists again (EIP-8394-rev or similar).
+- **sys-asm.** charon's EIP-8483 constants (proof-of-possession domain, fee, verifier address and ABI length,
+  little-endian sweep threshold) follow sys-asm 38c6ece0, the orb-devnet-1 pin. sys-asm#64 (hegota-devnet-2) changes
+  them: split validator and builder PoP domains, no fee, a big-endian sweep threshold in calldata and new addresses.
+  We follow it when a devnet pins it.
 
 ## Wishlist
 
@@ -151,8 +193,8 @@ capped attesting set of a core and an orbit, Gasper with leanXMSS, no aggregatio
   (`PQ_PARTIAL_V1`) fills the 2,264 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
   bitmask and 20 B for each of the m opened chains. That fits 3 quorums for m ≤ 37, 2 for m ≤ 56 and 1 above; m is
   about 46 on average (27 to 80), so a partial usually carries 2 of the 3 quorums of a 3-of-4 operator.
-- The signed message is the 32 B signing root padded with 8 zero bytes, as the `pq-orbit` specs'
-  `compute_signing_root` returns it.
+- The signed message is the 32 B signing root padded with 8 zero bytes, as the Izar specs'
+  `compute_signing_root` returns it (consensus-specs v1.7.3).
 
 The keystore for one operator's share is a draft ERC:
 [ObolNetwork/ERCs#1](https://github.com/ObolNetwork/ERCs/pull/1).
@@ -168,7 +210,7 @@ The keystore for one operator's share is a draft ERC:
 | `core/validatorapi/` | the selections endpoint, header and PQ submit routing |
 | `eth2util/dvlayout/` | the `gasper-v0` and `orbit-v0` leaf layouts |
 | `p2p/hybrid.go` | the hybrid post-quantum TLS transport |
-| `testutil/validatormock/pqattest.go`, `testutil/beaconmock/pqorbit.go` | the mock PQ VC and pq-orbit duties for the readiness test |
+| `testutil/validatormock/pqattest.go`, `testutil/beaconmock/pqorbit.go` | the mock PQ VC and Izar (core and orbit) duties for the readiness test |
 
 ## Build and test
 

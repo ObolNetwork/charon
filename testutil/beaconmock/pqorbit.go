@@ -17,7 +17,7 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 )
 
-// PQOrbitSet is the attesting set of the pq-orbit consensus-specs branch, reduced to what a beacon node's attester
+// PQOrbitSet is the attesting set of Izar (EIP-8558, consensus-specs v1.7.3), reduced to what a beacon node's attester
 // duties show: a core that attests every epoch, and an orbit of OrbitSize validators drawn from the candidates for each
 // epoch. The attesting set of epoch E + 1 is in the state from the start of epoch E (get_attesting_set), so a beacon
 // node serves duties up to the next epoch only.
@@ -106,7 +106,7 @@ func pqOrbitHash(epoch eth2p0.Epoch, idx eth2p0.ValidatorIndex, domain byte) uin
 	return binary.LittleEndian.Uint64(h[:8])
 }
 
-// WithPQOrbitAttesterDuties configures the mock to serve the attester duties of a pq-orbit attesting set (see
+// WithPQOrbitAttesterDuties configures the mock to serve the attester duties of an Izar attesting set (see
 // PQOrbitSet). A request for an epoch after the next one on the mock's clock fails, as the set is not drawn yet.
 func WithPQOrbitAttesterDuties(set PQOrbitSet) Option {
 	return func(mock *Mock) {

@@ -30,8 +30,9 @@ import (
 )
 
 // The one-off files of a key share, next to its keystore. The key ceremony and a trusted dealer (charon create cluster
-// --pq --dealer) write the same ones, so the first one-off of a fresh key (the EIP-8394 deposit binding, the EIP-8483
-// proof of possession) needs no override and, with the precomputed round 1, a single pass on a cold machine.
+// --pq --dealer) write the same ones, so the first one-off of a fresh key (the EIP-8483 proof of possession, or the
+// dormant EIP-8394 deposit binding) needs no override and, with the precomputed round 1, a single pass on a cold
+// machine. The round 1 of the dormant leaves 1 and 2 is precomputed too, so the reservation holds if a consumer comes.
 const (
 	// OneOffRecordsDir holds the share's leaf records for one-off signing, one subdirectory per operator index
 	// (OneOffRecords): provisioned at creation, so the one-off record (leafguard-0) exists from the start.

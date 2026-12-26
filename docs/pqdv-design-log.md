@@ -112,3 +112,19 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Why it isn't the default:** we don't spend hot-path time we can avoid. Charon can serve both, since the
       round-0 post-decision exchange already exists as the fallback. A VC may use the header path as its first
       integration, and measuring both on the same duty traces is part of the first devnet trial.
+18. **consensus-specs v1.7.3: one-off leaves 1 and 2 go dormant; unsigned deposits need tooling guards.** Orbit is in
+    Izar (EIP-8558), EIP-8205 preregistrations and voluntary exits are gone (#6056, #6069), and Izar deposits carry
+    the VRF root in place of a signature.
+    - **Leaves stay reserved, signing is off.** Dropping leaves 1 (deposit binding) and 2 (exit) would change every
+      layout and every key; keeping them costs nothing, since the ceremony already precomputes their round 1. Nothing
+      signs them unless dormant one-offs are enabled explicitly, with a flag that says "no consensus consumer yet". A
+      binding signed today for a consumer that never lands would burn a sign-once leaf for nothing, and one that lands
+      with another message format could not be re-signed at the same leaf.
+    - **Leaf 0 stays live.** The EIP-8483 proof of possession (Heze registration of BLS validators) is unchanged.
+    - **Unsigned deposits are front-runnable again.** Without a signature or a preregistration, the first deposit for
+      a key sets its execution address, and a later one tops it up. Mitigations in our tooling: submit privately,
+      fund with a small first deposit and wait for its finality before the rest, and refuse to deposit to a key the
+      beacon node already knows (or has pending) with another execution address. This is weaker than a binding: it
+      narrows the race, it doesn't close it.
+    - **sys-asm constants follow the devnet pin** (38c6ece0, orb-devnet-1), not sys-asm#64, which is held for
+      hegota-devnet-2.

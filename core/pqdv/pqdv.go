@@ -38,13 +38,13 @@ const (
 	// PublicKeySize is the size of a group public key, P || root.
 	PublicKeySize = 40
 	// RootSize is the size of the message that leanXMSS signs: a 32-byte consensus signing root padded with 8 zero
-	// bytes, as the pq-orbit specs' compute_signing_root returns it (see PadRoot).
+	// bytes, as the Izar specs' (consensus-specs v1.7.3) compute_signing_root returns it (see PadRoot).
 	RootSize = 40
 	// SignatureSize is the size of a leanXMSS signature.
 	SignatureSize = 2264
 )
 
-// PadRoot returns the 40-byte message of a 32-byte signing root: the root and 8 zero bytes, as the pq-orbit specs'
+// PadRoot returns the 40-byte message of a 32-byte signing root: the root and 8 zero bytes, as the Izar specs'
 // compute_signing_root pads it. charon keeps 32-byte roots in its consensus and parsigex and pads them only at the
 // tlxmss boundary.
 func PadRoot(root [32]byte) [RootSize]byte {
