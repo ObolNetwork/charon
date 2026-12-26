@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,7 +84,7 @@ const (
 )
 
 // TestPQDVReadiness runs a 3-of-4 PQ DV cluster (orbit-v0 keys of 32 validators from the PQ DKG, 16 core and 16 orbit
-// candidates of which 8 attest per epoch) through full 32-slot epochs on the wall clock with gloas timing, each node with charon's fetcher, QBFT
+// candidates of which 8 attest per epoch, the Izar attesting set of consensus-specs v1.7.3) through full 32-slot epochs on the wall clock with gloas timing, each node with charon's fetcher, QBFT
 // consensus with PQ randomness shares on COMMIT, dutydb, parsigex and the PQ validator API, and a mock PQ VC
 // (validatormock.RunPQAttester) holding the operator's tlxmss shares:
 //
@@ -134,6 +135,12 @@ func TestPQDVReadiness(t *testing.T) {
 		beaconmock.WithSlotsPerEpoch(pqSlotsPerEpoch),
 		beaconmock.WithSpecOverride("GLOAS_FORK_VERSION", "0x07000000"),
 		beaconmock.WithSpecOverride("GLOAS_FORK_EPOCH", "0"),
+		// Izar (consensus-specs v1.7.3) from the anchor epoch, with orbit in it as on orb-devnet-1 (no separate
+		// pq-orbit fork): the attesting set below follows its core and orbit (CORE_SIZE and ORBIT_SIZE scaled down).
+		beaconmock.WithSpecOverride("IZAR_FORK_VERSION", "0x09000000"),
+		beaconmock.WithSpecOverride("IZAR_FORK_EPOCH", strconv.Itoa(pqAnchorEpoch)),
+		beaconmock.WithSpecOverride("CORE_SIZE", strconv.Itoa(pqValidators/2)),
+		beaconmock.WithSpecOverride("ORBIT_SIZE", strconv.Itoa(pqOrbitSize)),
 		beaconmock.WithPQOrbitAttesterDuties(set),
 		beaconmock.WithAttestationDataLatency(func(slot eth2p0.Slot) time.Duration {
 			return 20*time.Millisecond + time.Duration(uint64(slot)%5)*10*time.Millisecond

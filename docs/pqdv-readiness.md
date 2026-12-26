@@ -14,8 +14,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
 
 - **Keys.** The PQ DKG (`charon alpha pq dkg`, in process) makes `orbit-v0` core keys for 32 validators: the one-off
   leaves, 8 attestation epochs and one leaf per class (27 leaves each, about 33 s for all 32).
-- **Beacon node.** The beaconmock has 32-slot epochs, gloas from genesis (attestations due at 2500 bps) and a
-  pq-orbit attesting set (`beaconmock.WithPQOrbitAttesterDuties`):
+- **Beacon node.** The beaconmock has 32-slot epochs, gloas from genesis (attestations due at 2500 bps), Izar from the
+  anchor epoch (consensus-specs v1.7.3, orbit included, as on orb-devnet-1) and its attesting set
+  (`beaconmock.WithPQOrbitAttesterDuties`, with `CORE_SIZE` and `ORBIT_SIZE` scaled down in the spec):
   - 16 core validators attest every epoch;
   - 8 of 16 orbit candidates are drawn per epoch, so 24 attestations an epoch;
   - duties are served up to the next epoch only, since that epoch's set is fixed from the start of the current one;
@@ -91,7 +92,7 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - it goes through `eth2wrap`, which drops response headers;
   - it takes duties by 48-byte BLS keys from `ActiveValidators`;
   - it signs with `SignFunc`;
-  - it runs aggregation, which pq-orbit drops.
+  - it runs aggregation and sync committee duties, which Izar drops.
 
   Its intra-slot times were already fork-aware (`core.NewSlotOffsetFunc`, 2500 bps at gloas).
 - **beaconmock** had defaults that don't match a PQ devnet:
@@ -139,15 +140,19 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
 ## Kurtosis (once PQ client images exist)
 
 The same scenario on [kurtosis-charon](https://github.com/ObolNetwork/kurtosis-charon), as a new args-file
-`deployments/pq-orbit-<cl>-<vc>.yaml`:
+`deployments/izar-<cl>-<vc>.yaml`:
 
-1. **Network.** A pq-orbit-capable EL and CL pair on the `ethereum-package` fork:
-   - `network_params`: `pq_fork_epoch` (or the spec's name for it), `seconds_per_slot: 12`, 32-slot epochs;
+1. **Network.** An Izar-capable EL and CL pair (consensus-specs v1.7.3, the orb-devnet-1 images) on the
+   `ethereum-package` fork:
+   - `network_params`: Izar at genesis as on orb-devnet-1 (`izar_fork_epoch: 0`, or the package's name for it),
+     `seconds_per_slot: 12`, 32-slot epochs;
    - a small attesting set (`CORE_SIZE`, `ORBIT_SIZE` overrides) so the cluster's validators are drawn.
 2. **Keys.** Run `charon alpha pq dkg` in a one-shot Kurtosis service before the charon nodes, with `--pq-layout
-   orbit-v0` and devnet lifetime, and mount each node's `pq/` directory. Register the keys at genesis:
-   preregistration and proof of possession, so `preregistered_validator_keys_mnemonic` gets a PQ counterpart in the
-   genesis generator, or a pre-fork registration step with `charon deposit sign` once it exists.
+   orbit-v0` and devnet lifetime, and mount each node's `pq/` directory. Put the keys in genesis: with Izar
+   at genesis, the generator needs each validator's XMSS key and VRF root (a PQ counterpart of
+   `preregistered_validator_keys_mnemonic`). After genesis a key joins with an unsigned Izar deposit
+   (`0x00×8 ‖ key`, the VRF root in the signature field), with the front-running guards of
+   [pqdv.md](pqdv.md#consensus-specs-v173).
 3. **Charon.** `vc_type: charon` with `charon_node_count: 4` and a PQ image. `charon run` would take the cache and
    public keystores, which isn't wired yet, plus the PQ validator API on a loopback or unix-socket listener shared with the VC container, and a
    persistent volume for `pq-fence.json`.
