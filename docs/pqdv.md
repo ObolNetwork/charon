@@ -216,7 +216,9 @@ The keystore for one operator's share is a draft ERC:
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual.
+behaves as usual. Build tlxmss from the branch that matches `dkg/pq/tlxmss.h`: `dkg-one-offs` (tlxmss #6) for this
+branch; `oisin/pq-test-registration` and up also need the dry run of tlxmss #3 for `charon alpha test registration
+--groups keygen`, which is `dry-run-on-stack` (#3 rebased onto `dkg-one-offs`) until it is pushed and merged.
 
 ```sh
 export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release
