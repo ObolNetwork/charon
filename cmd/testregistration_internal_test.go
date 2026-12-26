@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/pq"
 )
@@ -249,4 +250,38 @@ func TestRegistrationResultFile(t *testing.T) {
 	b, err = json.Marshal(allCategoriesResult{})
 	require.NoError(t, err)
 	require.NotContains(t, string(b), `"pq_registration"`)
+}
+
+// TestRegistrationKeygenCLI runs the keygen group through the command: one JSON object and the exit codes of a build
+// without PQ support, --publish refused, and the exit code of a failed keygen test.
+func TestRegistrationKeygenCLI(t *testing.T) {
+	stdout, code, err := runCLI(t, "alpha", "test", "registration", "--groups", "keygen", "--operators", "4", "--publish", "--json")
+	require.ErrorContains(t, err, "publishing the keygen results is not supported yet")
+	require.Equal(t, exitUsage, code)
+	require.Equal(t, exitUsage, decodeCLIResult(t, stdout).ExitCode)
+
+	_, code, err = runCLI(t, "alpha", "test", "registration", "--groups", "bench", "--json")
+	require.ErrorContains(t, err, "unknown --groups")
+	require.Equal(t, exitUsage, code)
+
+	if !pq.Supported {
+		stdout, code, err = runCLI(t, "alpha", "test", "registration", "--groups", "keygen", "--operators", "4", "--json")
+		require.ErrorContains(t, err, "built without post-quantum support")
+		require.Equal(t, exitUsage, code)
+
+		res := decodeCLIResult(t, stdout)
+		require.Equal(t, exitUsage, res.ExitCode)
+		require.NotNil(t, res.Error)
+	}
+
+	// A failed keygen test fails the keygen entry, which exits 3 as a failed request check does.
+	res := newCLIResult("charon alpha test registration")
+	target := registrationTarget(4)
+	addRegistrationEntries(res, nil, map[string][]testResult{
+		target: {failedTestResult(testResult{Name: "InternetLatency"}, errors.New("no server"))},
+	}, target)
+	require.Len(t, res.Entries, 1)
+	require.Equal(t, registrationGroupKeygen, res.Entries[0].MessageType)
+	require.Equal(t, 1, res.failedEntries())
+	require.Equal(t, exitPartial, ExitCode(partialErr(res.failedEntries(), len(res.Entries))))
 }

@@ -186,3 +186,22 @@ func TestRegistrationTamperedSignature(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testVerdictOk, findResult(t, res, "SignatureVerify").Verdict)
 }
+
+// TestRegistrationKeygenPQCLI runs the keygen group's dry run through the command as one JSON object.
+func TestRegistrationKeygenPQCLI(t *testing.T) {
+	stdout, code, err := runCLI(t, "alpha", "test", "registration", "--groups", "keygen", "--operators", "4",
+		"--duration", "1ms", "--test-cases", "CeremonySpeed", "--json")
+	require.NoError(t, err, stdout)
+	require.Equal(t, exitOK, code)
+
+	res := decodeCLIResult(t, stdout)
+	require.Len(t, res.Entries, 1)
+
+	e := res.Entries[0]
+	require.Equal(t, registrationGroupKeygen, e.MessageType)
+	require.Equal(t, "4 operator ceremony", e.Label)
+	require.Equal(t, entryOK, e.Status)
+	require.Len(t, e.Checks, 2)
+	require.Equal(t, "CeremonySpeed", e.Checks[0].Name)
+	require.Equal(t, registrationKeyTime, e.Checks[1].Name)
+}

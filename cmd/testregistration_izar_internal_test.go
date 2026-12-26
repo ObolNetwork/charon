@@ -25,9 +25,11 @@ type izarCL struct {
 	validator string // Execution address of the key's validator; empty for none.
 	// byShortKey serves the validator only under the 40-byte key, as a client that does not pad it would.
 	byShortKey bool
-	pending    []string // Execution addresses of the pending deposits, in queue order.
-	pendingAt  string
-	finalized  string
+	// final serves the validator in the finalized state too.
+	final     bool
+	pending   []string // Execution addresses of the pending deposits, in queue order.
+	pendingAt string
+	finalized string
 }
 
 func (m *izarCL) handler(t *testing.T) http.HandlerFunc {
@@ -39,8 +41,9 @@ func (m *izarCL) handler(t *testing.T) http.HandlerFunc {
 		write := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/eth/v1/beacon/states/head/validators/0x"):
-			id := strings.TrimPrefix(r.URL.Path, "/eth/v1/beacon/states/head/validators/0x")
+		case strings.HasPrefix(r.URL.Path, "/eth/v1/beacon/states/head/validators/0x"),
+			m.final && strings.HasPrefix(r.URL.Path, "/eth/v1/beacon/states/finalized/validators/0x"):
+			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/0x")+3:]
 
 			want := padded
 			if m.byShortKey {
@@ -164,10 +167,15 @@ func TestRegistrationIzarDeposit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testVerdictFail, findResult(t, res, "RegistrationFile").Verdict)
 
-	// Our own validator, found by the 40-byte key: a top-up.
-	res, err = runTestRegistration(t.Context(), io.Discard, withCL(&izarCL{key: key, validator: regTestSender, byShortKey: true}))
+	// Our own finalized validator, found by the 40-byte key: a top-up.
+	res, err = runTestRegistration(t.Context(), io.Discard, withCL(&izarCL{key: key, validator: regTestSender, byShortKey: true, final: true}))
 	require.NoError(t, err)
 	require.Equal(t, testVerdictOk, findResult(t, res, "CLValidator").Verdict)
+
+	// Our own validator in the head state only: wait for finality before topping it up.
+	res, err = runTestRegistration(t.Context(), io.Discard, withCL(&izarCL{key: key, validator: regTestSender}))
+	require.NoError(t, err)
+	require.Equal(t, testVerdictAvg, findResult(t, res, "CLValidator").Verdict)
 
 	// Someone else's validator: never deposit.
 	res, err = runTestRegistration(t.Context(), io.Discard, withCL(&izarCL{key: key, validator: other}))

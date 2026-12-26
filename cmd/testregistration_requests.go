@@ -429,6 +429,10 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		return res, err
 	}
 
+	if runKeygen && cfg.Publish {
+		return res, usageErr(errors.New("publishing the keygen results is not supported yet: drop --publish or the keygen group"))
+	}
+
 	testCases := supportedRegistrationTestCases()
 
 	var queuedTests, keygenTests []testCaseName
@@ -548,6 +552,8 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 			switch {
 			case r.failed:
 				log.Warn(ctx, "Not writing a request with a failed check", nil, z.Str("request", r.Label))
+			case r.Kind == regKindIzarDeposit && cfg.BeaconEndpoint == "":
+				log.Warn(ctx, "Writing an Izar deposit without the beacon checks (no --beacon-endpoint): check the key is not already taken, and wait for the finality of a first deposit, before sending it", nil, z.Str("request", r.Label))
 			case r.Signature != nil && !r.verified:
 				log.Warn(ctx, "Writing a request whose signature was not verified (no pq build, no execution endpoint)", nil, z.Str("request", r.Label))
 			default:
@@ -2552,11 +2558,16 @@ func (e beaconStatusError) Error() string {
 }
 
 func fetchBeaconValidator(ctx context.Context, cfg *testRegistrationConfig, pubkey []byte) (beaconValidator, bool, error) {
+	return fetchBeaconValidatorAt(ctx, cfg, "head", pubkey)
+}
+
+// fetchBeaconValidatorAt returns the validator of pubkey in the state (head, finalized, ...), and false if it has none.
+func fetchBeaconValidatorAt(ctx context.Context, cfg *testRegistrationConfig, state string, pubkey []byte) (beaconValidator, bool, error) {
 	var out struct {
 		Data beaconValidator `json:"data"`
 	}
 
-	err := beaconGet(ctx, cfg, "/eth/v1/beacon/states/head/validators/0x"+hex.EncodeToString(pubkey), &out)
+	err := beaconGet(ctx, cfg, "/eth/v1/beacon/states/"+state+"/validators/0x"+hex.EncodeToString(pubkey), &out)
 
 	var nf beaconStatusError
 	if errors.As(err, &nf) && (nf.status == http.StatusNotFound || nf.status == http.StatusBadRequest) {
