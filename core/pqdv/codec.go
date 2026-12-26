@@ -32,8 +32,9 @@ type DutyCode uint8
 // DutyAttestation is the code of an attestation duty; the duty key is its slot.
 const DutyAttestation DutyCode = 1
 
-// round1Domain is the domain of the round-1 mask context.
-const round1Domain = "eth-dv/prawns/round1/v1"
+// round1Domain is the domain of the round-1 mask context: the generic threshold-signing tag of the remote-signing-api
+// and distributed-validator-specs drafts (it was "eth-dv/prawns/round1/v1" before 2026-12-26).
+const round1Domain = "threshold-leanxmss/v1"
 
 // Round1Context returns the 32-byte mask context of the round-1 share of a duty in a QBFT round: SHA-256 of the domain,
 // the key context (the 40-byte group public key), the duty code, the duty key (u64le) and the
