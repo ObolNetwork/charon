@@ -83,7 +83,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 	}
 
 	// A dealer's lock is refused without --dealer.
-	stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--offline", "--json", "--lock-file", lockPath(0),
+	stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--json", "--lock-file", lockPath(0),
 		"--validator-private-keys", keystores(0, 1, 2), "--withdrawal-addresses", dealerWithdrawalA+","+dealerWithdrawalB,
 		"--deposit-contract", dealerContract, "--sweep-threshold", "2048", "--output-dir", t.TempDir())
 	require.Error(t, err)
@@ -98,7 +98,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 	// 2. Every binding of the batch, signed on one cold machine with the shares of operators 0, 1 and 2.
 	local := t.TempDir()
 	stdout, code, err = runCLI(t, append([]string{
-		"alpha", "pq", "deposit", "sign", "--offline", "--dealer", "--json", "--lock-file", lockPath(0),
+		"alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--dealer", "--json", "--lock-file", lockPath(0),
 		"--validator-private-keys", keystores(0, 1, 2), "--output-dir", local,
 	}, message...)...)
 	require.NoError(t, err, stdout)
@@ -113,20 +113,20 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 	exchange := t.TempDir()
 	request := filepath.Join(exchange, "request.json")
 	stdout, code, err = runCLI(t, append([]string{
-		"alpha", "pq", "deposit", "prepare", "--dealer", "--json", "--lock-file", lockPath(0), "--request", request,
+		"alpha", "pq", "deposit", "prepare", "--enable-dormant-one-offs", "--dealer", "--json", "--lock-file", lockPath(0), "--request", request,
 	}, message...)...)
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)
 
 	for _, op := range []int{3, 1, 2} {
-		stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--offline", "--dealer", "--json",
+		stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--dealer", "--json",
 			"--lock-file", lockPath(op), "--request", request, "--partials-dir", exchange)
 		require.NoError(t, err, stdout)
 		require.Equal(t, exitOK, code)
 	}
 
 	combined := t.TempDir()
-	stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "combine", "--dealer", "--json", "--lock-file", lockPath(0),
+	stdout, code, err = runCLI(t, "alpha", "pq", "deposit", "combine", "--enable-dormant-one-offs", "--dealer", "--json", "--lock-file", lockPath(0),
 		"--request", request, "--output-dir", combined)
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)
@@ -180,7 +180,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 	other := slices.Clone(message)
 	other[1] = dealerWithdrawalB
 	stdout, code, err = runCLI(t, append([]string{
-		"alpha", "pq", "deposit", "sign", "--offline", "--dealer", "--json", "--lock-file", lockPath(0),
+		"alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--dealer", "--json", "--lock-file", lockPath(0),
 		"--validator-private-keys", keystores(0, 1, 2), "--output-dir", t.TempDir(),
 	}, other...)...)
 	require.Error(t, err, stdout)
@@ -192,7 +192,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 func TestPQDealerWithDepositPQ(t *testing.T) {
 	dir := t.TempDir()
 
-	stdout, code, err := runCLI(t, "create", "cluster", "--pq", "--dealer", "--pq-deposit-contract", dealerContract,
+	stdout, code, err := runCLI(t, "create", "cluster", "--pq", "--dealer", "--pq-enable-dormant-one-offs", "--pq-deposit-contract", dealerContract,
 		"--pq-sweep-threshold", "32", "--withdrawal-addresses", dealerWithdrawalA, "--nodes", "3", "--num-validators", "1",
 		"--network", "hoodi", "--insecure-keys", "--cluster-dir", dir, "--pq-layout", "orbit-v0", "--pq-role", "core",
 		"--pq-anchor-epoch", "100", "--pq-start-epoch", "102", "--pq-lifetime-epochs", "8", "--pq-class-leaves", "1",
@@ -220,7 +220,7 @@ func TestPQDealerWithDepositPQ(t *testing.T) {
 	keystores, err := filepath.Glob(filepath.Join(dir, "node*", "pq", "validator_0", "keystore.json"))
 	require.NoError(t, err)
 
-	_, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--offline", "--dealer", "--json",
+	_, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--dealer", "--json",
 		"--lock-file", filepath.Join(dir, "node0", "pq", "cluster-lock.json"), "--validator-private-keys", strings.Join(keystores, ","),
 		"--withdrawal-addresses", dealerWithdrawalB, "--unsafe-change-withdrawal-credentials",
 		"--deposit-contract", dealerContract, "--sweep-threshold", "32", "--output-dir", t.TempDir())

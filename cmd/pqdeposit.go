@@ -61,6 +61,10 @@ const (
 	unsafeOneOffFlag = "unsafe-risk-key-leakage"
 	// unsafeCredsFlag allows a deposit binding to withdrawal credentials other than the cluster lock's.
 	unsafeCredsFlag = "unsafe-change-withdrawal-credentials"
+	// dormantOneOffsFlag enables the dormant one-off leaves (dvlayout.OneOffKind.Dormant): leaf 1, the deposit binding.
+	dormantOneOffsFlag = "enable-dormant-one-offs"
+	// dormantOneOffsHelp is the help of dormantOneOffsFlag.
+	dormantOneOffsHelp = "Allow signing the dormant one-off leaves, which have no consensus consumer yet: leaf 1, the EIP-8394 deposit binding as ethereum/EIPs#12968 revises it (and leaf 2, the exit, which no command signs). At consensus-specs v1.7.3 Izar deposits are unsigned and exits are EL withdrawal requests, so a binding signed now burns a sign-once leaf for a draft that may change or not ship. Off by default."
 
 	// guardRecordSize and the offsets of tlxmss's leaf record header (src/guard.rs): magic, version, public key,
 	// signer-input digest, search version, operator, first leaf.
@@ -284,6 +288,8 @@ type pqDepositConfig struct {
 	PublishAddress   string
 	PublishTimeout   time.Duration
 	Unsafe           bool
+	// EnableDormant allows the dormant one-off leaves (--enable-dormant-one-offs).
+	EnableDormant bool
 	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --pq --dealer).
 	Dealer bool
 	Log    log.Config
@@ -316,9 +322,13 @@ func (c pqDepositConfig) withResult() pqDepositConfig {
 func newPQDepositCmd(cmds ...*cobra.Command) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "deposit",
-		Short: "Sign the EIP-8394 deposit bindings of experimental post-quantum validators",
+		Short: "Sign the EIP-8394 deposit bindings of experimental post-quantum validators (dormant)",
 		Long: `Sign the deposit binding of new post-quantum (threshold leanXMSS) validators at their fixed leaf 1, once per key: the
-EIP-8394 deposit message as ethereum/EIPs#12968 revises it (provisional until it merges). It binds the chain, the
+EIP-8394 deposit message as ethereum/EIPs#12968 revises it (provisional until it merges).
+
+Dormant: leaf 1 has no consensus consumer yet. At consensus-specs v1.7.3 Izar deposits are unsigned (charon alpha test
+registration --request izar-deposit builds and checks them), so every command here refuses a deposit binding unless
+--` + dormantOneOffsFlag + ` is given. The commands still sign the requests of charon create registration (leaf 0). It binds the chain, the
 deposit contract, the key, its VRF root, the withdrawal credentials (the cluster lock's by default) and the sweep
 threshold; the amount is not signed. One signature serves both a direct deposit and a preregistration, which reserves
 the key for this binding for good (no value; anyone may later fund it with the finalize calldata). The output,
@@ -350,19 +360,19 @@ funds.
   #    address for all validators or one per validator in lock order. If the cluster lock already names withdrawal
   #    addresses, a different one also needs --` + unsafeCredsFlag + ` here (and on every signer and
   #    combine below). For the dealer's keys of step 1, with the shares of operators 0, 1 and 2:
-  charon alpha pq deposit sign --offline --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
     --validator-private-keys "$(ls dealt/node0/pq/validator_*/keystore.json dealt/node1/pq/validator_*/keystore.json dealt/node2/pq/validator_*/keystore.json | paste -sd, -)" \
     --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --output-dir out \
     --json > sign-result.json
   #    (keys of a key ceremony: drop --dealer and give each operator's pq/cluster-lock.json and keystores).
   #    Or, with each operator's share on its own cold machine, one bundle per machine. prepare takes each key's rho
   #    from the one_off_rho.json next to the lock:
-  charon alpha pq deposit prepare --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+  charon alpha pq deposit prepare --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
     --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --request request.json
   #    On the cold machine of each operator i (any threshold many), next to its own lock and shares:
-  charon alpha pq deposit sign --offline --dealer --lock-file dealt/node<i>/pq/cluster-lock.json \
+  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node<i>/pq/cluster-lock.json \
     --request request.json --partials-dir .
-  charon alpha pq deposit combine --dealer --lock-file dealt/node0/pq/cluster-lock.json \
+  charon alpha pq deposit combine --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
     --request request.json --output-dir out --json     # any order, any machine
 
   # 3. On an online machine: check each key is unused, then send the calldata with any wallet.
@@ -383,7 +393,31 @@ func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --pq --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
+	f.BoolVar(&c.EnableDormant, dormantOneOffsFlag, false, dormantOneOffsHelp)
 	bindLogFlags(f, &c.Log)
+}
+
+// checkDormantOneOffs refuses the items of a dormant one-off kind (the deposit binding at leaf 1) unless
+// --enable-dormant-one-offs is given: no consensus consumer reads them at consensus-specs v1.7.3.
+func checkDormantOneOffs(c pqDepositConfig, items []oneOffItem) error {
+	for _, it := range items {
+		var kind dvlayout.OneOffKind
+
+		switch it.Leaf {
+		case dvlayout.DepositBindingLeaf:
+			kind = dvlayout.OneOffDepositBinding
+		case dvlayout.ExitLeaf:
+			kind = dvlayout.OneOffExit
+		default:
+			continue
+		}
+
+		if kind.Dormant() && !c.EnableDormant {
+			return usageErr(errors.Wrap(dvlayout.ErrDormantOneOff, "give --"+dormantOneOffsFlag+" to sign a deposit binding (no consensus consumer yet)", z.U64("leaf", uint64(it.Leaf))))
+		}
+	}
+
+	return nil
 }
 
 // bindPQDepositSelectFlags binds the batch selection of lock validators.
@@ -710,6 +744,10 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
+	if err := checkDormantOneOffs(c, all); err != nil {
+		return err
+	}
+
 	local := make(map[int]map[int]*oneOffShare) // lock index → operator → share
 
 	for i := range shares {
@@ -865,6 +903,10 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 
 	all, err := checkOneOffRequest(req, lock, false)
 	if err != nil {
+		return err
+	}
+
+	if err := checkDormantOneOffs(c, all); err != nil {
 		return err
 	}
 
@@ -1367,6 +1409,10 @@ func loadOneOffRequest(c pqDepositConfig) (oneOffLock, oneOffRequest, []oneOffIt
 	items, err := checkOneOffRequest(req, lock, true)
 	if err != nil {
 		return oneOffLock{}, oneOffRequest{}, nil, safetyErr(codeRequestMismatch, err)
+	}
+
+	if err := checkDormantOneOffs(c, items); err != nil {
+		return oneOffLock{}, oneOffRequest{}, nil, err
 	}
 
 	// Signers, combiners and the request hash use the canonical encoding.

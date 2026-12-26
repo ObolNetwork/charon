@@ -500,7 +500,7 @@ func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
 	out := t.TempDir()
 	partial := func(op int) string { return filepath.Join(exchange, "partial-"+strconv.Itoa(op)+".json") }
 
-	stdout, code, err := runCLI(t, "alpha", "pq", "deposit", "combine", "--json", "--lock-file", f.lockPath(2),
+	stdout, code, err := runCLI(t, "alpha", "pq", "deposit", "combine", "--enable-dormant-one-offs", "--json", "--lock-file", f.lockPath(2),
 		"--chain-id", strconv.Itoa(pqDepChainID), "--network-name", "devnet", "--request", request, "--output-dir", out,
 		"--partials", partial(1)+","+partial(3)+","+partial(0))
 	require.NoError(t, err, stdout)

@@ -25,8 +25,9 @@ func bindPQDealerFlags(cmd *cobra.Command, conf *clusterConfig) {
 	f := cmd.Flags()
 	f.BoolVar(&conf.PQ, "pq", false, "Experimental: make post-quantum (threshold leanXMSS) validator keys instead of BLS keys, with --dealer. Needs a charon built with the pq build tag. Not for use with real funds.")
 	f.BoolVar(&conf.Dealer, "dealer", false, "With --pq: this command is a trusted dealer that makes every key alone and deals the shares, instead of a key ceremony (charon alpha pq dkg). The dealer sees every secret: use it for disposable keys, or where the dealer is trusted. The lock marks the keys as a dealer's, and every command that loads them needs --dealer too.")
-	f.BoolVar(&conf.PQNoDeposit, "pq-no-deposit", false, "With --pq --dealer: make the keys without a deposit binding, for withdrawal addresses known later (charon alpha pq deposit sign).")
-	f.StringVar(&conf.PQDepositContract, "pq-deposit-contract", "", "With --pq --dealer: sign each key's EIP-8394 deposit binding to its withdrawal address and this deposit contract now, writing deposits/deposit_data-<timestamp>.json to --cluster-dir. A binding is permanent.")
+	f.BoolVar(&conf.PQNoDeposit, "pq-no-deposit", false, "With --pq --dealer: make the keys without a deposit binding (the default since leaf 1 is dormant at consensus-specs v1.7.3).")
+	f.StringVar(&conf.PQDepositContract, "pq-deposit-contract", "", "With --pq --dealer and --pq-enable-dormant-one-offs: sign each key's EIP-8394 deposit binding to its withdrawal address and this deposit contract now, writing deposits/deposit_data-<timestamp>.json to --cluster-dir. A binding is permanent.")
+	f.BoolVar(&conf.PQEnableDormant, "pq-"+dormantOneOffsFlag, false, "With --pq-deposit-contract: "+dormantOneOffsHelp)
 	f.Uint64Var(&conf.PQSweepETH, "pq-sweep-threshold", 0, "With --pq-deposit-contract: the signed sweep threshold in whole ETH, 0 for none or 32 to 2048.")
 	bindPQKeyFlags(f, &conf.PQConf, &conf.pqRole, &conf.pqDevnet)
 }
@@ -46,8 +47,10 @@ func checkPQDealerFlags(cmd *cobra.Command, conf *clusterConfig) error {
 		return nil
 	case !conf.PQ || !conf.Dealer:
 		return errors.New("--pq and --dealer go together: the PQ keys of a key ceremony come from charon alpha pq dkg")
-	case conf.PQNoDeposit == (conf.PQDepositContract != ""):
-		return errors.New("give --pq-no-deposit to make the keys without a deposit binding, or --pq-deposit-contract to sign each binding now")
+	case conf.PQNoDeposit && conf.PQDepositContract != "":
+		return errors.New("--pq-no-deposit and --pq-deposit-contract exclude each other")
+	case conf.PQDepositContract != "" && !conf.PQEnableDormant:
+		return errors.New("--pq-deposit-contract signs the dormant leaf 1, which has no consensus consumer yet: give --pq-enable-dormant-one-offs too")
 	case conf.PQConf.Layout == "":
 		return errors.New("--pq --dealer needs --pq-layout: the deposit binding and the other one-offs sign at the layout's fixed leaves")
 	case conf.PQDepositContract != "" && len(conf.WithdrawalAddrs) == 0:
@@ -158,6 +161,7 @@ func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) er
 			Offline:         true,
 			OutputDir:       conf.ClusterDir,
 			Dealer:          true,
+			EnableDormant:   conf.PQEnableDormant,
 		}
 
 		if err := runOneOffLocal(ctx, dc.withResult()); err != nil {
@@ -182,7 +186,7 @@ func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) er
 	if conf.PQDepositContract != "" {
 		_, _ = sb.WriteString("├─ deposits/deposit_data-*.json\tEIP-8394 deposit bindings with their calldata\n")
 	} else {
-		_, _ = sb.WriteString("\nNo deposit binding was signed: sign them later with charon alpha pq deposit sign --dealer.\n")
+		_, _ = sb.WriteString("\nNo deposit binding was signed (leaf 1 is dormant at consensus-specs v1.7.3: Izar deposits are unsigned).\n")
 	}
 
 	_, _ = fmt.Fprint(w, sb.String())

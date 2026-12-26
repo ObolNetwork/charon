@@ -96,7 +96,8 @@ this order:
    Built on `oisin/pq-deposit` (experimental, `pq` build tag): one request and partial format for one-off signing,
    as files carried between cold machines or through the Obol API (stubbed until it has endpoints); the synchronous
    p2p ceremony is a stub. `charon alpha pq deposit sign|fetch|prepare|combine` sign the EIP-8394 deposit binding at
-   leaf 1, as ethereum/EIPs#12968 revises EIP-8394 (EIP-8205 was declined and is gone); `charon create registration`
+   leaf 1, as ethereum/EIPs#12968 revises EIP-8394 (EIP-8205 was declined and is gone). Leaf 1 is dormant at
+   consensus-specs v1.7.3 (Izar deposits are unsigned), so they refuse a binding without `--enable-dormant-one-offs`; `charon create registration`
    signs the EIP-8483 proof of possession at leaf 0:
    - all shares on one cold machine: `charon alpha pq deposit sign --offline --validator-private-keys ks0,ks1,ks2`
      signs with each share and combines locally;
@@ -112,8 +113,8 @@ this order:
 
    `charon create cluster --pq --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
    validator and writes every operator's node directory (p2p key, keystores, caches, the one-off files below and a PQ
-   lock whose keys say `origin: dealer`, signed by every node key). `--pq-no-deposit` leaves the keys unbound;
-   `--pq-deposit-contract` signs each binding at creation. Every command that loads a dealer's lock needs `--dealer`,
+   lock whose keys say `origin: dealer`, signed by every node key). The keys are unbound by default;
+   `--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs each binding at creation. Every command that loads a dealer's lock needs `--dealer`,
    and refuses a ceremony's lock with it.
 
    The one-off files (from `oisin/pqdv`): the key ceremony leaves the same ones as tlxmss's trusted dealer. After the

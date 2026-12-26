@@ -107,9 +107,11 @@ type clusterConfig struct {
 	PQNoDeposit       bool
 	PQDepositContract string
 	PQSweepETH        uint64
-	PQConf            pq.Config
-	pqRole            string
-	pqDevnet          bool
+	// PQEnableDormant allows --pq-deposit-contract, which signs the dormant leaf 1.
+	PQEnableDormant bool
+	PQConf          pq.Config
+	pqRole          string
+	pqDevnet        bool
 }
 
 func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig) error) *cobra.Command {

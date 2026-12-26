@@ -226,7 +226,7 @@ func (f fakeBatch) rhoFile(t *testing.T) string {
 func (f fakeBatch) depositArgs(op int, cmd string, extra ...string) []string {
 	args := []string{
 		"alpha", "pq", "deposit", cmd, "--json", "--lock-file", f.lockPath(op),
-		"--chain-id", strconv.Itoa(pqDepChainID), "--network-name", "devnet",
+		"--chain-id", strconv.Itoa(pqDepChainID), "--network-name", "devnet", "--enable-dormant-one-offs",
 	}
 
 	return append(args, extra...)
@@ -537,7 +537,7 @@ func TestOneOffNoPromptsCLI(t *testing.T) {
 		{append(f.depositArgs(0, "sign"), f.messageArgs()...), "--request"},
 		{f.depositArgs(0, "combine", "--request", filepath.Join(t.TempDir(), "missing.json")), "--request"},
 		{append(f.depositArgs(0, "prepare", "--validator-indices", "5"), f.messageArgs()...), "--validator-indices"},
-		{[]string{"alpha", "pq", "deposit", "sign", "--offline", "--json", "--lock-file", filepath.Join(t.TempDir(), "none.json")}, "--lock-file"},
+		{[]string{"alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--json", "--lock-file", filepath.Join(t.TempDir(), "none.json")}, "--lock-file"},
 	} {
 		done := make(chan struct{})
 
@@ -628,7 +628,7 @@ func TestOneOffAPIErrors(t *testing.T) {
 		return pqDepositConfig{
 			LockFile: f.lockPath(op), ChainID: pqDepChainID, NetworkName: "devnet", RequestFile: request,
 			Keystores: strings.Split(f.keystores(op), ","), Unsafe: true, OutputDir: t.TempDir(),
-			PublishTimeout: 50 * time.Millisecond,
+			PublishTimeout: 50 * time.Millisecond, EnableDormant: true,
 		}
 	}
 

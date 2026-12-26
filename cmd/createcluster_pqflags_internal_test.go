@@ -20,12 +20,12 @@ func TestCreateClusterPQDealerFlags(t *testing.T) {
 		{[]string{"--pq"}, "--pq and --dealer go together"},
 		{[]string{"--dealer"}, "--pq and --dealer go together"},
 		{[]string{"--pq-layout", "orbit-v0"}, "--pq and --dealer go together"},
-		{[]string{"--pq", "--dealer", "--pq-layout", "orbit-v0"}, "give --pq-no-deposit"},
-		{[]string{"--pq", "--dealer", "--pq-layout", "orbit-v0", "--pq-no-deposit", "--pq-deposit-contract", "0x01"}, "give --pq-no-deposit"},
+		{[]string{"--pq", "--dealer", "--pq-layout", "orbit-v0", "--pq-no-deposit", "--pq-deposit-contract", "0x01"}, "exclude each other"},
+		{[]string{"--pq", "--dealer", "--pq-layout", "orbit-v0", "--pq-deposit-contract", "0x" + strings.Repeat("11", 20)}, "give --pq-enable-dormant-one-offs"},
 		{[]string{"--pq", "--dealer", "--pq-no-deposit"}, "needs --pq-layout"},
 		{[]string{"--pq", "--dealer", "--pq-no-deposit", "--pq-layout", "orbit-v0", "--zipped"}, "does not support"},
-		{[]string{"--pq", "--dealer", "--pq-deposit-contract", "0x" + strings.Repeat("11", 20), "--pq-layout", "orbit-v0"}, "give --withdrawal-addresses"},
-		{[]string{"--pq", "--dealer", "--pq-deposit-contract", "0x11", "--pq-layout", "orbit-v0", "--withdrawal-addresses", "0x" + strings.Repeat("22", 20)}, "not a 20-byte hex address"},
+		{[]string{"--pq", "--dealer", "--pq-enable-dormant-one-offs", "--pq-deposit-contract", "0x" + strings.Repeat("11", 20), "--pq-layout", "orbit-v0"}, "give --withdrawal-addresses"},
+		{[]string{"--pq", "--dealer", "--pq-enable-dormant-one-offs", "--pq-deposit-contract", "0x11", "--pq-layout", "orbit-v0", "--withdrawal-addresses", "0x" + strings.Repeat("22", 20)}, "not a 20-byte hex address"},
 	} {
 		_, _, err := runCLI(t, append(base, tc.args...)...)
 		require.ErrorContains(t, err, tc.err, tc.args)

@@ -130,6 +130,7 @@ func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 		LockFile:        f.lockPath(op),
 		Keystores:       []string{f.keystore(op)},
 		Message:         regKindDeposit,
+		EnableDormant:   true,
 		CredsPrefix:     "0x02",
 		DepositContract: pqDepContract,
 		AmountETH:       32,
@@ -336,4 +337,26 @@ func zeros(n int) string {
 	}
 
 	return string(b)
+}
+
+// TestOneOffDormant refuses a deposit binding (leaf 1, dormant at consensus-specs v1.7.3) without
+// --enable-dormant-one-offs, before anything is signed or written.
+func TestOneOffDormant(t *testing.T) {
+	f := newPQDepFixture(t)
+
+	cfg := f.config(t, 0)
+	cfg.Offline = true
+	cfg.EnableDormant = false
+	cfg.Keystores = []string{f.keystore(0), f.keystore(1), f.keystore(2)}
+
+	err := runPQDepositSign(t.Context(), cfg.withResult())
+	require.ErrorIs(t, err, dvlayout.ErrDormantOneOff)
+	require.ErrorContains(t, err, "--enable-dormant-one-offs")
+	require.Equal(t, exitUsage, ExitCode(err))
+	require.NoDirExists(t, f.records(0))
+
+	cfg.RequestFile = filepath.Join(t.TempDir(), "request.json")
+	err = runPQDepositPrepare(t.Context(), cfg.withResult())
+	require.ErrorIs(t, err, dvlayout.ErrDormantOneOff)
+	require.NoFileExists(t, cfg.RequestFile)
 }
