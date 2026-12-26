@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -377,6 +378,18 @@ func TestOneOffBundlesCLI(t *testing.T) {
 	require.Equal(t, exitUsage, code)
 	require.Equal(t, codeExists, decodeCLIResult(t, stdout).Error.Code)
 	require.Contains(t, decodeCLIResult(t, stdout).Error.Message, "--request")
+
+	// Without --enable-dormant-one-offs a signer refuses the deposit bindings of the request (leaf 1, dormant), and
+	// writes nothing.
+	noDormant := slices.DeleteFunc(f.depositArgs(3, "sign", "--offline", "--unsafe-risk-key-leakage", "--request", request,
+		"--partials-dir", exchange, "--validator-private-keys", f.keystores(3)), func(a string) bool { return a == "--enable-dormant-one-offs" })
+	stdout, code, err = runCLI(t, noDormant...)
+	require.ErrorContains(t, err, "--enable-dormant-one-offs", stdout)
+	require.Equal(t, exitUsage, code)
+
+	written, err := os.ReadDir(exchange)
+	require.NoError(t, err)
+	require.Len(t, written, 1, "only the request")
 
 	// Each cold machine signs every validator in one run and writes one bundle. Operator 1 never signs.
 	partials := make(map[int]string)
