@@ -222,9 +222,15 @@ func TestCheckThreshold(t *testing.T) {
 		},
 		{
 			name:         "unsafe low threshold",
+			threshold:    4,
+			numOperators: 7,
+			warnMsg:      "Cluster definition threshold differs from recommended value",
+		},
+		{
+			name:         "threshold of half the operators",
 			threshold:    2,
 			numOperators: 4,
-			warnMsg:      "Cluster definition threshold differs from recommended value",
+			errMsg:       "threshold below minimum",
 		},
 		{
 			name:         "unsafe high threshold",
@@ -239,10 +245,10 @@ func TestCheckThreshold(t *testing.T) {
 			errMsg:       "threshold below minimum",
 		},
 		{
-			name:         "threshold exceeds number of operators",
+			name:         "threshold exceeds number of nodes",
 			threshold:    5,
 			numOperators: 4,
-			errMsg:       "threshold exceeds number of operators",
+			errMsg:       "threshold exceeds number of nodes",
 		},
 	}
 

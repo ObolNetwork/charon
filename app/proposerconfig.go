@@ -52,12 +52,14 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 
 		s := &proposerConfigService{lock: lock, nodeIdx: nodeIdx, path: path, changes: changes, builderAPI: conf.BuilderAPI}
 		s.current.Store(snap)
-		warnBuilderAPIWithoutBuilders(ctx, conf.BuilderAPI, snap)
+		warnBuilderAPIWithoutBuilders(ctx, conf.BuilderAPI, lock, snap)
 
 		return s, nil
 	}
 
 	ctx = log.WithCtx(ctx, z.Str("path", path))
+
+	warnLockOverridesFlags(ctx, lock, conf.ProposerConfigSeed)
 
 	if conf.TestConfig.Lock != nil {
 		// In-memory test lock, there is no cluster directory holding the file.
@@ -132,8 +134,8 @@ func newProposerConfigService(ctx context.Context, conf Config, lock cluster.Loc
 		warnUnsignedProposerConfigAfterGloas(ctx, gloasActive)
 	}
 
-	// Signed and verified: report the seeding flags it overrides.
-	if doc.Revision > 0 && valid {
+	// Signed and verified: report the seeding flags it overrides, unless the lock already overrides them all.
+	if doc.Revision > 0 && valid && !cluster.SupportBuilders(lock.Version) {
 		warnSignedProposerConfigOverridesFlags(ctx, doc, conf.ProposerConfigSeed)
 	}
 
@@ -173,7 +175,13 @@ func warnUnsignedProposerConfigDiffers(ctx context.Context, lock cluster.Lock, d
 		return
 	}
 
-	lines := proposerconfig.Diff(lock, doc.Config, want.Config)
+	// Normalised: a file listing the same builders in another order does not differ.
+	got, err := proposerconfig.Normalise(doc.Config)
+	if err != nil {
+		got = doc.Config
+	}
+
+	lines := proposerconfig.Diff(lock, got, want.Config)
 	if len(lines) == 0 {
 		return
 	}
@@ -228,8 +236,18 @@ func RegistrationFeeRecipientFunc(ctx context.Context, lock cluster.Lock, overri
 }
 
 // InitialProposerConfig returns the unsigned revision 0 document: fee recipients from the effective builder
-// registrations falling back to the lock, gas limit and builder from the seed flags.
+// registrations falling back to the lock, gas limit and builder from a lock of v1.12 or newer, from the seed
+// flags for an older one.
 func InitialProposerConfig(lock cluster.Lock, seed proposerconfig.Seed, feeRecipientFunc func(core.PubKey) string) (proposerconfig.Document, error) {
+	if cluster.SupportBuilders(lock.Version) {
+		err := proposerconfig.ValidateBuilderURLs("cluster lock builders", lock.BuilderURLs)
+		if err != nil {
+			return proposerconfig.Document{}, err
+		}
+
+		seed = proposerconfig.DefinitionSeed(lock.Definition)
+	}
+
 	lockFees := lock.FeeRecipientAddresses()
 	fees := make([]string, 0, len(lock.Validators))
 
@@ -257,6 +275,16 @@ func InitialProposerConfig(lock cluster.Lock, seed proposerconfig.Seed, feeRecip
 		LockHash: lock.LockHash,
 		Config:   cfg,
 	}, nil
+}
+
+// warnLockOverridesFlags warns if seeding flags are set for a lock of v1.12 or newer, which seeds the file instead.
+func warnLockOverridesFlags(ctx context.Context, lock cluster.Lock, seed proposerconfig.Seed) {
+	if !cluster.SupportBuilders(lock.Version) || len(seed.NonDefault) == 0 {
+		return
+	}
+
+	log.Warn(ctx, "Proposer config flags ignored, the cluster lock sets the gas limit and builders; change them with "+proposerConfigEditCmd, nil,
+		z.Str("flags", strings.Join(seed.NonDefault, ", ")))
 }
 
 // warnSignedProposerConfigOverridesFlags warns once if seeding flags the operator set differ from the signed file's
@@ -305,12 +333,13 @@ func warnUnsignedProposerConfigAfterGloas(ctx context.Context, gloasActive func(
 }
 
 // warnBuilderAPIWithoutBuilders warns if the builder API is enabled but the proposer config has no builders.
-func warnBuilderAPIWithoutBuilders(ctx context.Context, builderAPI bool, snap *proposerConfigSnapshot) {
+// The seeding flag only helps an unsigned file of a lock older than v1.12.
+func warnBuilderAPIWithoutBuilders(ctx context.Context, builderAPI bool, lock cluster.Lock, snap *proposerConfigSnapshot) {
 	if !builderAPI || len(snap.hosts) > 0 {
 		return
 	}
 
-	if snap.doc.Revision == 0 {
+	if snap.doc.Revision == 0 && !cluster.SupportBuilders(lock.Version) {
 		log.Warn(ctx, "Builder API enabled without builders in the proposer config, set proposer-config-builder-urls and delete the unsigned file to regenerate it", nil)
 
 		return

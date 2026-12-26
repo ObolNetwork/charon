@@ -292,8 +292,11 @@ func TestProposerConfigServiceGetters(t *testing.T) {
 	require.EqualValues(t, 120, cfg.BuilderBoostFactor)
 	require.Len(t, cfg.Builders, 2)
 
+	// The builders are sorted by URL, whatever order the flag lists them in.
+	sortedURLs := []string{"http://relay-b.example.com", "https://Relay-A.example.com:443/path"}
+
 	for i, entry := range cfg.Builders {
-		require.Equal(t, []byte(seed.BuilderURLs[i]), entry.URL)
+		require.Equal(t, []byte(sortedURLs[i]), entry.URL)
 		require.Nil(t, entry.Auth)
 		require.Empty(t, entry.BuilderPubkeys)
 		require.EqualValues(t, 3, entry.MaxExecutionPayment)
@@ -301,7 +304,7 @@ func TestProposerConfigServiceGetters(t *testing.T) {
 		require.EqualValues(t, 120, entry.BuilderBoostFactor)
 	}
 
-	require.Equal(t, []string{"relay-a.example.com", "relay-b.example.com"}, s.BuilderHosts())
+	require.Equal(t, []string{"relay-b.example.com", "relay-a.example.com"}, s.BuilderHosts())
 
 	require.Equal(t, proposerconfig.DefaultGasLimit, s.GasLimit())
 	require.Equal(t, doc, s.Document())

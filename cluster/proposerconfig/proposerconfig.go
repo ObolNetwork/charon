@@ -10,6 +10,7 @@ package proposerconfig
 
 import (
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -238,10 +239,17 @@ func normaliseAddress(addr string) (string, error) {
 	return strings.ToLower(checksummed), nil
 }
 
-// Normalise returns a copy of c with fee recipients lowercased after EIP-55 validation and
-// proposer_config keys lowercased. Empty fee recipients are kept.
+// Normalise returns a copy of c with fee recipients lowercased after EIP-55 validation,
+// proposer_config keys lowercased and builders sorted by URL. Empty fee recipients are kept.
 func Normalise(c Config) (Config, error) {
 	norm := func(s Settings) (Settings, error) {
+		if s.Builder != nil {
+			b := *s.Builder
+			b.Builders = slices.Clone(b.Builders)
+			sortBuilderEntries(b.Builders)
+			s.Builder = &b
+		}
+
 		if s.FeeRecipient == "" {
 			return s, nil
 		}
@@ -273,4 +281,22 @@ func Normalise(c Config) (Config, error) {
 	}
 
 	return res, nil
+}
+
+// builderEntries returns the builder entries of the URLs, sorted: the order operators list the same builders in
+// must not change the config or its hash.
+func builderEntries(urls []string) []BuilderEntry {
+	entries := make([]BuilderEntry, 0, len(urls))
+	for _, u := range urls {
+		entries = append(entries, BuilderEntry{URL: u})
+	}
+
+	sortBuilderEntries(entries)
+
+	return entries
+}
+
+// sortBuilderEntries sorts the builder entries by URL.
+func sortBuilderEntries(entries []BuilderEntry) {
+	slices.SortFunc(entries, func(a, b BuilderEntry) int { return strings.Compare(a.URL, b.URL) })
 }

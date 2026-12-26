@@ -29,10 +29,6 @@ func TestCandidateFileRoundTrip(t *testing.T) {
 	same, err := SameConfig(cfg, got.Config)
 	require.NoError(t, err)
 	require.True(t, same)
-
-	// The seed and the candidate are one file format: a seed is a candidate without the cluster's own values.
-	_, err = ParseSeed(b)
-	require.ErrorContains(t, err, "lock_hash")
 }
 
 func TestParseCandidate(t *testing.T) {

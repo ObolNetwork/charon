@@ -5,8 +5,6 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path"
 	"strings"
@@ -15,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/cluster"
-	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/testutil"
 )
@@ -436,7 +433,7 @@ func TestLaunchpadLink(t *testing.T) {
 	}
 }
 
-func TestCreateDkgProposerConfigSeed(t *testing.T) {
+func TestCreateDkgBuilderURLs(t *testing.T) {
 	createDKG := func(t *testing.T, dir string, args ...string) error {
 		t.Helper()
 
@@ -449,85 +446,48 @@ func TestCreateDkgProposerConfigSeed(t *testing.T) {
 		return cmd.Execute()
 	}
 
-	t.Run("seed flags write the seed file", func(t *testing.T) {
+	loadDef := func(t *testing.T, dir string) cluster.Definition {
+		t.Helper()
+
+		b, err := os.ReadFile(path.Join(dir, "cluster-definition.json"))
+		require.NoError(t, err)
+
+		var def cluster.Definition
+		require.NoError(t, json.Unmarshal(b, &def))
+		require.NoError(t, def.VerifyHashes())
+
+		return def
+	}
+
+	t.Run("builder urls go into the definition", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, createDKG(t, dir, "--proposer-config-builder-urls=https://a.example.com", "--proposer-config-builder-min-bid=1"))
+		require.NoError(t, createDKG(t, dir, "--proposer-config-builder-urls=https://a.example.com,https://b.example.com"))
 
-		b, err := os.ReadFile(path.Join(dir, "proposer-config-seed.json"))
-		require.NoError(t, err)
-
-		seed, err := proposerconfig.ParseSeed(b)
-		require.NoError(t, err)
-		require.Equal(t, proposerconfig.Seed{
-			GasLimit:           proposerconfig.DefaultGasLimit,
-			BuilderURLs:        []string{"https://a.example.com"},
-			BuilderMinBid:      1,
-			BuilderBoostFactor: proposerconfig.DefaultBuilderBoostFactor,
-		}, seed)
+		def := loadDef(t, dir)
+		require.Equal(t, "v1.12.0", def.Version)
+		require.Equal(t, []string{"https://a.example.com", "https://b.example.com"}, def.BuilderURLs)
+		require.NoFileExists(t, path.Join(dir, "proposer-config-seed.json"))
 	})
 
-	t.Run("no seed flags", func(t *testing.T) {
+	t.Run("no builder urls", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, createDKG(t, dir))
-		require.FileExists(t, path.Join(dir, "cluster-definition.json"))
-		require.NoFileExists(t, path.Join(dir, "proposer-config-seed.json"))
+		require.Empty(t, loadDef(t, dir).BuilderURLs)
 	})
 
-	t.Run("existing seed file", func(t *testing.T) {
+	t.Run("invalid builder url", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(path.Join(dir, "proposer-config-seed.json"), []byte("{}"), 0o600))
-
-		err := createDKG(t, dir, "--proposer-config-gas-limit=60000000")
-		require.EqualError(t, err, "existing proposer-config-seed.json found. Try again after deleting it")
+		err := createDKG(t, dir, "--proposer-config-builder-urls=ftp://a.example.com")
+		require.ErrorContains(t, err, "proposer-config-builder-urls entry is not a valid http(s) URL")
 		require.NoFileExists(t, path.Join(dir, "cluster-definition.json"))
 	})
 
-	t.Run("stale seed file without seed flags", func(t *testing.T) {
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(path.Join(dir, "proposer-config-seed.json"), []byte("{}"), 0o600))
-
-		err := createDKG(t, dir)
-		require.EqualError(t, err, "existing proposer-config-seed.json found. Try again after deleting it")
-	})
-
-	t.Run("publish writes the seed file", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		defer server.Close()
-
-		dir := t.TempDir()
-		require.NoError(t, createDKG(t, dir, "--publish", "--publish-address="+server.URL, "--proposer-config-gas-limit=60000000"))
-		require.FileExists(t, path.Join(dir, "proposer-config-seed.json"))
-		require.NoFileExists(t, path.Join(dir, "cluster-definition.json"))
-	})
-
-	t.Run("failed publish leaves no seed file", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		}))
-		defer server.Close()
-
-		dir := t.TempDir()
-		require.Error(t, createDKG(t, dir, "--publish", "--publish-address="+server.URL, "--proposer-config-gas-limit=60000000"))
-		require.NoFileExists(t, path.Join(dir, "proposer-config-seed.json"))
-	})
-
-	t.Run("unwritable output dir fails before publishing", func(t *testing.T) {
-		var published bool
-
-		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { published = true }))
-		defer server.Close()
-
-		// A file in place of the output dir cannot hold the seed file.
-		dir := path.Join(t.TempDir(), "file")
-		require.NoError(t, os.WriteFile(dir, nil, 0o600))
-
-		err := createDKG(t, dir, "--publish", "--publish-address="+server.URL, "--proposer-config-gas-limit=60000000")
-		require.ErrorContains(t, err, "write proposer config seed file")
-		require.False(t, published)
-	})
-
-	t.Run("invalid seed flags", func(t *testing.T) {
-		err := createDKG(t, t.TempDir(), "--proposer-config-builder-min-bid=1")
-		require.ErrorContains(t, err, "require proposer-config-builder-urls")
-	})
+	for _, flag := range []string{
+		"proposer-config-gas-limit", "proposer-config-builder-min-bid", "proposer-config-builder-boost-factor",
+		"proposer-config-builder-max-execution-payment", "proposer-config-seed-file",
+	} {
+		t.Run("no "+flag, func(t *testing.T) {
+			require.ErrorContains(t, createDKG(t, t.TempDir(), "--"+flag+"=1"), "unknown flag: --"+flag)
+		})
+	}
 }

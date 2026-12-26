@@ -34,3 +34,16 @@ func logProposerConfigOutput(ctx context.Context, outputDir string) {
 
 	log.Info(ctx, "The proposer config was re-signed for the new lock: "+path+", it replaces your current vc-config/proposer-config.json")
 }
+
+// newAlphaEditCmd returns the hidden, deprecated `charon alpha edit` alias of `charon edit`.
+func newAlphaEditCmd(cmds ...*cobra.Command) *cobra.Command {
+	root := newEditCmd(cmds...)
+	root.Hidden = true
+	root.Deprecated = "use 'charon edit' instead"
+
+	for _, cmd := range cmds {
+		cmd.Deprecated = "use 'charon edit " + cmd.Name() + "' instead"
+	}
+
+	return root
+}

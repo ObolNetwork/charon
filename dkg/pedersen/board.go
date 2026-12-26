@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"path"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	kdkg "github.com/drand/kyber/share/dkg"
@@ -42,6 +43,7 @@ type Board struct {
 	justificationOutCh chan kdkg.JustificationBundle
 	nodePubKeysCh      chan NodePubKeys
 	valPubKeySharesCh  chan ValidatorPubKeyShare
+	justOccurred       atomic.Bool
 }
 
 type NodePubKeys struct {
@@ -148,6 +150,14 @@ func (b *Board) IncomingJustification() <-chan kdkg.JustificationBundle {
 	return b.justificationOutCh
 }
 
+// JustificationOccurred reports whether a justification was produced or received during a reshare.
+// Charon reshares require every peer and deliberately do not use kyber's justification mechanism, so
+// any justification means the ceremony cannot complete as required; RunReshareDKG fails it when this
+// is set. It is never set outside reshare mode.
+func (b *Board) JustificationOccurred() bool {
+	return b.justOccurred.Load()
+}
+
 // BroadcastNodePubKey broadcasts a public key and collects the public keys of all peers.
 func (b *Board) BroadcastNodePubKey(ctx context.Context, pubKey []byte) error {
 	return b.BroadcastNodePubKeyWithShares(ctx, pubKey, nil)
@@ -244,6 +254,16 @@ func (b *Board) PushResponses(bundle *kdkg.ResponseBundle) {
 
 // PushJustifications implements the kdkg.Board interface.
 func (b *Board) PushJustifications(bundle *kdkg.JustificationBundle) {
+	if b.config.Reshare != nil {
+		// Charon reshares require every peer for the whole ceremony and deliberately do not use
+		// kyber's justification mechanism, so a justification must never be emitted. Suppress it and
+		// record that it occurred so RunReshareDKG aborts the ceremony and operators re-run it.
+		log.Error(b.logCtx, "Reshare produced a justification, which charon does not use; aborting ceremony", nil)
+		b.justOccurred.Store(true)
+
+		return
+	}
+
 	msg, err := JustificationBundleToProto(*bundle)
 	if err != nil {
 		log.Error(b.logCtx, "Failed to create envelope from justification bundle", err)
@@ -390,6 +410,22 @@ func (b *Board) handleJustificationBundleMessage(ctx context.Context, peerID pee
 	protoBundle, ok := msg.(*pb.PedersenJustificationBundle)
 	if !ok {
 		return nil, false, errors.New("justification bundle request malformed", z.Str("peer_id", peerID.String()))
+	}
+
+	// Charon reshares do not exchange justifications (an honest board never sends one), so a received
+	// one means the ceremony cannot complete as required. Record it and do not forward it into the
+	// kyber pipeline; RunReshareDKG aborts the ceremony.
+	if b.config.Reshare != nil {
+		// Only ceremony participants can affect the outcome.
+		if _, ok := b.config.PeerMap[peerID]; !ok {
+			log.Debug(b.logCtx, "Dropping justification bundle from non-participant", z.Str("from", peerID.String()))
+			return nil, true, nil
+		}
+
+		log.Error(b.logCtx, "Received an unexpected reshare justification, which charon does not use; aborting ceremony", nil, z.Str("from", peerID.String()))
+		b.justOccurred.Store(true)
+
+		return nil, true, nil
 	}
 
 	// Drop identical re-deliveries: kyber evicts a dealer when it sees a duplicate bundle.

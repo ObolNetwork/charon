@@ -205,7 +205,7 @@ func TestProposerEditParticipants(t *testing.T) {
 		FeeRecipientAddrs: []string{feeRecipientAddr},
 		WithdrawalAddrs:   []string{feeRecipientAddr},
 	}
-	require.NoError(t, createClusterT(t.Context(), io.Discard, conf))
+	require.NoError(t, runCreateCluster(t.Context(), io.Discard, conf))
 
 	lock, err := dkg.LoadAndVerifyClusterLock(t.Context(), path.Join(nodeDir(srcDir, 0), clusterLockFile), "", true)
 	require.NoError(t, err)

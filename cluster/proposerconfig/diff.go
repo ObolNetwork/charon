@@ -38,7 +38,9 @@ func Diff(lock cluster.Lock, a, b Config) []string {
 	if !slices.Equal(oldB.urls, newB.urls) {
 		// Compared raw, shown redacted: builder URLs may carry credentials.
 		oldURLs, newURLs := JoinRedactedURLs(oldB.urls), JoinRedactedURLs(newB.urls)
-		if oldURLs == newURLs {
+		if slices.Equal(slices.Sorted(slices.Values(oldB.urls)), slices.Sorted(slices.Values(newB.urls))) {
+			lines = append(lines, "default.builder.urls: reordered")
+		} else if oldURLs == newURLs {
 			lines = append(lines, "default.builder.urls: changed (redacted)")
 		} else {
 			lines = append(lines, "default.builder.urls: "+orNone(oldURLs)+" -> "+orNone(newURLs))

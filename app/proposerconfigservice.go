@@ -155,7 +155,7 @@ func (s *proposerConfigService) reload(ctx context.Context) {
 	initBuilderConfigMetrics(snap.builder)
 	s.current.Store(snap)
 	log.Info(ctx, "Proposer config reloaded", revisionFields(doc)...)
-	warnBuilderAPIWithoutBuilders(ctx, s.builderAPI, snap)
+	warnBuilderAPIWithoutBuilders(ctx, s.builderAPI, s.lock, snap)
 }
 
 // newProposerConfigSnapshot derives the values consumers read from the document.

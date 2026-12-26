@@ -14,11 +14,13 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/log"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 )
 
@@ -31,13 +33,15 @@ func TestSenderAddResult(t *testing.T) {
 	assertFailing := func(t *testing.T, expect bool) {
 		t.Helper()
 
-		state := &peerState{}
-		if val, ok := sender.states.Load(peerID); ok {
-			state, ok = val.(*peerState)
-			require.True(t, ok)
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+
+		state, ok := sender.states[peerID]
+		if !ok {
+			state = new(peerState)
 		}
 
-		require.Equal(t, expect, state.failing.Load())
+		require.Equal(t, expect, state.failing)
 	}
 
 	add := func(result error) {
@@ -61,6 +65,14 @@ func TestSenderAddResult(t *testing.T) {
 	assertFailing(t, false) // Still success
 	add(failure)
 	assertFailing(t, true) // Single failure changes state to failing.
+	add(success)
+	add(success)
+	add(failure)
+	add(success)
+	add(success)
+	assertFailing(t, true) // Failure resets the hysteresis successes.
+	add(success)
+	assertFailing(t, false) // Hysteresis success changes state to success.
 
 	// INFO P2P sending failing {"peer": "better-week"}
 	// INFO P2P sending recovered {"peer": "better-week"}
@@ -68,11 +80,11 @@ func TestSenderAddResult(t *testing.T) {
 }
 
 func TestAddResult(t *testing.T) {
-	// This test is designed to trigger a race condition on Sender.addResult().
-	// It will never fail if:
-	//  - it's not executed with `-race`
-	//  - it's executed with `-race` and there's no race condition in Sender.addResult().
-	ctx := context.Background()
+	// This test triggers concurrent Sender.addResult() calls for a single peer,
+	// mixing failures and successes such that the hysteresis path is exercised.
+	// It fails on panics or, when executed with `-race`, on data races.
+	ctx := log.WithLogger(context.Background(), zap.NewNop()) // Discard the many state change logs.
+	failure := errors.New("failure")
 
 	sender := new(Sender)
 
@@ -82,10 +94,18 @@ func TestAddResult(t *testing.T) {
 
 	wg.Add(concurrencyFactor)
 
-	for range concurrencyFactor {
+	for i := range concurrencyFactor {
 		go func() {
-			sender.addResult(ctx, "test", nil)
-			wg.Done()
+			defer wg.Done()
+
+			for j := range 100 {
+				var result error
+				if (i+j)%5 == 0 {
+					result = failure
+				}
+
+				sender.addResult(ctx, "test", result)
+			}
 		}()
 	}
 

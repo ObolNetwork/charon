@@ -4,6 +4,7 @@ package proposerconfig
 
 import (
 	"encoding/binary"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,6 +57,14 @@ func TestDiffRedactsBuilderURLs(t *testing.T) {
 	require.Equal(t, []string{
 		"default.builder.urls: https://b1.example -> https://b2.example (redacted),https://b3.example (redacted),https://b4.example (redacted)",
 	}, Diff(lock, a, b))
+
+	// The same builders in another order are reported as such, without the URLs.
+	other := testBuilder()
+	other.Builders = slices.Clone(builder.Builders)
+	slices.Reverse(other.Builders)
+	reordered, err := NewConfig(lock, []string{addrA}, DefaultGasLimit, other)
+	require.NoError(t, err)
+	require.Equal(t, []string{"default.builder.urls: reordered"}, Diff(lock, b, reordered))
 
 	// URLs differing only in redacted parts still differ.
 	builder = testBuilder()

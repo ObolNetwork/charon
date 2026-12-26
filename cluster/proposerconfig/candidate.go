@@ -88,7 +88,7 @@ func ApplyCandidate(lock cluster.Lock, c, candidate Config) (Config, error) {
 		return Config{}, err
 	}
 
-	err = validateBuilderURLs("default_config.builder.builders", seed.BuilderURLs)
+	err = ValidateBuilderURLs("default_config.builder.builders", seed.BuilderURLs)
 	if err != nil {
 		return Config{}, err
 	}

@@ -16,13 +16,15 @@ on:
 jobs:
   tag_patch_release_candidate:
     runs-on: ubuntu-latest
+    # Secrets are in this environment. Only main, main-v* and v* tags can use it.
+    environment: production
 
     permissions:
       contents: write
 
     steps:
       - name: 1. Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # Required to get all tags and branches
           token: ${{ secrets.OBOL_PLATFORM_PAT }}

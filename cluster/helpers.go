@@ -252,6 +252,21 @@ func Threshold(nodes int) int {
 	return int(math.Ceil(float64(2*nodes) / 3))
 }
 
+// ValidateThreshold returns an error unless the threshold of a new cluster is at least 2, more than half its nodes
+// and at most all of them. With half or less, two groups sharing no node could each sign conflicting data.
+func ValidateThreshold(threshold, nodes int) error {
+	if threshold > nodes {
+		return errors.New("threshold exceeds number of nodes", z.Int("threshold", threshold), z.Int("nodes", nodes))
+	}
+
+	minimum := max(2, nodes/2+1)
+	if threshold < minimum {
+		return errors.New("threshold below minimum", z.Int("threshold", threshold), z.Int("nodes", nodes), z.Int("min", minimum))
+	}
+
+	return nil
+}
+
 // putByteList appends a ssz byte list.
 // See reference: github.com/attestantio/go-eth2-client/spec/bellatrix/executionpayload_encoding.go:277-284.
 func putByteList(h sszutils.HashWalker, b []byte, limit int, field string) error {

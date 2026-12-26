@@ -48,14 +48,11 @@ import (
 	"github.com/obolnetwork/charon/tbls/tblsconv"
 )
 
-// proposerConfigSeedMsgID is the message ID of the proposer config agreement before key generation.
-const proposerConfigSeedMsgID = "/charon/dkg/proposer_config_seed"
+// proposerConfigCarriedMsgID is the message ID of the carried proposer config agreement before key generation.
+const proposerConfigCarriedMsgID = "/charon/dkg/proposer_config_seed"
 
-// Remedies ending a proposer config mismatch error.
-const (
-	proposerConfigSeedHint    = "Align the --proposer-config-* flags or the --proposer-config-seed-file across all operators and retry."
-	proposerConfigCarriedHint = "Converge the current proposer config first with charon alpha proposer edit, then retry."
-)
+// proposerConfigCarriedHint is the remedy ending a proposer config mismatch error.
+const proposerConfigCarriedHint = "Converge the current proposer config first with charon alpha proposer edit, then retry."
 
 // shutdownSyncTimeout bounds the final shutdown synchronization between peers. All protocol
 // steps are complete and artifacts are stored by then, so waiting longer serves no purpose.
@@ -88,9 +85,6 @@ type Config struct {
 
 	Zipped   bool
 	Nickname string
-
-	// ProposerConfigSeed seeds the gas limit and builder of the proposer config signed at revision 1.
-	ProposerConfigSeed proposerconfig.Seed
 }
 
 // TestConfig defines additional test-only config for DKG.
@@ -189,12 +183,15 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	// This DKG only supports a few specific config versions.
-	if def.Version != "v1.6.0" && def.Version != "v1.7.0" && def.Version != "v1.8.0" && def.Version != "v1.9.0" && def.Version != "v1.10.0" && def.Version != "v1.11.0" {
+	if def.Version != "v1.6.0" && def.Version != "v1.7.0" && def.Version != "v1.8.0" && def.Version != "v1.9.0" && def.Version != "v1.10.0" && def.Version != "v1.11.0" && def.Version != "v1.12.0" {
 		return errors.New("only v1.6.0 and newer cluster definition versions supported")
 	}
 
-	if err := checkThreshold(ctx, def.Threshold, len(def.Operators)); err != nil {
-		return err
+	// Only a new cluster's threshold is checked: an existing one keeps the threshold it was created with.
+	if conf.AppendConfig == nil {
+		if err := checkThreshold(ctx, def.Threshold, len(def.Operators)); err != nil {
+			return err
+		}
 	}
 
 	if err := validateKeymanagerFlags(ctx, conf.KeymanagerAddr, conf.KeymanagerAuthToken); err != nil {
@@ -263,30 +260,27 @@ func Run(ctx context.Context, conf Config) (err error) {
 		}
 	}
 
-	// The proposer config all operators must agree on before key generation, the lock describing a
-	// mismatch and its remedy.
+	// The proposer config signed after key generation and the lock describing a mismatch of it.
 	var (
 		localProposerConfig proposerconfig.Config
 		proposerConfigLock  = cluster.Lock{Definition: def}
-		proposerConfigHint  = proposerConfigSeedHint
 	)
 
 	if conf.AppendConfig != nil {
 		proposerConfigLock = *conf.AppendConfig.ClusterLock
-		proposerConfigHint = proposerConfigCarriedHint
 
 		localProposerConfig, err = loadCarriedProposerConfig(ctx, proposerConfigLock, nodeIdx, conf.AppendConfig.ProposerConfigFile, conf.AppendConfig.OverridesFile)
 		if err != nil {
 			return err
 		}
 	} else {
-		seed := conf.ProposerConfigSeed
-
-		err = seed.Validate()
+		// A new cluster's gas limit and builders come from the definition, equal on all operators.
+		err = proposerconfig.ValidateBuilderURLs("definition builders", def.BuilderURLs)
 		if err != nil {
 			return err
 		}
 
+		seed := proposerconfig.DefinitionSeed(def)
 		localProposerConfig.DefaultConfig = proposerconfig.Settings{
 			GasLimit: strconv.FormatUint(seed.GasLimit, 10),
 			Builder:  seed.Builder(),
@@ -340,7 +334,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	// register bcast callbacks: node signatures and public shares
 	nodeSigCaster := newNodeSigBcast(peers, nodeIdx, caster, nodeSigMsgID)
 	proposerConfigSigCaster := newNodeSigBcast(peers, nodeIdx, caster, proposerConfigSigMsgID)
-	proposerConfigAgreement := newConfigAgreement(peers, nodeIdx, caster, proposerConfigSeedMsgID)
+	proposerConfigAgreement := newConfigAgreement(peers, nodeIdx, caster, proposerConfigCarriedMsgID)
 
 	// register pedersen protocol messages
 	phaseDuration := conf.Timeout / time.Duration(6) // 10 seconds per phase for default 1 minute DKG timeout
@@ -379,10 +373,14 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	log.Info(ctx, "All peers connected, starting DKG ceremony")
 
-	// Fail on differing proposer config seeding flags (or carried files) before generating keys.
-	agreedProposerConfig, err := proposerConfigAgreement.agree(ctx, proposerConfigLock, &localProposerConfig, proposerConfigHint)
-	if err != nil {
-		return fatalOr(errors.Wrap(err, "agree proposer config"))
+	// A new cluster's proposer config is derived from the definition, a carried one must be agreed on
+	// before generating keys.
+	agreedProposerConfig := localProposerConfig
+	if conf.AppendConfig != nil {
+		agreedProposerConfig, err = proposerConfigAgreement.agree(ctx, proposerConfigLock, &localProposerConfig, proposerConfigCarriedHint)
+		if err != nil {
+			return fatalOr(errors.Wrap(err, "agree proposer config"))
+		}
 	}
 
 	var shares []share.Share
@@ -1409,14 +1407,9 @@ func publishProposerConfig(ctx context.Context, publishAddr string, timeout time
 // checkThreshold returns an error if the threshold is out of bounds and
 // logs a warning if it differs from the recommended value for the number of operators.
 func checkThreshold(ctx context.Context, threshold, numOperators int) error {
-	const minThreshold = 2
-
-	if threshold < minThreshold {
-		return errors.New("threshold below minimum", z.Int("threshold", threshold), z.Int("min", minThreshold))
-	}
-
-	if threshold > numOperators {
-		return errors.New("threshold exceeds number of operators", z.Int("threshold", threshold), z.Int("operators", numOperators))
+	err := cluster.ValidateThreshold(threshold, numOperators)
+	if err != nil {
+		return err
 	}
 
 	if safe := cluster.Threshold(numOperators); threshold != safe {

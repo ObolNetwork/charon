@@ -272,6 +272,16 @@ func testAllPeers(ctx context.Context, queuedTestCases []testCaseName, allTestCa
 		return err
 	}
 
+	// A lock or definition file lists this node too, which cannot be pinged.
+	enrs, err = withoutSelf(enrs, p2pNode.ID())
+	if err != nil {
+		return err
+	}
+
+	if len(enrs) == 0 {
+		log.Warn(ctx, "No peers to test besides this node", nil)
+	}
+
 	for _, enr := range enrs {
 		currENR := enr // TODO: can be removed after go1.22 version bump
 
@@ -746,26 +756,33 @@ func fetchENRs(ctx context.Context, conf testPeersConfig) ([]string, error) {
 	return enrs, nil
 }
 
+// withoutSelf returns the ENRs without those of this node.
+func withoutSelf(enrs []string, self peer.ID) ([]string, error) {
+	var others []string
+
+	for _, enrString := range enrs {
+		record, err := enr.Parse(enrString)
+		if err != nil {
+			return nil, errors.Wrap(err, "decode enr", z.Str("enr", enrString))
+		}
+
+		id, err := p2p.PeerIDFromKey(record.PubKey)
+		if err != nil {
+			return nil, err
+		}
+
+		if id != self {
+			others = append(others, enrString)
+		}
+	}
+
+	return others, nil
+}
+
 func startTCPNode(ctx context.Context, conf testPeersConfig) (host.Host, func(), error) {
 	enrs, err := fetchENRs(ctx, conf)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	var peers []p2p.Peer
-
-	for i, enrString := range enrs {
-		enrRecord, err := enr.Parse(enrString)
-		if err != nil {
-			return nil, nil, errors.Wrap(err, "decode enr", z.Str("enr", enrString))
-		}
-
-		p2pPeer, err := p2p.NewPeerFromENR(enrRecord, i)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		peers = append(peers, p2pPeer)
 	}
 
 	p2pPrivKey, err := k1util.Load(conf.PrivateKeyFile)
@@ -776,6 +793,33 @@ func startTCPNode(ctx context.Context, conf testPeersConfig) (host.Host, func(),
 	meENR, err := enr.New(p2pPrivKey)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	selfID, err := p2p.PeerIDFromKey(p2pPrivKey.PubKey())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// This node is added once below, also when a lock or definition file lists it.
+	enrs, err = withoutSelf(enrs, selfID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var peers []p2p.Peer
+
+	for i, enrString := range enrs {
+		enrRecord, err := enr.Parse(enrString)
+		if err != nil {
+			return nil, nil, err // Already parsed by withoutSelf.
+		}
+
+		p2pPeer, err := p2p.NewPeerFromENR(enrRecord, i)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		peers = append(peers, p2pPeer)
 	}
 
 	mePeer, err := p2p.NewPeerFromENR(meENR, len(enrs))

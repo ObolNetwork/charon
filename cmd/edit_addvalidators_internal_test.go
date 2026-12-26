@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,21 +48,20 @@ func TestRunAddValidators(t *testing.T) {
 	// Then it runs add-validators on each node in parallel to add 2 validators per node.
 	// Two sub-tests are run: with the `--unverified` flag and without.
 	conf := clusterConfig{
-		ProposerConfigSeed: defaultSeed,
-		ClusterDir:         t.TempDir(),
-		Name:               t.Name(),
-		NumNodes:           4,
-		Threshold:          3,
-		NumDVs:             3,
-		Network:            eth2util.Hoodi.Name,
-		TargetGasLimit:     36000000,
-		FeeRecipientAddrs:  []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
-		WithdrawalAddrs:    []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
+		ClusterDir:        t.TempDir(),
+		Name:              t.Name(),
+		NumNodes:          4,
+		Threshold:         3,
+		NumDVs:            3,
+		Network:           eth2util.Hoodi.Name,
+		TargetGasLimit:    36000000,
+		FeeRecipientAddrs: []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
+		WithdrawalAddrs:   []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
 	}
 
 	var buf bytes.Buffer
 
-	err := createClusterT(t.Context(), &buf, conf)
+	err := runCreateCluster(t.Context(), &buf, conf)
 	require.NoError(t, err)
 
 	entries, err := os.ReadDir(conf.ClusterDir)
@@ -195,7 +195,7 @@ func TestRunAddValidators(t *testing.T) {
 			require.NoError(t, proposerconfig.Verify(doc, lock))
 			require.EqualValues(t, 1, doc.Revision)
 			require.Len(t, doc.Signatures, conf.NumNodes)
-			require.Equal(t, "200000000", doc.Config.DefaultConfig.GasLimit)
+			require.Equal(t, strconv.FormatUint(uint64(conf.TargetGasLimit), 10), doc.Config.DefaultConfig.GasLimit) // From the definition.
 			require.Nil(t, doc.Config.DefaultConfig.Builder)
 
 			for _, fee := range doc.Config.FeeRecipients(lock) {
@@ -219,16 +219,15 @@ func TestRunAddValidators(t *testing.T) {
 
 func TestRunAddValidatorsInvalidLock(t *testing.T) {
 	conf := clusterConfig{
-		ProposerConfigSeed: defaultSeed,
-		ClusterDir:         t.TempDir(),
-		Name:               "test_cluster",
-		NumNodes:           4,
-		Threshold:          3,
-		NumDVs:             3,
-		Network:            eth2util.Hoodi.Name,
-		TargetGasLimit:     36000000,
-		FeeRecipientAddrs:  []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
-		WithdrawalAddrs:    []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
+		ClusterDir:        t.TempDir(),
+		Name:              "test_cluster",
+		NumNodes:          4,
+		Threshold:         3,
+		NumDVs:            3,
+		Network:           eth2util.Hoodi.Name,
+		TargetGasLimit:    36000000,
+		FeeRecipientAddrs: []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
+		WithdrawalAddrs:   []string{feeRecipientAddr, feeRecipientAddr, feeRecipientAddr},
 	}
 
 	var (
@@ -236,7 +235,7 @@ func TestRunAddValidatorsInvalidLock(t *testing.T) {
 		dstDir = t.TempDir()
 	)
 
-	err := createClusterT(t.Context(), &buf, conf)
+	err := runCreateCluster(t.Context(), &buf, conf)
 	require.NoError(t, err)
 
 	ddir := nodeDir(conf.ClusterDir, 0)
@@ -459,21 +458,20 @@ func mustLoadTestLockFile(t *testing.T, path string) cluster.Lock {
 
 func TestRunAddValidatorsAddressValidation(t *testing.T) {
 	conf := clusterConfig{
-		ProposerConfigSeed: defaultSeed,
-		ClusterDir:         t.TempDir(),
-		Name:               "test_cluster",
-		NumNodes:           4,
-		Threshold:          3,
-		NumDVs:             1,
-		Network:            eth2util.Mainnet.Name,
-		TargetGasLimit:     36000000,
-		FeeRecipientAddrs:  []string{validEthAddr},
-		WithdrawalAddrs:    []string{validEthAddr},
+		ClusterDir:        t.TempDir(),
+		Name:              "test_cluster",
+		NumNodes:          4,
+		Threshold:         3,
+		NumDVs:            1,
+		Network:           eth2util.Mainnet.Name,
+		TargetGasLimit:    36000000,
+		FeeRecipientAddrs: []string{validEthAddr},
+		WithdrawalAddrs:   []string{validEthAddr},
 	}
 
 	var buf bytes.Buffer
 
-	require.NoError(t, createClusterT(t.Context(), &buf, conf))
+	require.NoError(t, runCreateCluster(t.Context(), &buf, conf))
 
 	ddir := nodeDir(conf.ClusterDir, 0)
 	badChecksum := "0xFB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
