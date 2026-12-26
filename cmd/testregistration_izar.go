@@ -52,6 +52,9 @@ type izarState struct {
 	state pqreg.IzarKeyState
 	// validatorIdx is the index of the key's validator, if any.
 	validatorIdx string
+	// unfinalized is true when the key's validator is in the head state but not yet in the finalized one: a reorg could
+	// still drop its first deposit.
+	unfinalized bool
 	// pending is the number of pending deposits of the key that create a validator; firstSlot the slot of the first.
 	pending   int
 	firstSlot uint64
@@ -228,6 +231,19 @@ func readIzarState(ctx context.Context, cfg *testRegistrationConfig, key [pqreg.
 
 		validator = &addr
 		s.validatorIdx = v.Index
+
+		// The validator decides the key only once its first deposit is final.
+		_, final, err := fetchBeaconValidatorAt(ctx, cfg, "finalized", padded[:])
+		if err == nil && !final {
+			_, final, err = fetchBeaconValidatorAt(ctx, cfg, "finalized", key[:])
+		}
+
+		if err != nil {
+			s.err = errors.Wrap(err, "read the finalized validator")
+			return s
+		}
+
+		s.unfinalized = !final
 	}
 
 	var pd struct {
@@ -525,6 +541,14 @@ func izarCLValidatorTest(_ context.Context, cfg *testRegistrationConfig, r *regR
 	case r.izar.state == pqreg.IzarKeyTaken:
 		res = failedTestResult(res, errors.New("the key's validator has another execution address: a deposit would fund someone else's validator", z.Str("index", r.izar.validatorIdx)))
 		res.Suggestion = "Never deposit to this key: it was front-run, or is not the key you funded."
+
+		return res
+	}
+
+	if r.izar.unfinalized {
+		res.Verdict = testVerdictAvg
+		res.Measurement = "index " + r.izar.validatorIdx + " with our execution address, not finalized"
+		res.Suggestion = "Wait until the validator is finalized before topping it up: a reorg could drop its first deposit and let another deposit take the key."
 
 		return res
 	}
