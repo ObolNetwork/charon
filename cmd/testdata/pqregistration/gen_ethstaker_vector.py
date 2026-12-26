@@ -1,10 +1,10 @@
 """Writes ethstaker_vector.json: ethstaker-deposit-cli's EIP-8483 encodings run on the inputs of vector.json.
 
 Run from an ethstaker-deposit-cli checkout (main at 3f8ac01, py-lean-pq 0.25.0: the lean-xmss format) with its environment:
-    cd <ethstaker-deposit-cli> && uv run python <this file> <dir of vector.json>
+    cd <ethstaker-deposit-cli> && uv run python <this file>
+It reads vector.json from, and writes ethstaker_vector.json to, the directory of this file.
 """
 import json
-import sys
 from pathlib import Path
 
 from ethstaker_deposit.pq_registration import (
@@ -19,7 +19,8 @@ from ethstaker_deposit.settings import get_devnet_chain_setting
 CHAIN_ID = 31337
 TARGET = bytes.fromhex('a' * 96)
 
-d = Path(sys.argv[1])
+# The directory of this file, not a command-line path.
+d = Path(__file__).resolve().parent
 e = json.loads((d / 'vector.json').read_text())[0]
 h = lambda s: bytes.fromhex(s[2:])  # noqa: E731
 bls, xmss, vrf, sig = h(e['bls_pubkey']), h(e['xmss_pubkey']), h(e['vrf_root']), h(e['signature'])

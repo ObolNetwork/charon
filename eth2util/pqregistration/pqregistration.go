@@ -8,8 +8,16 @@
 //     sweep_threshold (2, little-endian ETH) ‖ a 2,264-byte leanXMSS proof of possession, 2,394 bytes;
 //   - the EIP-8483 consolidation (consensus-specs #5987): bls_pubkey (48) ‖ 32 zero bytes ‖ target_pubkey (48), 128
 //     bytes, with no proof of possession;
+//   - the unsigned deposit of a new validator under Izar (consensus-specs v1.7.3, see izar.go);
 //   - the EIP-8394 deposit, preregistration and finalization of a new validator, as ethereum/EIPs#12968 revises
-//     EIP-8394 (provisional: an open draft, see eip8394.go).
+//     EIP-8394 (provisional: an open draft with no consensus consumer at v1.7.3, see eip8394.go).
+//
+// The EIP-8483 constants (PoPDomain, FeeWei, VerifierAddress, VerifierCalldataSize, the little-endian sweep threshold)
+// follow sys-asm 38c6ece0 (SysAsmPin), the commit that orb-devnet-1 has in its genesis. sys-asm#64 (for
+// hegota-devnet-2, open) changes all of them: separate validator and builder PoP domains
+// (keccak256("leanXMSS validator registration proof of possession v1") and the builder one), no fee and no fee getter
+// (a request with value reverts), a big-endian sweep threshold in calldata, the lean-xmss v0.2 verifier (85ea0cc, still
+// 2,596-byte ABI calldata) and new addresses. Follow it only when a devnet pins it.
 //
 // It is free of cgo: signature verification is in core/pqdv (pq build tag).
 package pqregistration
@@ -44,16 +52,17 @@ const (
 	// PoPLeaf is the leaf of the proof of possession in charon's leaf layouts (eth2util/dvlayout). The contract accepts
 	// any leaf (EIPs#12923); ethstaker-deposit-cli and charon sign at leaf 0 only.
 	PoPLeaf = 0
-	// PreregistrationLeaf is the leaf of the deposit binding (the EIP-8394 deposit or preregistration message) in
-	// charon's leaf layouts, signed once per key.
-	PreregistrationLeaf = 1
-
 	// MinSweepThreshold and MaxSweepThreshold bound a non-zero sweep threshold in whole ETH (EIP-8148): 0 sets none.
 	MinSweepThreshold = 32
 	MaxSweepThreshold = 2048
 )
 
-// FeeWei is the fixed fee of a request to the EIP-8483 validator registration contract (sys-asm#62 FEE, 0.0005 ETH).
+// SysAsmPin is the ethereum/sys-asm commit whose EIP-8483 contracts the constants below follow: main after #62 and #63,
+// as orb-devnet-1 pins it. sys-asm#64 changes them (see the package doc).
+const SysAsmPin = "38c6ece0"
+
+// FeeWei is the fixed fee of a request to the EIP-8483 validator registration contract (sys-asm#62 FEE, 0.0005 ETH, at
+// SysAsmPin; sys-asm#64 drops the fee).
 var FeeWei = big.NewInt(500_000_000_000_000)
 
 // VerifierAddress is the EIP-7997 CREATE2 address of the standalone leanXMSS verifier (ethereum/lean-xmss 627950c)
@@ -66,7 +75,8 @@ var VerifySelector = [4]byte{0xde, 0x8f, 0x50, 0xa1}
 // VerifierCalldataSize is the size of the canonical ABI calldata of a verify call (sys-asm VERIFIER_CALLDATA_SIZE).
 const VerifierCalldataSize = 2596
 
-// PoPDomain is keccak256("leanXMSS registration proof of possession v1").
+// PoPDomain is keccak256("leanXMSS registration proof of possession v1"), the single PoP domain at SysAsmPin; sys-asm#64
+// splits it into a validator and a builder domain.
 var PoPDomain = [32]byte(crypto.Keccak256([]byte("leanXMSS registration proof of possession v1")))
 
 // PoPMessage returns the 40-byte message of an EIP-8483 proof of possession: keccak256(PoPDomain ‖ uint256(chainID) ‖

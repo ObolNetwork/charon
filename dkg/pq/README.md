@@ -33,11 +33,13 @@ and `size`, and `vrf` of `root` and `slots`), and a key of a leaf layout names i
 ## Leaves
 
 By default a key covers the first `--pq-leaves` leaves. With `--pq-layout gasper-v0` (the consensus-specs `pq` branch)
-or `--pq-layout orbit-v0 --pq-role core|orbit` (`pq-orbit`) it covers the leaves of a deterministic leaf layout
+or `--pq-layout orbit-v0 --pq-role core|orbit` (Izar, consensus-specs v1.7.3) it covers the leaves of a deterministic leaf layout
 (`eth2util/dvlayout`, a port of tlxmss `src/layout.rs`):
 
 - the one-off leaves: the proof of possession at 0 and the counted one-offs after it, 0..255 in `gasper-v0` and
-  0..15 in `orbit-v0`;
+  0..15 in `orbit-v0`. Leaves 1 (deposit binding) and 2 (exit) stay reserved but are dormant: at consensus-specs
+  v1.7.3 Izar deposits are unsigned and exits are EL withdrawal requests, so nothing signs them unless dormant
+  one-offs are enabled explicitly (`dvlayout.OneOffKind.Dormant`);
 - the attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch`
   (default: the epoch of the definition timestamp, which the definition hash covers), except for an orbit validator;
 - `--pq-class-leaves` leaves of each class from `2^30 + k·2^16`: proposer (0), proposer preferences (1), PTC (2), and
@@ -65,8 +67,8 @@ at 3-of-4. The public cache and the staged tree are 4,820 B per leaf. At the def
 | `orbit-v0` (core or orbit), devnet | 16 + 12,600 + 2 × 1,024 + 2,048 = 16,712 | about 23.8 GB, an 80.6 MB cache |
 
 Every `orbit-v0` key has the epoch window whatever its role; PTC has its own default size (2,048 for the devnet
-lifetime), as `pq-orbit` caps the attesters of an epoch at 8,192 (`CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024 at
-eda0e51e). A devnet of few validators has more rare duties per validator than the default assumes, so size its
+lifetime), as Izar caps the attesters of an epoch at 8,192 (`CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024 at
+v1.7.3). A devnet of few validators has more rare duties per validator than the default assumes, so size its
 classes for its validator count: `--pq-class-leaves 16384` gives a devnet `gasper-v0` key of 78,392 leaves, about
 112 GB.
 
@@ -134,8 +136,8 @@ whether the link has the hybrid key exchange; a link without it is a no-go.
 ## One-off files
 
 A key of a layout (`gasper-v0` or `orbit-v0`) leaves the files of tlxmss's trusted dealer in
-`<data-dir>/pq/validator_<i>`, so a fresh key's first one-off (the EIP-8394 deposit binding at leaf 1, the EIP-8483
-proof of possession at leaf 0) needs no override and only round 2:
+`<data-dir>/pq/validator_<i>`, so a fresh key's first one-off (the EIP-8483 proof of possession at leaf 0, or the
+dormant EIP-8394 deposit binding at leaf 1) needs no override and only round 2:
 
 - `one_off_records/<operator>/`: the share's leaf records, provisioned once the ceremonies are over (one record per
   guard partition; `leafguard-0` is the one-off region). They belong to one-off signing, apart from any duty signer's

@@ -4,6 +4,12 @@
 
 package pq
 
+import (
+	"time"
+
+	"github.com/obolnetwork/charon/core/pqdv"
+)
+
 // Supported is true when charon is built with the `pq` build tag and the tlxmss library.
 const Supported = false
 
@@ -15,4 +21,9 @@ func defaultEngine() engine {
 // deal is unsupported without the `pq` build tag.
 func deal(dealSpec, []string, [][]byte) (dealResult, error) {
 	return dealResult{}, ErrUnsupported
+}
+
+// DryRun needs tlxmss: this build has no PQ support.
+func DryRun(int, int, time.Duration) (DryRunResult, error) {
+	return DryRunResult{}, pqdv.ErrUnsupported
 }

@@ -40,7 +40,7 @@ func ParseFormat(s string) (Format, error) {
 }
 
 // LeafIndex returns the leaf index that a signature of the format carries in its first 4 bytes.
-func (f Format) LeafIndex(sig []byte) (uint32, error) {
+func (Format) LeafIndex(sig []byte) (uint32, error) {
 	if len(sig) != SignatureSize {
 		return 0, errors.New("leanXMSS signature has the wrong size", z.Int("size", len(sig)), z.Int("expected", SignatureSize))
 	}

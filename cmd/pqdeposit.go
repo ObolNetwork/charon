@@ -1458,7 +1458,7 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 			}
 
 			sweep := c.SweepETH
-			e.Leaf = dvlayout.PreregistrationLeaf
+			e.Leaf = dvlayout.DepositBindingLeaf
 			e.WithdrawalCredentials = hx(creds[:])
 			e.DepositContract = c.DepositContract
 			e.AmountGwei = c.AmountETH * pqreg.GweiPerETH
@@ -1625,7 +1625,7 @@ func checkOneOffEntry(e oneOffEntry, lock oneOffLock, needRho bool) (oneOffItem,
 
 	switch e.MessageType {
 	case regKindDeposit:
-		if e.Leaf != dvlayout.PreregistrationLeaf {
+		if e.Leaf != dvlayout.DepositBindingLeaf {
 			return oneOffItem{}, errors.New("a deposit binding signs at leaf 1 only: a re-bind is not supported", z.U64("leaf", uint64(e.Leaf)))
 		}
 
@@ -2057,7 +2057,7 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 			continue
 		}
 
-		if it.Leaf == dvlayout.PreregistrationLeaf {
+		if it.Leaf == dvlayout.DepositBindingLeaf {
 			return false, safetyErr(codeBindingConflict, errors.New("the share already signed another deposit binding at leaf 1: a re-bind is not supported", z.Str("signed_root", prev)))
 		}
 

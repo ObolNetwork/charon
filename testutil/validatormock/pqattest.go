@@ -59,7 +59,7 @@ type PQAttesterConfig struct {
 	SlotDuration  time.Duration
 	SlotsPerEpoch uint64
 	// AskOffset returns when the VC asks for attestation data after its slot start: the attestation due time
-	// (ATTESTATION_DUE_BPS_GLOAS, 2500 bps from gloas), core.SlotOffsetFunc of DutyAttester.
+	// (ATTESTATION_DUE_BPS_GLOAS, 2500 bps from gloas, unchanged in Izar), core.SlotOffsetFunc of DutyAttester.
 	AskOffset func(slot uint64) time.Duration
 	// Deadline returns the duty's usefulness deadline (pqdv.DeadlineFunc): the VC gives up on a slot after it.
 	Deadline func(slot uint64) time.Time
@@ -637,6 +637,8 @@ func (vc *pqVC) do(ctx context.Context, method, path string, body []byte) (int, 
 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+		// An Izar VC (consensus-specs v1.7.3) would send "izar"; charon's eth2 client has no Izar version yet, and the
+		// PQ attestation body is gloas's SingleAttestation with a leanXMSS signature in Izar too.
 		req.Header.Set("Eth-Consensus-Version", "gloas")
 	}
 

@@ -160,7 +160,7 @@ func TestOneOffRequestChecks(t *testing.T) {
 	req, err := oneOffRequestFromFlags(cfg, lock, []int{0})
 	require.NoError(t, err)
 	require.Len(t, req.Entries, 1)
-	require.Equal(t, dvlayout.PreregistrationLeaf, req.Entries[0].Leaf)
+	require.Equal(t, dvlayout.DepositBindingLeaf, req.Entries[0].Leaf)
 	require.Len(t, req.Entries[0].Quorums, 4) // C(4, 3).
 
 	items, err := checkOneOffRequest(req, lock, false)

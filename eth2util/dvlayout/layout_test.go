@@ -220,16 +220,30 @@ func TestOneOffs(t *testing.T) {
 
 	for _, l := range []dvlayout.Layout{g, o} {
 		for kind, want := range map[dvlayout.OneOffKind]uint32{
-			dvlayout.OneOffPoP:             0,
-			dvlayout.OneOffPreregistration: 1,
-			dvlayout.OneOffExit:            2,
-			dvlayout.OneOffSpare:           3,
+			dvlayout.OneOffPoP:            0,
+			dvlayout.OneOffDepositBinding: 1,
+			dvlayout.OneOffExit:           2,
+			dvlayout.OneOffSpare:          3,
 		} {
-			leaf, err := l.OneOffLeaf(dvlayout.OneOff{Kind: kind})
+			leaf, err := l.OneOffLeaf(dvlayout.OneOff{Kind: kind, EnableDormant: true})
 			require.NoError(t, err)
 			require.Equal(t, want, leaf)
+
+			// Leaves 1 and 2 are dormant at consensus-specs v1.7.3: refused unless enabled.
+			leaf, err = l.OneOffLeaf(dvlayout.OneOff{Kind: kind})
+			if kind.Dormant() {
+				require.ErrorIs(t, err, dvlayout.ErrDormantOneOff)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, want, leaf)
+			}
 		}
 	}
+
+	require.False(t, dvlayout.OneOffPoP.Dormant())
+	require.True(t, dvlayout.OneOffDepositBinding.Dormant())
+	require.True(t, dvlayout.OneOffExit.Dormant())
+	require.False(t, dvlayout.OneOffSpare.Dormant())
 
 	leaf, err := g.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 252})
 	require.NoError(t, err)

@@ -109,7 +109,10 @@ func listTestCases(cmd *cobra.Command) []string {
 	case infraTestCategory:
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
 	case registrationCategory:
-		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationTestCases()))
+		testCaseNames = slices.Concat(
+			slices.Collect(maps.Keys(supportedRegistrationTestCases())),
+			slices.Collect(maps.Keys(supportedKeygenTestCases())),
+		)
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
@@ -253,8 +256,14 @@ func (r allCategoriesResult) hash() ([32]byte, error) {
 
 func appendScore(cat []string, score []string) []string {
 	var res []string
+
 	for i, l := range cat {
-		res = append(res, l+score[i])
+		// A category name with a descender has more lines than a score.
+		if i < len(score) {
+			l += score[i]
+		}
+
+		res = append(res, l)
 	}
 
 	return res
@@ -409,6 +418,8 @@ func writeResultToWriter(res testCategoryResult, w io.Writer) error {
 		lines = append(lines, mevASCII()...)
 	case infraTestCategory:
 		lines = append(lines, infraASCII()...)
+	case registrationCategory:
+		lines = append(lines, registrationASCII()...)
 	default:
 		lines = append(lines, categoryDefaultASCII()...)
 	}

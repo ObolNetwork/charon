@@ -96,7 +96,7 @@ func (f pqDepFixture) rhoFile(t *testing.T, kind string, leaf uint32) string {
 func (f pqDepFixture) prepare(t *testing.T, cfg pqDepositConfig, dir string) string {
 	t.Helper()
 
-	leaf := dvlayout.PreregistrationLeaf
+	leaf := dvlayout.DepositBindingLeaf
 	if cfg.Message == regKindRegistration {
 		leaf = dvlayout.PoPLeaf
 	}

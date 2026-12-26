@@ -210,7 +210,7 @@ func (f fakeBatch) rhoFile(t *testing.T) string {
 
 	rhos := make(map[string]map[string]string)
 	for _, k := range f.keys {
-		rhos[k] = map[string]string{strconv.Itoa(int(dvlayout.PreregistrationLeaf)): "0x" + strings.Repeat("33", pqdv.ShareSize)}
+		rhos[k] = map[string]string{strconv.Itoa(int(dvlayout.DepositBindingLeaf)): "0x" + strings.Repeat("33", pqdv.ShareSize)}
 	}
 
 	b, err := json.Marshal(rhos)
