@@ -41,6 +41,7 @@ func (m *izarCL) handler(t *testing.T) http.HandlerFunc {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/eth/v1/beacon/states/head/validators/0x"):
 			id := strings.TrimPrefix(r.URL.Path, "/eth/v1/beacon/states/head/validators/0x")
+
 			want := padded
 			if m.byShortKey {
 				want = m.key

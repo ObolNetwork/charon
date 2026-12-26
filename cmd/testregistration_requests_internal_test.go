@@ -4,7 +4,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/dkg/pq"
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
@@ -706,40 +704,45 @@ func TestRegistrationDepositKeyRegistry(t *testing.T) {
 	require.Contains(t, reg.Suggestion, "finalize")
 }
 
-func TestRegistrationBench(t *testing.T) {
-	var got pq.LocalBenchConfig
+// TestRegistrationKeyLeaves checks the keys that the keygen group times, and the groups.
+func TestRegistrationKeyLeaves(t *testing.T) {
+	for _, tc := range []struct {
+		layout, role string
+		lifetime     uint64
+		leaves       uint64
+	}{
+		{"orbit-v0", "core", 246544, 312_096},
+		{"gasper-v0", "", 246544, 312_336},   // #4914's 3-year gasper-v0 key: 256 + 246,544 + 4 × 16,384.
+		{"gasper-v0", "core", 12600, 16_952}, // The devnet gasper-v0 key of dkg/pq/README.md.
+	} {
+		leaves, err := benchKeyLeaves(tc.layout, tc.role, tc.lifetime)
+		require.NoError(t, err)
+		require.Equal(t, tc.leaves, leaves, "%s %s %d", tc.layout, tc.role, tc.lifetime)
+	}
 
-	res, err := runTestRegistration(t.Context(), io.Discard, testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute, TestCases: []string{"KeyMaterial"},
-		Request:        regKindRegistration,
-		Bench:          true,
-		BenchLayout:    "orbit-v0",
-		BenchRole:      "core",
-		LifetimeEpochs: 246544,
-		BenchLeaves:    256,
-		BenchThreshold: 3,
-		BenchNodes:     4,
-		BenchVals:      2,
-		benchRunner: func(_ context.Context, c pq.LocalBenchConfig) (pq.LocalBenchResult, error) {
-			got = c
-			return pq.LocalBenchResult{Operators: 4, Threshold: 3, Leaves: 256, Elapsed: 2560 * time.Millisecond, BytesSent: []uint64{256 * 1_423_845}}, nil
-		},
+	requests, keygen, err := registrationGroups(nil)
+	require.NoError(t, err)
+	require.True(t, requests)
+	require.False(t, keygen)
+
+	requests, keygen, err = registrationGroups([]string{"keygen"})
+	require.NoError(t, err)
+	require.False(t, requests)
+	require.True(t, keygen)
+
+	requests, keygen, err = registrationGroups([]string{"registration", "keygen"})
+	require.NoError(t, err)
+	require.True(t, requests)
+	require.True(t, keygen)
+
+	_, _, err = registrationGroups([]string{"bench"})
+	require.ErrorContains(t, err, "unknown --groups")
+
+	// A keygen test case alone runs no request check, and needs no request input.
+	_, err = runTestRegistration(t.Context(), io.Discard, testRegistrationConfig{
+		Quiet: true, Timeout: time.Minute, TestCases: []string{"KeyMaterial"}, Groups: []string{"keygen"},
 	})
-	require.NoError(t, err)
-	require.Equal(t, pq.LocalBenchConfig{Operators: 4, Threshold: 3, Leaves: 256}, got)
-
-	bench := res.Targets["dkg bench (local)"]
-	require.Len(t, bench, 4)
-	require.Equal(t, testVerdictOk, bench[0].Verdict)
-
-	// orbit-v0 core, 3 years: 312,096 leaves; 10 ms per leaf on the host for 4 operators is 2.5 ms per operator.
-	require.Equal(t, "0.43 h per operator", bench[1].Measurement)
-	require.Equal(t, "888.8 GB sent per operator", bench[2].Measurement)
-	require.Equal(t, testVerdictSkipped, bench[3].Verdict)
-
-	leaves, err := benchKeyLeaves("gasper-v0", "core", 12600)
-	require.NoError(t, err)
-	require.EqualValues(t, 16952, leaves, "the devnet gasper-v0 key of dkg/pq/README.md")
+	require.ErrorContains(t, err, "test case not supported")
 }
 
 // TestRegistrationPublishAndOutput writes the JSON result and publishes it to a mock Obol API under its own key.

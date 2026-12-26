@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/dkg/pq"
 )
 
 // writeRegistrationCluster writes the lock and the definition of a cluster of the operators and 3 validators, and returns their
@@ -41,15 +42,18 @@ func writeRegistrationCluster(t *testing.T, operators int) (string, string) {
 
 // TestRegistrationTestCmd runs the test against the tlxmss library.
 func TestRegistrationTestCmd(t *testing.T) {
-	if !registrationSupported {
+	if !pq.Supported {
 		t.Skip("needs the pq build tag and the tlxmss library")
 	}
 
 	lockFile, _ := writeRegistrationCluster(t, 4)
 	outputJSON := filepath.Join(t.TempDir(), "output.json")
 	cfg := testRegistrationConfig{
+		Groups:   []string{registrationGroupKeygen},
 		LockFile: lockFile,
 		Duration: time.Millisecond,
+		// The key that the key time is for.
+		BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544,
 		// The internet tests need the network.
 		TestCases: []string{"CeremonySpeed"},
 
@@ -60,14 +64,18 @@ func TestRegistrationTestCmd(t *testing.T) {
 
 	res, err := runTestRegistration(t.Context(), io.Discard, cfg)
 	require.NoError(t, err)
-	require.Equal(t, registrationTestCategory, res.CategoryName)
+	require.Equal(t, registrationCategory, res.CategoryName)
 	require.Empty(t, res.Score)
-	require.Len(t, res.Targets["4 operator ceremony"], 1)
+	require.Len(t, res.Targets["4 operator ceremony"], 2)
 
 	speed := res.Targets["4 operator ceremony"][0]
 	require.Equal(t, "CeremonySpeed", speed.Name)
 	require.Equal(t, testVerdictOk, speed.Verdict)
 	require.Regexp(t, `^\d+\.\d leaves/s$`, speed.Measurement)
+
+	keyTime := res.Targets["4 operator ceremony"][1]
+	require.Equal(t, registrationKeyTime, keyTime.Name)
+	require.Contains(t, keyTime.Measurement, "a key (orbit-v0 core, 3 years of signing, 312096 leaves), the CPU is the bottleneck")
 
 	b, err := os.ReadFile(outputJSON)
 	require.NoError(t, err)
@@ -77,16 +85,18 @@ func TestRegistrationTestCmd(t *testing.T) {
 	require.Equal(t, res.Targets, file.Registration.Targets)
 
 	cfg = testRegistrationConfig{
+		Groups:    []string{registrationGroupKeygen},
 		Operators: 7, Duration: time.Millisecond, TestCases: []string{"CeremonySpeed"},
-		Timeout: time.Minute,
+		Timeout:     time.Minute,
+		BenchLayout: "gasper-v0", LifetimeEpochs: 12600,
 	}
 
 	res, err = runTestRegistration(t.Context(), io.Discard, cfg)
 	require.NoError(t, err)
-	require.Len(t, res.Targets["7 operator ceremony"], 1)
+	require.Len(t, res.Targets["7 operator ceremony"], 2)
 	require.Contains(t, res.Targets["7 operator ceremony"][0].Measurement, "leaves/s")
 
-	measured, err := measureRegistrationCeremony(4, time.Millisecond)
+	measured, err := pq.DryRun(4, 0, time.Millisecond)
 	require.NoError(t, err)
 	require.Positive(t, measured.LeavesPerSecond)
 	require.Positive(t, measured.BytesPerLeaf)
@@ -102,11 +112,13 @@ func TestRegistrationTestCmd(t *testing.T) {
 
 func TestRegistrationTestCmdErrors(t *testing.T) {
 	valid := testRegistrationConfig{
+		Groups:    []string{registrationGroupKeygen},
 		Operators: 4, Duration: time.Millisecond,
-		Timeout: time.Minute,
+		Timeout:     time.Minute,
+		BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544,
 	}
 
-	if !registrationSupported {
+	if !pq.Supported {
 		_, err := runTestRegistration(t.Context(), io.Discard, valid)
 		require.ErrorContains(t, err, "built without post-quantum support")
 
@@ -118,7 +130,6 @@ func TestRegistrationTestCmdErrors(t *testing.T) {
 		change func(*testRegistrationConfig)
 		err    string
 	}{
-		{"publish", func(c *testRegistrationConfig) { c.Publish = true }, "not supported yet"},
 		{"zero duration", func(c *testRegistrationConfig) { c.Duration = 0 }, "the duration must be positive"},
 		{"negative duration", func(c *testRegistrationConfig) { c.Duration = -time.Second }, "the duration must be positive"},
 		{"duration of the timeout", func(c *testRegistrationConfig) { c.Duration = c.Timeout }, "shorter than the timeout"},
@@ -128,6 +139,7 @@ func TestRegistrationTestCmdErrors(t *testing.T) {
 		{"many operators", func(c *testRegistrationConfig) { c.Operators = 11 }, "unsupported number of operators"},
 		{"unknown test case", func(c *testRegistrationConfig) { c.TestCases = []string{"Unknown"} }, "test case not supported"},
 		{"missing lock", func(c *testRegistrationConfig) { c.Operators, c.LockFile = 0, "missing.json" }, "read lock file"},
+		{"unknown layout", func(c *testRegistrationConfig) { c.BenchLayout = "dv-v1" }, "unknown leaf layout"},
 	}
 
 	for _, test := range tests {
@@ -168,7 +180,7 @@ func TestLoadRegistrationCluster(t *testing.T) {
 
 func TestRegistrationTestCmdFlags(t *testing.T) {
 	run := func(args ...string) error {
-		cmd := newTestRegistrationSoloCmd(func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error) {
+		cmd := newTestRegistrationCmd(func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error) {
 			return testCategoryResult{}, nil
 		})
 		cmd.SetArgs(args)
@@ -178,9 +190,10 @@ func TestRegistrationTestCmdFlags(t *testing.T) {
 		return cmd.Execute()
 	}
 
-	require.NoError(t, run("--operators=4"))
+	require.NoError(t, run("--groups=keygen", "--operators=4"))
 	require.NoError(t, run())
-	require.ErrorContains(t, run("--operators=4", "--lock-file=cluster-lock.json"), "none of the others can be")
+	// The lock also names the validators of the registration group, so it goes with --operators.
+	require.NoError(t, run("--groups=keygen,registration", "--operators=4", "--lock-file=cluster-lock.json"))
 	require.ErrorContains(t, run("--operators=4", "--definition-file=def.json"), "none of the others can be")
 	require.ErrorContains(t, run("--operators=0"), "unsupported number of operators")
 }
@@ -204,12 +217,13 @@ func TestRegistrationResults(t *testing.T) {
 	require.Equal(t, 32, registrationBatchesInFlight(32))
 	require.Equal(t, 2*runtime.NumCPU(), registrationBatchesInFlight(0))
 
-	// 312,336 leaves at 34.9 leaves/s take 8,949 seconds.
-	require.Equal(t, 312_336, registrationKeyLeaves)
+	// 312,336 leaves (gasper-v0, 3 years) at 34.9 leaves/s take 8,949 seconds.
 	require.Equal(t, "The bottleneck is the internet latency, at 34.9 leaves/s.\n"+
-		"A validator key for 3 years of signing has about 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
-		registrationSummary("internet latency", 34.9, 1))
-	require.Contains(t, registrationSummary("CPU", 34.9, 100), "leaves. 100 validator keys take about 10d 8h at this speed.")
+		"A validator key (gasper-v0, 3 years of signing) has 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
+		registrationSummary("internet latency", 34.9, 1, 312_336, "gasper-v0, 3 years of signing"))
+	require.Contains(t, registrationSummary("CPU", 34.9, 100, 312_336, "gasper-v0, 3 years of signing"), "leaves. 100 validator keys take about 10d 8h at this speed.")
+	require.Equal(t, "orbit-v0 core, 3 years of signing", registrationKeyName(&testRegistrationConfig{BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544}))
+	require.Equal(t, "gasper-v0, 12600 epochs", registrationKeyName(&testRegistrationConfig{BenchLayout: "gasper-v0", BenchRole: "core", LifetimeEpochs: 12600}))
 	require.Equal(t, "45m", registrationTimeString(45*time.Minute+10*time.Second))
 	require.Equal(t, "3d 14h", registrationTimeString(86*time.Hour+20*time.Minute))
 }
@@ -220,7 +234,7 @@ func TestRegistrationResultFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "output.json")
 	speed, _ := registrationCeremonySpeedTest(t.Context(), nil, registrationSpeed{LeavesPerSecond: 1})
 	res := testCategoryResult{
-		CategoryName: registrationTestCategory,
+		CategoryName: registrationCategory,
 		Targets:      map[string][]testResult{registrationTarget(4): {speed}},
 	}
 	require.NoError(t, writeResultToFile(res, path))
@@ -234,5 +248,5 @@ func TestRegistrationResultFile(t *testing.T) {
 
 	b, err = json.Marshal(allCategoriesResult{})
 	require.NoError(t, err)
-	require.NotContains(t, string(b), `"registration"`)
+	require.NotContains(t, string(b), `"pq_registration"`)
 }

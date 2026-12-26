@@ -431,7 +431,7 @@ func izarELContractTest(ctx context.Context, cfg *testRegistrationConfig, _ *reg
 
 	switch {
 	case cfg.ExecutionEndpoint == "":
-		res.Measurement = "no --execution-endpoint"
+		res.Measurement = msgNoExecutionEndpoint
 		return res
 	case cfg.DepositContract == "":
 		res.Measurement = "no --deposit-contract"
@@ -459,7 +459,7 @@ func izarELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *reg
 
 	switch {
 	case cfg.ExecutionEndpoint == "":
-		res.Measurement = "no --execution-endpoint"
+		res.Measurement = msgNoExecutionEndpoint
 		return res
 	case cfg.DepositContract == "":
 		res.Measurement = "no --deposit-contract"
@@ -471,10 +471,10 @@ func izarELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *reg
 
 	value := new(big.Int).Mul(new(big.Int).SetUint64(r.AmountGwei), big.NewInt(pqreg.GweiPerETH))
 	tx := map[string]string{
-		"from":  hx(r.Withdrawal[:]),
-		"to":    cfg.DepositContract,
-		"value": "0x" + value.Text(16),
-		"data":  hx(r.Calldata),
+		"from":    hx(r.Withdrawal[:]),
+		"to":      cfg.DepositContract,
+		"value":   "0x" + value.Text(16),
+		rpcTxData: hx(r.Calldata),
 	}
 
 	var out string

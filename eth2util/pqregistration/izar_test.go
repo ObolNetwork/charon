@@ -51,6 +51,7 @@ func TestIzarDepositFields(t *testing.T) {
 	require.EqualValues(t, 8192, pqreg.IzarSweepThreshold(izarDeposit(t, 0).Credentials))
 
 	var odd [pqreg.CredentialsSize]byte
+
 	odd[0], odd[1], odd[2] = 0x01, 0xff, 0xff
 	require.EqualValues(t, 8192, pqreg.IzarSweepThreshold(odd))
 

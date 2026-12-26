@@ -36,6 +36,13 @@ import (
 // blockLatest is the block tag of the EL reads.
 const blockLatest = "latest"
 
+const (
+	// rpcTxData is the calldata field of a JSON-RPC transaction object.
+	rpcTxData = "data"
+	// msgNoExecutionEndpoint is the measurement of a skipped execution layer check.
+	msgNoExecutionEndpoint = "no --execution-endpoint"
+)
+
 // The kinds of request that charon alpha test registration checks.
 const (
 	regKindRegistration  = "registration"
@@ -92,15 +99,20 @@ type testRegistrationConfig struct {
 	// JSON prints one cliResult object to stdout instead of the table.
 	JSON bool
 
-	// Bench.
-	Bench          bool
-	BenchLayout    string
-	BenchRole      string
-	LifetimeEpochs uint64
-	BenchLeaves    uint32
-	BenchThreshold int
-	BenchNodes     int
-	BenchVals      int
+	// Groups are the groups to run: registration (the requests) and keygen (the key ceremony speed).
+	Groups []string
+
+	// Keygen: the cluster (--operators, else --definition-file, else --lock-file), the ceremony work and the internet
+	// tests, and the key that the key time is for.
+	Operators                  int
+	DefinitionFile             string
+	Duration                   time.Duration
+	BatchesInFlight            int
+	InternetTestServersOnly    []string
+	InternetTestServersExclude []string
+	BenchLayout                string
+	BenchRole                  string
+	LifetimeEpochs             uint64
 
 	// result collects the --json result; nil in tests that call runTestRegistration directly.
 	result *cliResult
@@ -108,8 +120,6 @@ type testRegistrationConfig struct {
 	requests []*regRequest
 	// httpClient is used for the EL and CL reads.
 	httpClient *http.Client
-	// benchRunner runs the local bench; tests replace it.
-	benchRunner func(context.Context, pq.LocalBenchConfig) (pq.LocalBenchResult, error)
 }
 
 // regKeystore is a tlxmss key share with what opening it takes.
@@ -235,8 +245,17 @@ func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistr
 
 	cmd := &cobra.Command{
 		Use:   "registration",
-		Short: "Check an experimental post-quantum key registration before it is sent",
-		Long: `Check the execution layer request that binds a post-quantum (leanXMSS) key to a validator, before anyone sends it:
+		Short: "Check an experimental post-quantum key registration before it is sent, and time its key ceremony",
+		Long: `Two groups of experimental post-quantum tests, chosen with --groups (default registration):
+
+  keygen        How fast this machine makes a leanXMSS key as one operator of the cluster: it runs the key ceremony
+                work of one operator against an echo for --duration (CeremonySpeed, needs the pq build tag), then
+                measures the internet latency, download and upload speed against Ookla servers and the leaves per
+                second each allows. It names the bottleneck and the time of a key of --layout, --role and
+                --lifetime-epochs (3 years by default) at its speed (KeyTime). No peer and no key: nothing is created.
+  registration  The checks below of the registration requests.
+
+Registration: check the execution layer request that binds a post-quantum (leanXMSS) key to a validator, before anyone sends it:
 the EIP-8483 migration registration of an existing validator (ethereum/sys-asm#62, with its proof of possession at
 leaf 0), an EIP-8483 consolidation into an already registered validator, the unsigned Izar deposit of a new
 validator (consensus-specs v1.7.3: the key as 0x00×8 ‖ key, the VRF root in the signature field), or the signed
@@ -247,12 +266,14 @@ or has pending, with another execution address (never deposit to a key you didn'
 first deposit is not finalized; send deposits privately, not to the public mempool.
 It builds the calldata from the key and the withdrawal address, verifies the signature with tlxmss (pq build tag),
 simulates the call on an execution node, reads the EIP-8394 key registry, reads the beacon node for an existing
-registration or validator, and can bench a local key ceremony. It never sends a transaction. With --sign-pop and at
+registration or validator. It never sends a transaction. With --sign-pop and at
 least threshold key shares of one key on this machine it signs the canonical proof of possession at leaf 0, which
 updates each share's leaf records; it never signs a deposit binding (charon alpha pq deposit does).
 It checks a batch in one run: every validator of the locks (or --validator-indices), or every entry of
 --registration-file. A request with a failed check exits 3; --write leaves it out. An unreachable execution or
-beacon node shows as failed checks (exit 3); a failed --publish exits 4.
+beacon node shows as failed checks (exit 3), as does a failed keygen test (an entry of its own); a keygen group on a
+charon without the pq build tag exits 1. A failed --publish exits 4. --json, batches and the exit codes cover both
+groups, and nothing prompts.
 
 ` + exitCodesHelp,
 		Example: `  # Build, check and write the unsigned Izar deposits of every validator of a cluster, refusing keys that the beacon
@@ -260,6 +281,9 @@ beacon node shows as failed checks (exit 3); a failed --publish exits 4.
   charon alpha test registration --request izar-deposit --lock-file .charon/cluster-lock.json \
     --pq-lock-file .charon/pq/cluster-lock.json --amount 1 --deposit-contract 0x... \
     --execution-endpoint http://localhost:8545 --beacon-endpoint http://localhost:5052 --write out --json
+
+  # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
+  charon alpha test registration --groups keygen --lock-file .charon/cluster-lock.json --json
 
   # Check every deposit binding of a deposit_data file, and the keys' EIP-8394 registry words, as one JSON object.
   charon alpha test registration --request deposit --registration-file deposits/deposit_data-1765000000.json \
@@ -270,6 +294,10 @@ beacon node shows as failed checks (exit 3); a failed --publish exits 4.
     --validator-indices 0,2 --signature ... --write out`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkRegistrationKeygenFlags(cmd, config); err != nil {
+				return err
+			}
+
 			return mustOutputToFileOnQuiet(cmd)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -304,6 +332,7 @@ beacon node shows as failed checks (exit 3); a failed --publish exits 4.
 
 	bindTestFlags(cmd, &config.testConfig)
 	bindTestRegistrationFlags(cmd, &config)
+	bindRegistrationKeygenFlags(cmd, &config)
 
 	return cmd
 }
@@ -318,7 +347,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringSliceVar(&c.Keystores, "keystore", nil, "tlxmss keystores (key shares) of the key, comma separated. One gives the public key and VRF root; threshold many on this machine can sign the proof of possession with --sign-pop.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all --keystore files; empty reads keystore.txt next to each keystore.")
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
-	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address.")
+	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
 	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "PQ cluster lock (charon alpha pq dkg, v2.0.0) for the leanXMSS public key and VRF root.")
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --pq --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
@@ -341,17 +370,14 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.Verifier, "verifier-address", pqreg.VerifierAddress, "Address of the leanXMSS verifier that the registration contract calls (ethereum/lean-xmss, EIP-7997 CREATE2 with the placeholder salt 42).")
 	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for deposits. Never sends them.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout (entries with their checks, written files, errors with stable codes) instead of the table; logs go to stderr.")
-	f.BoolVar(&c.Bench, "bench", false, "Run a short CPU-only key ceremony of all operators on this machine and extrapolate it to a key of the layout and lifetime.")
-	f.StringVar(&c.BenchLayout, "layout", dvlayout.OrbitV0, "Leaf layout of the extrapolated key: gasper-v0 or orbit-v0.")
-	f.StringVar(&c.BenchRole, "role", string(dvlayout.RoleCore), "Role of an orbit-v0 key: core or orbit.")
-	f.Uint64Var(&c.LifetimeEpochs, "lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Lifetime of the extrapolated key in epochs; 246544 is about three years, 12600 the devnet lifetime.")
-	f.Uint32Var(&c.BenchLeaves, "leaves", 256, "Leaves of the bench ceremony.")
-	f.IntVar(&c.BenchThreshold, "threshold", 3, "Threshold of the bench key.")
-	f.IntVar(&c.BenchNodes, "nodes", 4, "Operators of the bench key.")
-	f.IntVar(&c.BenchVals, "validators", 1, "Validators of the extrapolated cluster; their ceremonies run one after another.")
+	f.StringSliceVar(&c.Groups, "groups", []string{registrationGroupRequests}, "Groups of tests to run, comma separated: registration (check the requests below) and keygen (time a key ceremony of this machine as one operator of the cluster: about --duration of CPU work, then internet latency and bandwidth tests against Ookla servers).")
+	f.StringVar(&c.BenchLayout, "layout", dvlayout.OrbitV0, "Keygen: leaf layout of the key to time, gasper-v0 or orbit-v0.")
+	f.StringVar(&c.BenchRole, "role", string(dvlayout.RoleCore), "Keygen: role of an orbit-v0 key to time, core or orbit.")
+	f.Uint64Var(&c.LifetimeEpochs, "lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Keygen: lifetime of the key to time in epochs; 246544 is about three years, 12600 the devnet lifetime.")
 }
 
-// supportedRegistrationTestCases are the checks of each request; the bench is its own target.
+// supportedRegistrationTestCases are the checks of each request (the registration group); the keygen group's are
+// supportedKeygenTestCases, on a target of its own.
 func supportedRegistrationTestCases() map[testCaseName]func(context.Context, *testRegistrationConfig, *regRequest) testResult {
 	return map[testCaseName]func(context.Context, *testRegistrationConfig, *regRequest) testResult{
 		{name: "KeyMaterial", order: 1}:          regKeyMaterialTest,
@@ -371,6 +397,26 @@ func supportedRegistrationTestCases() map[testCaseName]func(context.Context, *te
 	}
 }
 
+// registrationGroups returns which groups --groups selects.
+func registrationGroups(groups []string) (requests, keygen bool, err error) {
+	if len(groups) == 0 {
+		return true, false, nil
+	}
+
+	for _, g := range groups {
+		switch strings.TrimSpace(g) {
+		case registrationGroupRequests:
+			requests = true
+		case registrationGroupKeygen:
+			keygen = true
+		default:
+			return false, false, usageErr(errors.New("unknown --groups, expected registration or keygen", z.Str("group", g)))
+		}
+	}
+
+	return requests, keygen, nil
+}
+
 func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationConfig) (res testCategoryResult, err error) {
 	log.Info(ctx, "Starting post-quantum registration test (read-only: no transaction is sent)")
 
@@ -378,28 +424,53 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		cfg.httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
 
-	if cfg.benchRunner == nil {
-		cfg.benchRunner = pq.RunLocalBench
-	}
-
-	if err := loadRegistrationRequests(ctx, &cfg); err != nil {
+	runRequests, runKeygen, err := registrationGroups(cfg.Groups)
+	if err != nil {
 		return res, err
 	}
 
 	testCases := supportedRegistrationTestCases()
 
-	queuedTests := filterTests(slices.Collect(maps.Keys(testCases)), cfg.testConfig)
-	if len(queuedTests) == 0 && !cfg.Bench {
+	var queuedTests, keygenTests []testCaseName
+
+	if runRequests {
+		queuedTests = filterTests(slices.Collect(maps.Keys(testCases)), cfg.testConfig)
+		sortTests(queuedTests)
+	}
+
+	if runKeygen {
+		keygenTests = filterTests(slices.Collect(maps.Keys(supportedKeygenTestCases())), cfg.testConfig)
+		sortTests(keygenTests)
+	}
+
+	if len(queuedTests) == 0 && len(keygenTests) == 0 {
 		return res, errors.New("test case not supported")
 	}
 
-	sortTests(queuedTests)
+	if len(queuedTests) > 0 {
+		if err := loadRegistrationRequests(ctx, &cfg); err != nil {
+			return res, err
+		}
+	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
 	startTime := time.Now()
 	testResults := make(map[string][]testResult)
+
+	var keygenTarget, keygenSummary string
+
+	if len(keygenTests) > 0 {
+		var keygenResults []testResult
+
+		keygenTarget, keygenResults, keygenSummary, err = runRegistrationKeygen(timeoutCtx, &cfg, keygenTests)
+		if err != nil {
+			return res, err
+		}
+
+		testResults[keygenTarget] = keygenResults
+	}
 
 	for _, r := range cfg.requests {
 		prepareRequest(timeoutCtx, &cfg, r)
@@ -429,15 +500,16 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		testResults[r.Label] = results
 	}
 
-	if cfg.Bench {
-		testResults["dkg bench (local)"] = regBench(timeoutCtx, &cfg)
-	}
+	addRegistrationEntries(cfg.result, cfg.requests, testResults, keygenTarget)
 
-	addRegistrationEntries(cfg.result, cfg.requests, testResults)
-
+	// The keygen target has no score: the speeds of a good, an average and a poor verdict are not decided yet.
 	var score categoryScore
 
-	for _, t := range testResults {
+	for target, t := range testResults {
+		if target == keygenTarget {
+			continue
+		}
+
 		targetScore := calculateScore(t)
 		if score == "" || score > targetScore {
 			score = targetScore
@@ -454,6 +526,12 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 	if !cfg.Quiet {
 		if err := writeResultToWriter(res, w); err != nil {
 			return res, err
+		}
+
+		if keygenSummary != "" {
+			if _, err := io.WriteString(w, keygenSummary); err != nil {
+				return res, errors.Wrap(err, "write summary")
+			}
 		}
 	}
 
@@ -496,8 +574,8 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 	return res, nil
 }
 
-// addRegistrationEntries adds an entry per request, in request order, and the bench's, to a --json result.
-func addRegistrationEntries(res *cliResult, reqs []*regRequest, results map[string][]testResult) {
+// addRegistrationEntries adds an entry per request, in request order, and the keygen group's, to a --json result.
+func addRegistrationEntries(res *cliResult, reqs []*regRequest, results map[string][]testResult, keygenTarget string) {
 	if res == nil {
 		return
 	}
@@ -529,10 +607,10 @@ func addRegistrationEntries(res *cliResult, reqs []*regRequest, results map[stri
 		res.addEntry(e)
 	}
 
-	if bench, ok := results["dkg bench (local)"]; ok {
-		e := cliEntry{Label: "dkg bench (local)", Status: entryOK}
+	if keygen, ok := results[keygenTarget]; ok && keygenTarget != "" {
+		e := cliEntry{Label: keygenTarget, MessageType: registrationGroupKeygen, Status: entryOK}
 
-		e.Checks, e.Error = registrationChecks(bench)
+		e.Checks, e.Error = registrationChecks(keygen)
 		if e.Error != nil {
 			e.Status = entryFailed
 		}
@@ -1719,7 +1797,7 @@ func regELSkip(name string, cfg *testRegistrationConfig, r *regRequest) (testRes
 
 	switch {
 	case cfg.ExecutionEndpoint == "":
-		res.Measurement = "no --execution-endpoint"
+		res.Measurement = msgNoExecutionEndpoint
 	case regContract(cfg, r) == "":
 		res.Measurement = "no contract address"
 	default:
@@ -1768,7 +1846,7 @@ func regELFeeTest(ctx context.Context, cfg *testRegistrationConfig, r *regReques
 	}
 
 	var out string
-	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": regContract(cfg, r), "data": "0x"}, blockLatest}, &out); err != nil {
+	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": regContract(cfg, r), rpcTxData: "0x"}, blockLatest}, &out); err != nil {
 		return failedTestResult(res, errors.Wrap(err, "fee getter"))
 	}
 
@@ -1798,7 +1876,7 @@ func regELSenderTest(ctx context.Context, cfg *testRegistrationConfig, r *regReq
 		res.Verdict, res.Measurement = testVerdictSkipped, "anyone may send"
 		return res
 	case cfg.ExecutionEndpoint == "":
-		res.Verdict, res.Measurement = testVerdictSkipped, "no --execution-endpoint"
+		res.Verdict, res.Measurement = testVerdictSkipped, msgNoExecutionEndpoint
 		return res
 	case !r.HasWithdrawal:
 		res.Verdict, res.Measurement = testVerdictSkipped, "no withdrawal address"
@@ -1852,7 +1930,7 @@ func regELVerifierTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 	case r.Kind != regKindRegistration:
 		return res
 	case cfg.ExecutionEndpoint == "" || cfg.Verifier == "":
-		res.Measurement = "no --execution-endpoint"
+		res.Measurement = msgNoExecutionEndpoint
 		return res
 	case r.Signature == nil || !r.HasMessage:
 		res.Measurement = "no signature"
@@ -1862,7 +1940,7 @@ func regELVerifierTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 	data := pqreg.VerifierCalldata(r.XMSSPubkey, r.Message, r.Signature)
 
 	var out string
-	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": cfg.Verifier, "data": "0x" + hex.EncodeToString(data)}, blockLatest}, &out); err != nil {
+	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": cfg.Verifier, rpcTxData: "0x" + hex.EncodeToString(data)}, blockLatest}, &out); err != nil {
 		return failedTestResult(res, err)
 	}
 
@@ -1899,10 +1977,10 @@ func regELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 	}
 
 	tx := map[string]string{
-		"from":  "0x" + hex.EncodeToString(r.Withdrawal[:]),
-		"to":    regContract(cfg, r),
-		"value": "0x" + pqreg.FeeWei.Text(16),
-		"data":  "0x" + hex.EncodeToString(r.Calldata),
+		"from":    "0x" + hex.EncodeToString(r.Withdrawal[:]),
+		"to":      regContract(cfg, r),
+		"value":   "0x" + pqreg.FeeWei.Text(16),
+		rpcTxData: "0x" + hex.EncodeToString(r.Calldata),
 	}
 
 	var out string
@@ -1934,7 +2012,7 @@ func regELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 // regELDepositCapacity reads the EIP-8394 contract's remaining deposit capacity of the current block.
 func regELDepositCapacity(ctx context.Context, cfg *testRegistrationConfig, res testResult) testResult {
 	var out string
-	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": cfg.DepositContract, "data": hx([]byte{pqreg.Eip8394SelectorDepositCapacity})}, blockLatest}, &out); err != nil {
+	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": cfg.DepositContract, rpcTxData: hx([]byte{pqreg.Eip8394SelectorDepositCapacity})}, blockLatest}, &out); err != nil {
 		return failedTestResult(res, errors.Wrap(err, "deposit capacity"))
 	}
 
@@ -1977,7 +2055,7 @@ func regELSimulateDeposit(ctx context.Context, cfg *testRegistrationConfig, res 
 		from = hx(r.Withdrawal[:])
 	}
 
-	tx := map[string]string{"from": from, "to": cfg.DepositContract, "data": hx(r.PreregisterCalldata)}
+	tx := map[string]string{"from": from, "to": cfg.DepositContract, rpcTxData: hx(r.PreregisterCalldata)}
 
 	var out string
 	if err := elCall(ctx, cfg, "eth_call", []any{tx, blockLatest}, &out); err != nil {
@@ -2235,65 +2313,8 @@ func regCLStateTest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 	return res
 }
 
-// regBench runs the local DKG bench and extrapolates it to a key of the layout and lifetime.
-func regBench(ctx context.Context, cfg *testRegistrationConfig) []testResult {
-	local := testResult{Name: "DKGBenchLocal"}
-	compute := testResult{Name: "DKGExtrapolatedCompute"}
-	traffic := testResult{Name: "DKGExtrapolatedTraffic"}
-	peers := testResult{Name: "DKGBenchPeers", Verdict: testVerdictSkipped, Measurement: "TODO"}
-	peers.Suggestion = "A bench among the real cluster peers is not implemented yet; charon alpha pq test measures the links and estimates the ceremony."
-
-	fail := func(err error) []testResult {
-		return []testResult{failedTestResult(local, err), failedTestResult(compute, err), failedTestResult(traffic, err), peers}
-	}
-
-	keyLeaves, err := benchKeyLeaves(cfg.BenchLayout, cfg.BenchRole, cfg.LifetimeEpochs)
-	if err != nil {
-		return fail(err)
-	}
-
-	if cfg.BenchVals < 1 {
-		return fail(errors.New("--validators must be at least 1"))
-	}
-
-	log.Info(ctx, "Running a local key ceremony bench (CPU only, all operators on this machine)",
-		z.Int("operators", cfg.BenchNodes), z.Int("threshold", cfg.BenchThreshold), z.U64("leaves", uint64(cfg.BenchLeaves)))
-
-	out, err := cfg.benchRunner(ctx, pq.LocalBenchConfig{
-		Operators: cfg.BenchNodes,
-		Threshold: cfg.BenchThreshold,
-		Leaves:    cfg.BenchLeaves,
-	})
-	if err != nil {
-		return fail(err)
-	}
-
-	// All operators ran on this machine: with one such machine each, an operator computes about 1/n of it.
-	hostMsPerLeaf := float64(out.Elapsed.Milliseconds()) / float64(out.Leaves)
-	opMsPerLeaf := hostMsPerLeaf / float64(out.Operators)
-
-	local.Verdict = testVerdictOk
-	local.Measurement = fmt.Sprintf("%d leaves in %s", out.Leaves, RoundDuration(Duration{out.Elapsed}))
-
-	opHours := opMsPerLeaf * float64(keyLeaves) * float64(cfg.BenchVals) / 3.6e6
-	compute.Verdict = testVerdictOk
-	compute.Measurement = fmt.Sprintf("%.2f h per operator", opHours)
-	compute.Suggestion = fmt.Sprintf("DKG bench: %d leaves per key (%s, %d epochs) x %d validators; %.2f ms per leaf per operator from the local run, on one machine like this per operator. Network round trips are not included.",
-		keyLeaves, cfg.BenchLayout, cfg.LifetimeEpochs, cfg.BenchVals, opMsPerLeaf)
-
-	perLeaf, ok := pq.BytesPerLeaf(cfg.BenchNodes, cfg.BenchThreshold)
-	if !ok && len(out.BytesSent) > 0 && out.Leaves > 0 {
-		perLeaf = out.BytesSent[0] / uint64(out.Leaves) // No tlxmss model of the shape: the measured figure.
-	}
-
-	gb := float64(perLeaf) * float64(keyLeaves) * float64(cfg.BenchVals) / 1e9
-	traffic.Verdict = testVerdictOk
-	traffic.Measurement = fmt.Sprintf("%.1f GB sent per operator", gb)
-
-	return []testResult{local, compute, traffic, peers}
-}
-
-// benchKeyLeaves returns the leaves of a key of the layout and lifetime, with the default class leaves.
+// benchKeyLeaves returns the leaves of a key of the layout and lifetime, with the default class leaves: the key that
+// the keygen group times.
 func benchKeyLeaves(layoutName, role string, lifetime uint64) (uint64, error) {
 	if layoutName == dvlayout.GasperV0 {
 		role = ""

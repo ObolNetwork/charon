@@ -108,8 +108,11 @@ func listTestCases(cmd *cobra.Command) []string {
 		testCaseNames = slices.Collect(maps.Keys(supportedMEVTestCases()))
 	case infraTestCategory:
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
-	case registrationSoloCmd:
-		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationTestCases()))
+	case registrationCategory:
+		testCaseNames = slices.Concat(
+			slices.Collect(maps.Keys(supportedRegistrationTestCases())),
+			slices.Collect(maps.Keys(supportedKeygenTestCases())),
+		)
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
@@ -220,12 +223,13 @@ type testCategoryResult struct {
 }
 
 type allCategoriesResult struct {
-	Peers        testCategoryResult `json:"charon_peers"`
-	Beacon       testCategoryResult `json:"beacon_node"`
-	Validator    testCategoryResult `json:"validator_client"`
-	MEV          testCategoryResult `json:"mev"`
-	Infra        testCategoryResult `json:"infra"`
-	Registration testCategoryResult `json:"registration,omitzero"`
+	Peers     testCategoryResult `json:"charon_peers"`
+	Beacon    testCategoryResult `json:"beacon_node"`
+	Validator testCategoryResult `json:"validator_client"`
+	MEV       testCategoryResult `json:"mev"`
+	Infra     testCategoryResult `json:"infra"`
+	// Registration is omitted when empty, so the results of the other suites hash as before.
+	Registration testCategoryResult `json:"pq_registration,omitzero"`
 }
 
 // hash returns the hash root of the JSON-encoded result.
@@ -364,7 +368,7 @@ func writeResultToFile(res testCategoryResult, path string) error {
 		file.MEV = res
 	case infraTestCategory:
 		file.Infra = res
-	case registrationTestCategory:
+	case registrationCategory:
 		file.Registration = res
 	default:
 		return errors.New("unknown category", z.Str("category", res.CategoryName))
@@ -414,7 +418,7 @@ func writeResultToWriter(res testCategoryResult, w io.Writer) error {
 		lines = append(lines, mevASCII()...)
 	case infraTestCategory:
 		lines = append(lines, infraASCII()...)
-	case registrationTestCategory:
+	case registrationCategory:
 		lines = append(lines, registrationASCII()...)
 	default:
 		lines = append(lines, categoryDefaultASCII()...)

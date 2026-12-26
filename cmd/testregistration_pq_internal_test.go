@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/testutil"
 )
 
@@ -186,17 +185,4 @@ func TestRegistrationTamperedSignature(t *testing.T) {
 	res, err = runTestRegistration(t.Context(), io.Discard, cfg)
 	require.NoError(t, err)
 	require.Equal(t, testVerdictOk, findResult(t, res, "SignatureVerify").Verdict)
-}
-
-// TestRegistrationLocalBench runs a tiny real key ceremony of three operators in process.
-func TestRegistrationLocalBench(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs a key ceremony")
-	}
-
-	res, err := pq.RunLocalBench(t.Context(), pq.LocalBenchConfig{Operators: 3, Threshold: 2, Leaves: 8, Threads: 2})
-	require.NoError(t, err)
-	require.Len(t, res.BytesSent, 3)
-	require.Positive(t, res.BytesSent[0])
-	require.Positive(t, res.Elapsed)
 }

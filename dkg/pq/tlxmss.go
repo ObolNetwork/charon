@@ -375,3 +375,31 @@ func (tlxmssEngine) CleanupStaging(dir string) error {
 
 	return nil
 }
+
+// DryRun runs the key ceremony work of one of operators in tlxmss for about duration, against peers that echo its
+// messages (tlxmss_dkg_dry_run): no peer, no file, no key. threads 0 uses every core. The call blocks and cannot be
+// stopped; each thread runs at least one batch, so it can take longer than duration.
+func DryRun(operators, threads int, duration time.Duration) (DryRunResult, error) {
+	if operators < 2 || operators > C.TLXMSS_DKG_DRY_RUN_MAX_OPERATORS || threads < 0 || duration <= 0 {
+		return DryRunResult{}, errors.New("invalid dry run")
+	}
+
+	var (
+		leaves, bytes, batchLeaves C.double
+		batchRounds                C.uint64_t
+		buf                        = make([]byte, errLen)
+	)
+
+	code := C.tlxmss_dkg_dry_run(C.uint32_t(operators), C.uint32_t(threads), C.uint64_t(duration.Milliseconds()),
+		&leaves, &bytes, &batchLeaves, &batchRounds, cbuf(buf), C.size_t(len(buf)))
+	if code != C.TLXMSS_OK {
+		return DryRunResult{}, ffiError(code, buf)
+	}
+
+	return DryRunResult{
+		LeavesPerSecond: float64(leaves),
+		BytesPerLeaf:    float64(bytes),
+		LeavesPerBatch:  float64(batchLeaves),
+		RoundsPerBatch:  int(batchRounds),
+	}, nil
+}

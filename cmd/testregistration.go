@@ -5,11 +5,8 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"maps"
 	"os"
 	"runtime"
-	"slices"
 	"strconv"
 	"time"
 
@@ -19,20 +16,24 @@ import (
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/dkg/pq"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
 const (
-	registrationTestCategory = "registration"
-	// registrationSoloCmd is the subcommand of the tests that one operator runs alone.
-	registrationSoloCmd = "solo"
-	// registrationMinOperators and registrationMaxOperators are the smallest and the largest cluster the test accepts.
+	// registrationGroupKeygen and registrationGroupRequests are the groups of charon alpha test registration: the
+	// speed of this machine and its internet connection for a key ceremony, and the checks of the registration
+	// requests.
+	registrationGroupKeygen   = "keygen"
+	registrationGroupRequests = "registration"
+
+	// registrationMinOperators and registrationMaxOperators are the smallest and the largest cluster the keygen group accepts.
 	registrationMinOperators = 2
 	registrationMaxOperators = 10
 
-	// registrationKeyLeaves is the number of leaves of the key of one validator for 3 years of signing, in the gasper-v0 layout
-	// of tlxmss: 256 one-off leaves, an attestation leaf for each of 246,544 epochs, and 16,384 leaves for each of the
-	// 4 classes of rare duties (proposer, proposer preferences, PTC and aggregate).
-	registrationKeyLeaves = 256 + 246_544 + 4*16_384
+	// registrationDefaultLock is the lock that the keygen group reads without --operators, --definition-file or
+	// --lock-file.
+	registrationDefaultLock = ".charon/cluster-lock.json"
 
 	registrationUnsupportedMsg = "charon is built without post-quantum support, build it with the pq build tag and the tlxmss library"
 )
@@ -56,67 +57,26 @@ type registrationSpeed struct {
 	RoundsPerBatch int
 }
 
-type testRegistrationConfig struct {
-	testConfig
+// bindRegistrationKeygenFlags binds the flags of the keygen group.
+func bindRegistrationKeygenFlags(cmd *cobra.Command, config *testRegistrationConfig) {
+	f := cmd.Flags()
+	f.IntVar(&config.Operators, "operators", 0, "Keygen: the number of operators in the cluster, instead of a definition or lock file.")
+	f.StringVar(&config.DefinitionFile, "definition-file", "", "Keygen: the path to the cluster definition file or an HTTP URL, instead of a lock file.")
+	f.DurationVar(&config.Duration, "duration", 5*time.Minute, "Keygen: time to run the key ceremony work for.")
+	f.IntVar(&config.BatchesInFlight, "batches-in-flight", 0, "Keygen: the number of batches that the operator runs at the same time in the key ceremony, for the leaves per second of the internet latency. 0 takes two for each CPU thread, the default of the key ceremony.")
+	f.StringSliceVar(&config.InternetTestServersOnly, "internet-test-servers-only", []string{}, "Keygen: list of specific server names to be included for the internet tests, the best performing one is chosen. If not provided, closest and best performing servers are chosen automatically.")
+	f.StringSliceVar(&config.InternetTestServersExclude, "internet-test-servers-exclude", []string{}, "Keygen: list of server names to be excluded from the tests. To be specified only if you experience issues with a server that is wrongly considered best performing.")
 
-	Operators      int
-	LockFile       string
-	DefinitionFile string
-	Duration       time.Duration
-	// BatchesInFlight is the number of batches that the operator runs at the same time, 0 for two for each thread.
-	BatchesInFlight int
-
-	InternetTestServersOnly    []string
-	InternetTestServersExclude []string
+	cmd.MarkFlagsMutuallyExclusive("operators", "definition-file")
 }
 
-func newTestRegistrationCmd(cmds ...*cobra.Command) *cobra.Command {
-	root := &cobra.Command{
-		Use:   registrationTestCategory,
-		Short: "Subcommands provide post-quantum key ceremony tests",
-		Long:  "Subcommands provide post-quantum key ceremony tests. Experimental: they need a charon built with the pq build tag.",
+// checkRegistrationKeygenFlags refuses --operators 0, which stands for no flag.
+func checkRegistrationKeygenFlags(cmd *cobra.Command, config testRegistrationConfig) error {
+	if cmd.Flags().Changed("operators") && config.Operators == 0 {
+		return errRegistrationOperators(config.Operators)
 	}
 
-	root.AddCommand(cmds...)
-
-	return root
-}
-
-func newTestRegistrationSoloCmd(runFunc func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error)) *cobra.Command {
-	var config testRegistrationConfig
-
-	cmd := &cobra.Command{
-		Use:   registrationSoloCmd,
-		Short: "Run post-quantum key ceremony tests of this machine alone",
-		Long:  `Run post-quantum key ceremony tests of this machine alone. Estimate how fast this machine creates the leaves of a leanXMSS key as one operator of the cluster, and how fast its internet connection lets it. Experimental: the test runs the work of one operator without its peers, no key is created. It needs a charon built with the pq build tag.`,
-		Args:  cobra.NoArgs,
-		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			// Zero operators stand for no flag, so a zero from the flag is refused here.
-			if cmd.Flags().Changed("operators") && config.Operators == 0 {
-				return errRegistrationOperators(config.Operators)
-			}
-
-			return mustOutputToFileOnQuiet(cmd)
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := runFunc(cmd.Context(), cmd.OutOrStdout(), config)
-			return err
-		},
-	}
-
-	bindTestFlags(cmd, &config.testConfig)
-	cmd.Flags().IntVar(&config.Operators, "operators", 0, "The number of operators in the cluster, instead of a definition or lock file.")
-	cmd.Flags().StringVar(&config.LockFile, "lock-file", ".charon/cluster-lock.json", "The path to the cluster lock file defining the distributed validator cluster.")
-	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL, instead of a lock file.")
-	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the key ceremony work for.")
-
-	cmd.Flags().IntVar(&config.BatchesInFlight, "batches-in-flight", 0, "The number of batches that the operator runs at the same time in the key ceremony, for the leaves per second of the internet latency. 0 takes two for each CPU thread, the default of the key ceremony.")
-	cmd.Flags().StringSliceVar(&config.InternetTestServersOnly, "internet-test-servers-only", []string{}, "List of specific server names to be included for the internet tests, the best performing one is chosen. If not provided, closest and best performing servers are chosen automatically.")
-	cmd.Flags().StringSliceVar(&config.InternetTestServersExclude, "internet-test-servers-exclude", []string{}, "List of server names to be excluded from the tests. To be specified only if you experience issues with a server that is wrongly considered best performing.")
-
-	cmd.MarkFlagsMutuallyExclusive("operators", "definition-file", "lock-file")
-
-	return cmd
+	return nil
 }
 
 // registrationTest is a test of the suite. It takes the speed of the key ceremony work, and it returns its result and the
@@ -129,7 +89,7 @@ type registrationTestCase struct {
 	run   registrationTest
 }
 
-func supportedRegistrationTestCases() map[testCaseName]registrationTestCase {
+func supportedKeygenTestCases() map[testCaseName]registrationTestCase {
 	return map[testCaseName]registrationTestCase{
 		{name: "CeremonySpeed", order: 1}:         {limit: "CPU", run: registrationCeremonySpeedTest},
 		{name: "InternetLatency", order: 2}:       {limit: "internet latency", run: registrationInternetLatencyTest},
@@ -138,55 +98,47 @@ func supportedRegistrationTestCases() map[testCaseName]registrationTestCase {
 	}
 }
 
-func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationConfig) (res testCategoryResult, err error) {
-	log.Info(ctx, "Starting post-quantum key ceremony test")
+// registrationKeyTime is the name of the result that gives the bottleneck and the time of a key at its speed.
+const registrationKeyTime = "KeyTime"
 
-	if !registrationSupported {
-		return res, errors.New(registrationUnsupportedMsg)
-	}
-
-	if cfg.Publish {
-		return res, errors.New("publishing the post-quantum test results is not supported yet")
+// runRegistrationKeygen runs the keygen group: the key ceremony work of one operator on this machine, then the tests
+// of what limits it. It returns the target name, its results, and the summary lines of the bottleneck and the key time.
+func runRegistrationKeygen(ctx context.Context, cfg *testRegistrationConfig, queuedTests []testCaseName) (string, []testResult, string, error) {
+	if !pq.Supported {
+		return "", nil, "", errors.New(registrationUnsupportedMsg)
 	}
 
 	if cfg.BatchesInFlight < 0 {
-		return res, errors.New("the batches in flight must not be negative", z.Int("batches_in_flight", cfg.BatchesInFlight))
+		return "", nil, "", errors.New("the batches in flight must not be negative", z.Int("batches_in_flight", cfg.BatchesInFlight))
 	}
 
 	// The test ends the batches it is in, so it takes longer than the duration.
 	if cfg.Duration <= 0 || cfg.Duration >= cfg.Timeout {
-		return res, errors.New("the duration must be positive and shorter than the timeout",
+		return "", nil, "", errors.New("the duration must be positive and shorter than the timeout",
 			z.Any("duration", cfg.Duration), z.Any("timeout", cfg.Timeout))
 	}
 
-	operators, validators, err := loadRegistrationCluster(ctx, cfg)
+	operators, validators, err := loadRegistrationCluster(ctx, *cfg)
 	if err != nil {
-		return res, err
+		return "", nil, "", err
 	}
 
 	if operators < registrationMinOperators || operators > registrationMaxOperators {
-		return res, errRegistrationOperators(operators)
+		return "", nil, "", errRegistrationOperators(operators)
 	}
 
-	testCases := supportedRegistrationTestCases()
-
-	queuedTests := filterTests(slices.Collect(maps.Keys(testCases)), cfg.testConfig)
-	if len(queuedTests) == 0 {
-		return res, errors.New("test case not supported")
+	keyLeaves, err := benchKeyLeaves(cfg.BenchLayout, cfg.BenchRole, cfg.LifetimeEpochs)
+	if err != nil {
+		return "", nil, "", usageErr(err)
 	}
 
-	sortTests(queuedTests)
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-
-	startTime := time.Now()
+	testCases := supportedKeygenTestCases()
 
 	log.Info(ctx, "Running the key ceremony work of one operator...",
 		z.Int("operators", operators), z.Any("duration", cfg.Duration),
 		z.Int("batches_in_flight", registrationBatchesInFlight(cfg.BatchesInFlight)))
 
-	speed, err := runRegistrationCeremony(timeoutCtx, operators, cfg.Duration)
+	speed, err := runRegistrationCeremony(ctx, operators, cfg.Duration)
 
 	var (
 		results []testResult
@@ -201,7 +153,12 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 			continue
 		}
 
-		result, leaves := testCases[t].run(timeoutCtx, &cfg, speed)
+		if ctx.Err() != nil {
+			results = append(results, failedTestResult(testResult{Name: t.name}, errTimeoutInterrupted))
+			continue
+		}
+
+		result, leaves := testCases[t].run(ctx, cfg, speed)
 		results = append(results, result)
 
 		if leaves > 0 && (bottleneck == "" || leaves < slowest) {
@@ -209,38 +166,24 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		}
 	}
 
-	// No score: the speeds of a good, an average and a poor verdict are not decided yet.
-	res = testCategoryResult{
-		CategoryName:  registrationTestCategory,
-		Targets:       map[string][]testResult{registrationTarget(operators): results},
-		ExecutionTime: Duration{time.Since(startTime)},
+	var summary string
+
+	if bottleneck != "" {
+		key := registrationKeyName(cfg)
+		summary = registrationSummary(bottleneck, slowest, validators, keyLeaves, key)
+		results = append(results, testResult{
+			Name:    registrationKeyTime,
+			Verdict: testVerdictOk,
+			Measurement: registrationTimeString(registrationKeyDuration(slowest, 1, keyLeaves)) + " a key (" + key + ", " +
+				strconv.FormatUint(keyLeaves, 10) + " leaves), the " + bottleneck + " is the bottleneck",
+		})
 	}
 
-	if !cfg.Quiet {
-		err = writeResultToWriter(res, w)
-		if err != nil {
-			return res, err
-		}
-
-		if bottleneck != "" {
-			_, err = io.WriteString(w, registrationSummary(bottleneck, slowest, validators))
-			if err != nil {
-				return res, errors.Wrap(err, "write summary")
-			}
-		}
-	}
-
-	if cfg.OutputJSON != "" {
-		err = writeResultToFile(res, cfg.OutputJSON)
-		if err != nil {
-			return res, err
-		}
-	}
-
-	return res, nil
+	return registrationTarget(operators), results, summary, nil
 }
 
-// runRegistrationCeremony returns the speed of measureRegistrationCeremony, or an error once the context is done. The measurement cannot
+// runRegistrationCeremony returns the speed of the key ceremony work of one of the operators in tlxmss on all threads
+// for about the duration, against peers that echo its messages (pq.DryRun), or an error once the context is done. The measurement cannot
 // be interrupted: it then ends on its own after the duration.
 func runRegistrationCeremony(ctx context.Context, operators int, duration time.Duration) (registrationSpeed, error) {
 	type outcome struct {
@@ -251,8 +194,8 @@ func runRegistrationCeremony(ctx context.Context, operators int, duration time.D
 	done := make(chan outcome, 1)
 
 	go func() {
-		speed, err := measureRegistrationCeremony(operators, duration)
-		done <- outcome{speed: speed, err: err}
+		r, err := pq.DryRun(operators, 0, duration)
+		done <- outcome{speed: registrationSpeed(r), err: err}
 	}()
 
 	select {
@@ -275,16 +218,21 @@ func loadRegistrationCluster(ctx context.Context, cfg testRegistrationConfig) (o
 		return loadRegistrationDefinition(ctx, cfg.DefinitionFile)
 	}
 
-	f, err := os.ReadFile(cfg.LockFile)
+	lockFile := cfg.LockFile
+	if lockFile == "" {
+		lockFile = registrationDefaultLock
+	}
+
+	f, err := os.ReadFile(lockFile)
 	if err != nil {
-		return 0, 0, errors.Wrap(err, "read lock file", z.Str("path", cfg.LockFile))
+		return 0, 0, errors.Wrap(err, "read lock file", z.Str("path", lockFile))
 	}
 
 	var lock cluster.Lock
 
 	err = json.Unmarshal(f, &lock)
 	if err != nil {
-		return 0, 0, errors.Wrap(err, "unmarshal lock json", z.Str("path", cfg.LockFile))
+		return 0, 0, errors.Wrap(err, "unmarshal lock json", z.Str("path", lockFile))
 	}
 
 	return len(lock.Operators), lock.NumValidators, nil
@@ -326,17 +274,34 @@ func registrationCeremonySpeedTest(_ context.Context, _ *testRegistrationConfig,
 
 // registrationSummary returns the lines after the results: the bottleneck, the leaves per second that it allows, and the time
 // that the keys of the validators take at this speed.
-func registrationSummary(bottleneck string, leaves float64, validators int) string {
+func registrationSummary(bottleneck string, leaves float64, validators int, keyLeaves uint64, key string) string {
 	keys := "1 validator key takes"
 	if validators != 1 {
 		keys = strconv.Itoa(validators) + " validator keys take"
 	}
 
-	seconds := float64(validators) * registrationKeyLeaves / leaves
-
 	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
-		"A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
-		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed.\n\n"
+		"A validator key (" + key + ") has " + strconv.FormatUint(keyLeaves, 10) + " leaves. " +
+		keys + " about " + registrationTimeString(registrationKeyDuration(leaves, validators, keyLeaves)) + " at this speed.\n\n"
+}
+
+// registrationKeyDuration returns the time that the keys of the validators take at leaves per second.
+func registrationKeyDuration(leaves float64, validators int, keyLeaves uint64) time.Duration {
+	return time.Duration(float64(validators) * float64(keyLeaves) / leaves * float64(time.Second))
+}
+
+// registrationKeyName describes the key that the key time is for: its layout, role and lifetime.
+func registrationKeyName(cfg *testRegistrationConfig) string {
+	name := cfg.BenchLayout
+	if cfg.BenchLayout == dvlayout.OrbitV0 {
+		name += " " + cfg.BenchRole
+	}
+
+	if cfg.LifetimeEpochs == dvlayout.MainnetLifetimeEpochs {
+		return name + ", 3 years of signing"
+	}
+
+	return name + ", " + strconv.FormatUint(cfg.LifetimeEpochs, 10) + " epochs"
 }
 
 // registrationTimeString returns a time in days, hours and minutes, with its two largest units.
