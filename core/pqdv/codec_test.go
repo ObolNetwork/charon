@@ -4,6 +4,7 @@ package pqdv_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"testing"
 
@@ -32,6 +33,16 @@ func TestRound1Context(t *testing.T) {
 
 	key[0] = 1
 	require.NotEqual(t, a, pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1))
+
+	// The context as distributed-validator-specs and the remote-signing-api draft state it: SHA-256("threshold-leanxmss/v1"
+	// (21 ASCII bytes) ‖ group key (40) ‖ u8(type code) ‖ u64le(slot) ‖ u32le(attempt)).
+	want := []byte("threshold-leanxmss/v1")
+	require.Len(t, want, 21)
+	want = append(want, key[:]...)
+	want = append(want, byte(pqdv.DutyAttestation))
+	want = binary.LittleEndian.AppendUint64(want, 100)
+	want = binary.LittleEndian.AppendUint32(want, 1)
+	require.Equal(t, sha256.Sum256(want), pqdv.Round1Context(key, pqdv.DutyAttestation, 100, 1))
 }
 
 func TestPartialCodec(t *testing.T) {

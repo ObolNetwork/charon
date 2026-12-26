@@ -34,15 +34,17 @@ const DutyAttestation DutyCode = 1
 
 // The codes of the one-offs, signed outside the VC path at their fixed leaves (flow spec §4.0, §6.6). They have no QBFT
 // rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). The flow spec reserves 7 and 8;
-// 9 for the proof of possession is provisional.
+// 9 for the proof of possession is provisional. 8 is now the deposit binding (EIP-8394-rev), and 7 and 8 are
+// dormant at consensus-specs v1.7.3.
 const (
 	DutyExit              DutyCode = 7
 	DutyPreregistration   DutyCode = 8
 	DutyProofOfPossession DutyCode = 9
 )
 
-// round1Domain is the domain of the round-1 mask context.
-const round1Domain = "eth-dv/prawns/round1/v1"
+// round1Domain is the domain of the round-1 mask context: the generic threshold-signing tag of the remote-signing-api
+// and distributed-validator-specs drafts (it was "eth-dv/prawns/round1/v1" before 2026-12-26).
+const round1Domain = "threshold-leanxmss/v1"
 
 // Round1Context returns the 32-byte mask context of the round-1 share of a duty in a QBFT round: SHA-256 of the domain,
 // the key context (the 40-byte group public key), the duty code, the duty key (u64le) and the

@@ -203,6 +203,10 @@ followed:
   (`PQ_PARTIAL_V1`) fills the 2,264 B of a leanXMSS signature: a 16 B header with the marker, then per quorum a 2 B
   bitmask and 20 B for each of the m opened chains. That fits 3 quorums for m ≤ 37, 2 for m ≤ 56 and 1 above; m is
   about 46 on average (27 to 80), so a partial usually carries 2 of the 3 quorums of a 3-of-4 operator.
+- Each round-1 share is masked under a context the signer derives itself: `SHA-256("threshold-leanxmss/v1" ‖ group
+  key (40 B) ‖ u8(type code, 1 = attestation) ‖ u64le(slot) ‖ u32le(QBFT round))`, the generic tag of the
+  remote-signing-api and distributed-validator-specs drafts (`eth-dv/prawns/round1/v1` before 2026-12-26, so shares of
+  the two tags don't combine).
 - The signed message is the 32 B signing root padded with 8 zero bytes, as the Izar specs'
   `compute_signing_root` returns it (consensus-specs v1.7.3).
 
