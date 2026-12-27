@@ -1,0 +1,24 @@
+{
+ "dependent_root": "0x9f00000000000000000000000000000000000000000000000000000000000000",
+ "execution_optimistic": false,
+ "data": [
+  {
+   "pubkey": "0x01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "validator_index": "0",
+   "committee_index": "0",
+   "committee_length": "1",
+   "committees_at_slot": "1",
+   "validator_committee_index": "0",
+   "slot": "199"
+  },
+  {
+   "pubkey": "0x03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+   "validator_index": "2",
+   "committee_index": "0",
+   "committee_length": "1",
+   "committees_at_slot": "1",
+   "validator_committee_index": "0",
+   "slot": "215"
+  }
+ ]
+}

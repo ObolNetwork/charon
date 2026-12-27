@@ -1,0 +1,7 @@
+{
+ "data": {
+  "genesis_time": "0",
+  "genesis_validators_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "genesis_fork_version": "0x00000000"
+ }
+}

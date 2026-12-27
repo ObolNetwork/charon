@@ -1,0 +1,9 @@
+{
+ "data": {
+  "head_slot": "0",
+  "sync_distance": "0",
+  "is_syncing": false,
+  "is_optimistic": false,
+  "el_offline": true
+ }
+}

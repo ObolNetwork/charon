@@ -1,0 +1,24 @@
+{
+ "execution_optimistic": false,
+ "finalized": true,
+ "data": [
+  {
+   "index": "1",
+   "balance": "0",
+   "status": "active_ongoing",
+   "validator": {
+    "version": "0",
+    "pubkey": "0x000000000000000002020202020202020202020202020202020202020202020202020202020202020202020202020202",
+    "vrf_root": "0x06060606060606060606060606060606060606060606060606060606060606060606060606060606",
+    "execution_address": "0x0000000000000000000000000000000000000000",
+    "max_effective_balance": "32000000000",
+    "effective_balance": "32000000000",
+    "slashed": false,
+    "activation_eligibility_epoch": "0",
+    "activation_epoch": "0",
+    "exit_epoch": "18446744073709551615",
+    "withdrawable_epoch": "18446744073709551615"
+   }
+  }
+ ]
+}
