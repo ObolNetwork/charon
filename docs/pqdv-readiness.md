@@ -115,12 +115,10 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
 
 ## Gaps
 
-- **Keys come from the DKG, not a dealer.** tlxmss has no dealer entry point:
-  - `src/dealer.rs` is a private module, the reference the DKG tests compare against;
-  - its CLI (`Command::Dkg`, the `Keygen` session), its C ABI and `examples/charon-spike/genkeys.sh` all run the DKG;
-  - the ERC keystore export only follows a ceremony;
-  - `pq.ReadLock(…, ImportDealer)` refuses dealer locks by design. All keys are core-role; the orbit
-  shape comes only from the duties. Counted orbit attestations (class 4) aren't signed by charon yet.
+- **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster --pq --dealer`, `tlxmss deal`), but
+  the test exercises the ceremony, which is the default.
+- **All keys are core-role.** The orbit shape comes only from the duties. Counted orbit attestations (class 4) aren't
+  signed by charon yet.
 - **The gloas attester round timer is fixed in seconds, not scaled to the slot.** It anchors 3 s before the due time
   and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: measured
   3.03 s at 8 s slots, against a 3.8 s cutoff. Derived, not measured: at 6 s it lands about 0.2 s before the

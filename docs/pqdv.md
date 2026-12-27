@@ -34,7 +34,7 @@ on ethresear.ch.
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
 | Deterministic leaf layouts `gasper-v0` and `orbit-v0` (core or orbit role) in `eth2util/dvlayout`, `--pq-layout`, `--pq-role` | works; signing uses the epoch-indexed attestation leaves (gasper-v0, orbit-v0 core) |
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
-| Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here) | works; peer identities are still secp256k1 |
+| Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (`--p2p-hybrid-pq`, on by default here: no Noise, no QUIC, no classical fallback). Released charon already negotiates X25519MLKEM768 on TCP and QUIC through Go's TLS defaults, with Noise as a fallback | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
 | Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process with mock VCs |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
@@ -45,7 +45,8 @@ on ethresear.ch.
 | Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works |
 | Trusted dealer: `charon create cluster --pq --dealer`, keys unbound by default (`--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs bindings) | works, for disposable keys |
 | One-off signing: `charon alpha pq deposit sign`, `fetch`, `prepare`, `combine`, `charon create registration`; files and stubbed API, no override for keys of the ceremony or the dealer | works; the p2p ceremony is a stub; deposit bindings (leaf 1) are dormant and need `--enable-dormant-one-offs` |
-| Leaf-record interchange as EIP-8559 files | designed, not built |
+| `charon alpha test registration`: checks a registration or deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`, `deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
+| Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
 | `charon run` wiring, a real VC, a devnet | not yet |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
@@ -93,7 +94,7 @@ this order:
      consolidating source needs no leanXMSS proof of possession and burns no leaf of the target's key
      (consensus-specs #5987, EIP-8483 PR #12927), so the only fan-in limit is EIP-8483's per-target cap.
 
-   Built on `oisin/pq-deposit` (experimental, `pq` build tag): one request and partial format for one-off signing,
+   Built on this branch (experimental, `pq` build tag): one request and partial format for one-off signing,
    as files carried between cold machines or through the Obol API (stubbed until it has endpoints); the synchronous
    p2p ceremony is a stub. `charon alpha pq deposit sign|fetch|prepare|combine` sign the EIP-8394 deposit binding at
    leaf 1, as ethereum/EIPs#12968 revises EIP-8394 (EIP-8205 was declined and is gone). Leaf 1 is dormant at
@@ -117,14 +118,14 @@ this order:
    `--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs each binding at creation. Every command that loads a dealer's lock needs `--dealer`,
    and refuses a ceremony's lock with it.
 
-   The one-off files (from `oisin/pqdv`): the key ceremony leaves the same ones as tlxmss's trusted dealer. After the
+   The one-off files: the key ceremony leaves the same ones as tlxmss's trusted dealer. After the
    ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/`, the
    first t operators broadcast their round-1 parts of every one-off leaf (a fixed quorum, under a context of the
    definition, key and leaf), and every operator combines and writes `validator_N/one_off_rho.json` through tlxmss,
    which checks each ρ against its commitment. Once the lock is signed, a sidecar `charon-one-off.json` binds the
    records to the lock hash and fork version. A fresh key's first one-off then needs no override, and cold signing is
-   a single pass. This needs tlxmss `dkg-one-offs` (`tlxmss_signer_one_off_leaves`,
-   `tlxmss_signer_write_one_off_rho`).
+   a single pass. This needs tlxmss #6 (`tlxmss_signer_one_off_leaves`,
+   `tlxmss_signer_write_one_off_rho`), merged.
    
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
@@ -159,10 +160,10 @@ followed:
     (charon never sends a transaction; its checks say so);
   - **wait for finality:** fund a new key with a small first deposit, and send the rest only once that deposit is
     finalized and the beacon node shows the key with our execution address;
-  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request izar-deposit` (on
-    `oisin/pq-test-registration`) fails a key that the beacon node already knows, or has pending, with another
-    execution address, so a top-up never lands on someone else's validator, and warns while the key's first deposit
-    is not finalized. It also builds and writes the unsigned deposits (`--write`).
+  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request izar-deposit` fails a key
+    that the beacon node already knows, or has pending, with another execution address, so a top-up never lands on
+    someone else's validator, and warns while the key's first deposit is not finalized. It also builds and writes the
+    unsigned deposits (`--write`).
 
   The "blank keys now, addresses later" flow is safe only once a binding exists again (EIP-8394-rev or similar).
 - **sys-asm.** charon's EIP-8483 constants (proof-of-possession domain, fee, verifier address and ABI length,
@@ -211,7 +212,11 @@ followed:
   `compute_signing_root` returns it (consensus-specs v1.7.3).
 
 The keystore for one operator's share is a draft ERC:
-[ObolNetwork/ERCs#1](https://github.com/ObolNetwork/ERCs/pull/1).
+[ObolNetwork/ERCs#1](https://github.com/ObolNetwork/ERCs/pull/1). The signer side is drafted upstream:
+[remote-signing-api#40](https://github.com/ethereum/remote-signing-api/pull/40) (leanXMSS types and the two threshold
+phases), [keymanager-APIs#101](https://github.com/ethereum/keymanager-APIs/pull/101) (leanXMSS keystores, leaf history
+in `slashing_protection`) and the DV profile in
+[distributed-validator-specs#17](https://github.com/ObolNetwork/distributed-validator-specs/pull/17).
 
 ## Code map
 
@@ -229,9 +234,8 @@ The keystore for one operator's share is a draft ERC:
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual. Build tlxmss from the branch that matches `dkg/pq/tlxmss.h`: `dkg-one-offs` (tlxmss #6) for this
-branch; `oisin/pq-test-registration` and up also need the dry run of tlxmss #3 for `charon alpha test registration
---groups keygen`, which is `dry-run-on-stack` (#3 rebased onto `dkg-one-offs`) until it is pushed and merged.
+behaves as usual. Build tlxmss from the branch that matches `dkg/pq/tlxmss.h`: `dry-run-on-stack` (tlxmss #7, `main`
+plus the dry run that `charon alpha test registration --groups keygen` uses) until it merges.
 
 ```sh
 export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release

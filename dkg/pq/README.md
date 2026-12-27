@@ -13,6 +13,7 @@ tests as usual and the command returns "charon built without PQ support".
 
 ```sh
 # git clone https://github.com/ObolNetwork/tlxmss && cd tlxmss
+# git checkout dry-run-on-stack  # tlxmss #7, which matches tlxmss.h, until it merges
 # builds target/release/libtlxmss.a
 cargo build --release
 
