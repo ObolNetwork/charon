@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,8 +24,9 @@ import (
 )
 
 const (
-	topicHead  = "head"
-	topicBlock = "block"
+	topicHead                      = "head"
+	topicBlock                     = "block"
+	topicExecutionPayloadAvailable = "execution_payload_available"
 )
 
 func newHeadProducer() *headProducer {
@@ -40,11 +42,23 @@ type headProducer struct {
 	// Immutable state
 	server *sse.Server
 	quit   chan struct{}
+	// izar serves Izar head events (WithIzarHTTP): stable dependent roots, the execution_payload_available topic,
+	// headDelay into the slot. Set before Start.
+	izar          bool
+	headDelay     time.Duration
+	slotsPerEpoch uint64
 
 	// Mutable state
 	mu             sync.Mutex
 	currentHead    *eth2v1.HeadEvent
 	streamsByTopic map[string][]string
+	izarStreams    map[chan izarFrame]map[string]bool // Izar subscribers and their topics.
+}
+
+// izarFrame is an event as Silver frames it: "event: <topic>\ndata: <json>\n\n".
+type izarFrame struct {
+	topic string
+	data  []byte
 }
 
 // Start starts the internal slot ticker that updates head.
@@ -56,9 +70,16 @@ func (p *headProducer) Start(httpMock HTTPMock) error {
 		return err
 	}
 
-	slotDuration, _, err := eth2wrap.FetchSlotsConfig(ctx, httpMock)
+	slotDuration, slotsPerEpoch, err := eth2wrap.FetchSlotsConfig(ctx, httpMock)
 	if err != nil {
 		return err
+	}
+
+	if p.izar {
+		p.slotsPerEpoch = slotsPerEpoch
+		startSlotTicker(p.quit, p.updateHead, genesisTime.Add(p.headDelay), slotDuration)
+
+		return nil
 	}
 
 	startSlotTicker(p.quit, p.updateHead, genesisTime, slotDuration)
@@ -126,6 +147,11 @@ func (p *headProducer) updateHead(slot eth2p0.Slot) {
 		ExecutionOptmistic:        false,
 	}
 
+	if p.izar {
+		p.publishIzar(uint64(slot))
+		return
+	}
+
 	headData, err := json.Marshal(headJSON)
 	if err != nil {
 		panic(err) // This should never happen and this is test code sorry ;)
@@ -150,6 +176,47 @@ func (p *headProducer) updateHead(slot eth2p0.Slot) {
 			Event: []byte(topicBlock),
 			Data:  blockData,
 		})
+	}
+}
+
+// publishIzar sends a slot's block and head events, then its execution_payload_available event (the payload of a
+// self-built block is available with it), to the Izar subscribers of each topic.
+func (p *headProducer) publishIzar(slot uint64) {
+	head := izarHead(slot, p.slotsPerEpoch)
+
+	headData, err := json.Marshal(head)
+	if err != nil {
+		panic(err) // This should never happen and this is test code sorry ;)
+	}
+
+	blockData, err := json.Marshal(struct {
+		Slot                string `json:"slot"`
+		Block               string `json:"block"`
+		ExecutionOptimistic bool   `json:"execution_optimistic"`
+	}{head.Slot, head.Block, false})
+	if err != nil {
+		panic(err) // This should never happen and this is test code sorry ;)
+	}
+
+	available, err := json.Marshal(izarPayloadAvailableJSON{Slot: head.Slot, BlockRoot: head.Block})
+	if err != nil {
+		panic(err) // This should never happen and this is test code sorry ;)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, frame := range []izarFrame{{topicBlock, blockData}, {topicHead, headData}, {topicExecutionPayloadAvailable, available}} {
+		for ch, topics := range p.izarStreams {
+			if !topics[frame.topic] {
+				continue
+			}
+
+			select {
+			case ch <- frame:
+			default: // A subscriber that doesn't keep up loses events, as from a beacon node.
+			}
+		}
 	}
 }
 
@@ -229,6 +296,11 @@ func (p *headProducer) handleGetBlockRoot(w http.ResponseWriter, r *http.Request
 
 // handleEvents is a http handler to handle "/eth/v1/events".
 func (p *headProducer) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if p.izar {
+		p.handleIzarEvents(w, r, r.URL.Query()["topics"])
+		return
+	}
+
 	//nolint:gosec
 	streamID := strconv.Itoa(rand.Int())
 	p.server.CreateStream(streamID)
@@ -259,6 +331,75 @@ func (p *headProducer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.server.ServeHTTP(w, r)
+}
+
+// handleIzarEvents subscribes the stream to the topics as Silver does: comma-separated or repeated, and one unsupported
+// topic refuses the whole subscription with 400.
+func (p *headProducer) handleIzarEvents(w http.ResponseWriter, r *http.Request, params []string) {
+	var topics []string
+
+	for _, param := range params {
+		for topic := range strings.SplitSeq(param, ",") {
+			if topic != topicHead && topic != topicBlock && topic != topicExecutionPayloadAvailable {
+				izarError(w, http.StatusBadRequest, fmt.Sprintf("unknown topic %q", topic))
+				return
+			}
+
+			topics = append(topics, topic)
+		}
+	}
+
+	if len(topics) == 0 {
+		izarError(w, http.StatusBadRequest, "no topics")
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		izarError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	subscribed := make(map[string]bool)
+	for _, topic := range topics {
+		subscribed[topic] = true
+	}
+
+	ch := make(chan izarFrame, 16)
+
+	p.mu.Lock()
+	if p.izarStreams == nil {
+		p.izarStreams = make(map[chan izarFrame]map[string]bool)
+	}
+
+	p.izarStreams[ch] = subscribed
+	p.mu.Unlock()
+
+	defer func() {
+		p.mu.Lock()
+		delete(p.izarStreams, ch)
+		p.mu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-p.quit:
+			return
+		case frame := <-ch:
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", frame.topic, frame.data); err != nil {
+				return
+			}
+
+			flusher.Flush()
+		}
+	}
 }
 
 func (p *headProducer) BeaconBlockRoot(_ context.Context, _ string) (*eth2p0.Root, error) {

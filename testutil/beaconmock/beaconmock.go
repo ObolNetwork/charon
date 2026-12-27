@@ -25,6 +25,7 @@ package beaconmock
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"time"
@@ -60,9 +61,20 @@ func New(ctx context.Context, opts ...Option) (Mock, error) {
 
 	headProducer := newHeadProducer()
 
-	httpMock, httpServer, err := newHTTPMock(ctx, headProducer.Handlers(), temp.overrides...)
+	handlers := headProducer.Handlers()
+	if temp.izar != nil {
+		maps.Copy(handlers, temp.izar.handlers())
+		headProducer.izar = true
+		headProducer.headDelay = temp.izar.conf.HeadDelay
+	}
+
+	httpMock, httpServer, err := newHTTPMock(ctx, handlers, temp.overrides...)
 	if err != nil {
 		return Mock{}, err
+	}
+
+	if temp.izar != nil {
+		temp.izar.init(temp.pqSet, httpMock, temp.clock)
 	}
 
 	// Then configure the mock
@@ -189,6 +201,8 @@ type Mock struct {
 	clock        clockwork.Clock
 	headProducer *headProducer
 	forkVersion  [4]byte
+	pqSet        *PQOrbitSet // Set by WithPQOrbitAttesterDuties.
+	izar         *izarHTTP   // Set by WithIzarHTTP.
 
 	IsActiveFunc                           func() bool
 	IsSyncedFunc                           func() bool

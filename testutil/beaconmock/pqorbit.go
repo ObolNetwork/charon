@@ -110,6 +110,7 @@ func pqOrbitHash(epoch eth2p0.Epoch, idx eth2p0.ValidatorIndex, domain byte) uin
 // PQOrbitSet). A request for an epoch after the next one on the mock's clock fails, as the set is not drawn yet.
 func WithPQOrbitAttesterDuties(set PQOrbitSet) Option {
 	return func(mock *Mock) {
+		mock.pqSet = &set
 		mock.AttesterDutiesFunc = func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error) {
 			genesis, err := eth2wrap.FetchGenesisTime(ctx, mock)
 			if err != nil {
