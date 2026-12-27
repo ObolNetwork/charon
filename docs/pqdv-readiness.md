@@ -31,7 +31,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   on the wall clock.
 - **Validator clients.** Each operator has a mock PQ VC (`validatormock.RunPQAttester`) holding its tlxmss shares of
   all 32 keys, opened without the cache (commitments come by proof). The VC:
-  - fetches duties;
+  - looks up its validators' indices by 40-byte key and fetches its duties at the beaconmock's Izar routes
+    (`beaconmock.WithIzarHTTP`, through `eth2util/pqapi`), keeping a duty only if its key and index both match, as
+    Silver's VC does;
   - posts next epoch's round-1 shares for rounds 0..3 at slot 20;
   - verifies the commitment proofs of the reply;
   - at 2500 bps, fetches `attestation_data`, checks the `Eth-DV-Selections` signing root and posts round 0 just in
@@ -95,12 +97,16 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - it runs aggregation and sync committee duties, which Izar drops.
 
   Its intra-slot times were already fork-aware (`core.NewSlotOffsetFunc`, 2500 bps at gloas).
-- **beaconmock** had defaults that don't match a PQ devnet:
+- **beaconmock** had defaults that don't match a PQ devnet (fixed, for the PQ path, by the options above and
+  `WithIzarHTTP`):
   - 16 slots per epoch, and gloas inactive unless overridden (pre-gloas 3333 bps);
   - committee-style attester duties served for any epoch, with no attesting set or lookahead limit;
   - no latency control;
   - `WithSlotDuration` truncates to whole seconds;
-  - `AttesterDuty` has no field for a 40-byte leanXMSS key.
+  - `AttesterDuty` has no field for a 40-byte leanXMSS key, and the HTTP server served no Izar shapes: validator records
+    with 48-byte padded keys, duties with 40-byte keys, the leanXMSS attestation submit, the
+    `execution_payload_available` topic, and head events whose dependent roots match the duties (the BLS head producer
+    draws them at random per slot). `WithIzarHTTP` serves them as Silver's beacon node does.
 - **simnet** can't run PQ: `charon run` isn't wired for it. The scheduler resolves duties by BLS keys.
 - **The `core/pqdv` cluster tests** use:
   - 16-slot epochs and a hand-set clock, with the deadline an hour away;
@@ -127,7 +133,8 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - charon's scheduler, which keys duties by BLS pubkey;
   - the head-event stream (a timed `HandleHeadEvent`);
   - the deadliner (a mock that never expires, so instances end only on decision or shutdown);
-  - duties go to the VC straight from the beaconmock, since charon's duty endpoints don't map PQ keys.
+  - the VC reads duties at the beaconmock's Izar routes, not through charon, since charon's duty endpoints don't map PQ
+    keys.
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
   epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs
   or round 0. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two

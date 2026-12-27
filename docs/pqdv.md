@@ -48,6 +48,8 @@ on ethresear.ch.
 | `charon alpha test registration`: checks a registration or deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`, `deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
 | Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
 | Carrier hardening: `no-store`, explicit rejection of malformed PQ submissions, loopback or unix-socket listener only | works |
+| Izar beacon API shapes: Silver's answers as fixtures (`testutil/beaconmock/testdata/izar`), `eth2util/pqapi` (validators by 40 B key or index, attester, proposer and PTC duties, the leanXMSS attestation submit; `Eth-Consensus-Version` from the spec), and the beaconmock's Izar routes and event stream (`WithIzarHTTP`) | works; tested against the fixtures, which host captures of a running node will confirm |
+| charon's startup against an Izar beacon node (`TestIzarStartup`) | the typed calls work; charon's fork list ends at Gloas, so Heze and Izar are dropped silently and an Izar epoch reports the Gloas data version; its event subscription asks for `chain_reorg`, which Silver doesn't serve, so Silver refuses the whole subscription |
 | `charon run` wiring, a real VC, a devnet | not yet |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
