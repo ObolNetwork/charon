@@ -39,8 +39,10 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/consensus/qbft"
@@ -56,6 +58,7 @@ import (
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/eth2util/enr"
+	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/eth2util/signing"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -121,12 +124,21 @@ func TestPQDVReadiness(t *testing.T) {
 	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(pqAnchorEpoch*pqSlotsPerEpoch+17) * slotDuration)
 
 	set := beaconmock.PQOrbitSet{OrbitSize: pqOrbitSize}
+
+	// The Izar registry: the VCs look up their indices and duties over the beacon API, with 40-byte keys.
+	var registry []beaconmock.IzarValidator
+
 	for v := range pqValidators {
 		if v < pqValidators/2 {
 			set.Core = append(set.Core, eth2p0.ValidatorIndex(pqFirstIndex+v))
 		} else {
 			set.Candidates = append(set.Candidates, eth2p0.ValidatorIndex(pqFirstIndex+v))
 		}
+
+		registry = append(registry, beaconmock.IzarValidator{
+			Index:  eth2p0.ValidatorIndex(pqFirstIndex + v),
+			PubKey: keys[v][0].pin.PublicKey,
+		})
 	}
 
 	bmock, err := beaconmock.New(ctx,
@@ -142,6 +154,7 @@ func TestPQDVReadiness(t *testing.T) {
 		beaconmock.WithSpecOverride("CORE_SIZE", strconv.Itoa(pqValidators/2)),
 		beaconmock.WithSpecOverride("ORBIT_SIZE", strconv.Itoa(pqOrbitSize)),
 		beaconmock.WithPQOrbitAttesterDuties(set),
+		beaconmock.WithIzarHTTP(beaconmock.IzarHTTPConfig{Validators: registry, HeadDelay: slotDuration / pqBlockDelay}),
 		beaconmock.WithAttestationDataLatency(func(slot eth2p0.Slot) time.Duration {
 			return 20*time.Millisecond + time.Duration(uint64(slot)%5)*10*time.Millisecond
 		}),
@@ -170,6 +183,7 @@ func TestPQDVReadiness(t *testing.T) {
 	// COMMIT with randomness shares), stay down 0.5 s, restart with the same data directory.
 	h.waitParticipating(t, restarting, restartSlot)
 	time.Sleep(50 * time.Millisecond)
+
 	_, err = os.Stat(filepath.Join(h.dataDir[restarting], "pq-fence.json"))
 	require.NoError(t, err, "no participation fence on disk before the crash")
 	h.stop(restarting)
@@ -889,9 +903,28 @@ func (h *pqHarness) stop(i int) {
 }
 
 // startVC starts operator i's mock PQ VC with its shares of every key: fresh leaf records, no cache (commitments by
-// proof), pointed at the node's validator API across restarts.
+// proof), pointed at the node's validator API across restarts. It looks up its validators' indices and duties at the
+// beacon node's Izar routes, as a PQ VC does (with 40-byte keys), and checks each duty's key and index.
 func (h *pqHarness) startVC(t *testing.T, i int) {
 	t.Helper()
+
+	bn := pqapi.New(h.bmock.Address(), 5*time.Second, nil)
+
+	xmssKeys := make([]pqapi.XMSSPubKey, 0, len(h.vals))
+	for _, v := range h.vals {
+		xmssKeys = append(xmssKeys, v.xmss)
+	}
+
+	resolved, err := bn.Validators(h.ctx, "head", xmssKeys)
+	require.NoError(t, err)
+	require.Len(t, resolved, len(h.vals))
+
+	xmssOf := make(map[eth2p0.ValidatorIndex]pqapi.XMSSPubKey)
+
+	for _, r := range resolved {
+		require.Equal(t, h.validator(eth2p0.ValidatorIndex(r.Index)).xmss, [pqdv.PublicKeySize]byte(r.PubKey), "validator %d", r.Index)
+		xmssOf[eth2p0.ValidatorIndex(r.Index)] = r.PubKey
+	}
 
 	var keys []validatormock.PQKey
 
@@ -906,6 +939,7 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 	vcCtx, cancel := context.WithCancel(h.ctx)
 
 	var wg sync.WaitGroup
+
 	t.Cleanup(func() {
 		cancel()
 		wg.Wait()
@@ -915,12 +949,34 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 		validatormock.RunPQAttester(vcCtx, validatormock.PQAttesterConfig{
 			URL: func() string { return h.urls[i].Load().(string) },
 			Duties: func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error) {
-				resp, err := h.bmock.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: epoch, Indices: indices})
+				idxs := make([]uint64, 0, len(indices))
+				for _, idx := range indices {
+					idxs = append(idxs, uint64(idx))
+				}
+
+				resp, err := bn.AttesterDuties(ctx, uint64(epoch), idxs)
 				if err != nil {
 					return nil, err
 				}
 
-				return resp.Data, nil
+				duties := make([]*eth2v1.AttesterDuty, 0, len(resp.Data))
+				for _, d := range resp.Data {
+					// A duty is kept only if its key and index both match a local key, as Silver's VC does.
+					if key, ok := xmssOf[eth2p0.ValidatorIndex(d.ValidatorIndex)]; !ok || key != d.PubKey {
+						return nil, errors.New("attester duty for an unknown key or index", z.U64("validator_index", d.ValidatorIndex))
+					}
+
+					duties = append(duties, &eth2v1.AttesterDuty{
+						Slot:                    eth2p0.Slot(d.Slot),
+						ValidatorIndex:          eth2p0.ValidatorIndex(d.ValidatorIndex),
+						CommitteeIndex:          eth2p0.CommitteeIndex(d.CommitteeIndex),
+						CommitteeLength:         d.CommitteeLength,
+						CommitteesAtSlot:        d.CommitteesAtSlot,
+						ValidatorCommitteeIndex: d.ValidatorCommitteeIndex,
+					})
+				}
+
+				return duties, nil
 			},
 			SigningRoot:   h.signingRoot,
 			Keys:          keys,
@@ -965,6 +1021,7 @@ func (h *pqHarness) onCombined(i int, s pqdv.Signed) {
 	defer h.evMu.Unlock()
 
 	idx := eth2p0.ValidatorIndex(0)
+
 	for _, v := range h.vals {
 		if v.pubkey == s.PubKey {
 			idx = v.index
@@ -1006,7 +1063,9 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 
 	// The crashed process voted in the restart slot; the restarted process sent no message in it.
 	h.mu.Lock()
+
 	var oldVotes, newVotes int
+
 	for k, n := range h.messages {
 		if k[0] != int64(restarting) || k[2] != int64(restartSlot) {
 			continue
