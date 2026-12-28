@@ -118,6 +118,35 @@ func postKeys(ctx context.Context, addr, authToken string, reqBody keymanagerReq
 		return errors.New("post keys to keymanager failed", z.Int("status", resp.StatusCode), z.Str("body", string(data)))
 	}
 
+	var keymanagerResp struct {
+		Data []struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal(data, &keymanagerResp); err != nil {
+		return errors.Wrap(err, "unmarshal keymanager response", z.Str("body", string(data)))
+	}
+
+	if len(keymanagerResp.Data) != len(reqBody.Keystores) {
+		return errors.New("keymanager response count mismatch",
+			z.Int("expected", len(reqBody.Keystores)), z.Int("actual", len(keymanagerResp.Data)))
+	}
+
+	for i, result := range keymanagerResp.Data {
+		switch result.Status {
+		case "imported", "duplicate":
+			// A duplicate keystore is already present in the keymanager.
+		case "error":
+			return errors.New("keymanager failed to import keystore: "+result.Message,
+				z.Int("index", i), z.Str("message", result.Message))
+		default:
+			return errors.New("unexpected keymanager keystore status",
+				z.Int("index", i), z.Str("status", result.Status))
+		}
+	}
+
 	return nil
 }
 

@@ -84,7 +84,8 @@ func TestImportKeystores(t *testing.T) {
 				receivedSecrets = append(receivedSecrets, hex.EncodeToString(secret[:]))
 			}
 
-			w.WriteHeader(http.StatusOK)
+			_, err = w.Write([]byte(`{"data":[{"status":"imported"},{"status":"imported"},{"status":"imported"},{"status":"imported"}]}`))
+			require.NoError(t, err)
 		}))
 		defer srv.Close()
 
@@ -99,6 +100,42 @@ func TestImportKeystores(t *testing.T) {
 		}
 
 		require.Equal(t, originalSecrets, receivedSecrets)
+	})
+
+	t.Run("per-keystore error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, err := w.Write([]byte(`{"data":[{"status":"imported"},{"status":"duplicate"},{"status":"error","message":"could not store key"},{"status":"imported"}]}`))
+			require.NoError(t, err)
+		}))
+		defer srv.Close()
+
+		cl := keymanager.New(srv.URL, testAuthToken)
+		err := cl.ImportKeystores(ctx, keystores, passwords)
+		require.ErrorContains(t, err, "keymanager failed to import keystore")
+		require.ErrorContains(t, err, "could not store key")
+	})
+
+	t.Run("response count mismatch", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, err := w.Write([]byte(`{"data":[{"status":"imported"}]}`))
+			require.NoError(t, err)
+		}))
+		defer srv.Close()
+
+		cl := keymanager.New(srv.URL, testAuthToken)
+		err := cl.ImportKeystores(ctx, keystores, passwords)
+		require.ErrorContains(t, err, "keymanager response count mismatch")
+	})
+
+	t.Run("empty 2xx body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		cl := keymanager.New(srv.URL, testAuthToken)
+		err := cl.ImportKeystores(ctx, keystores, passwords)
+		require.Error(t, err)
 	})
 
 	t.Run("4xx response", func(t *testing.T) {
