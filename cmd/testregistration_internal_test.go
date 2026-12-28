@@ -48,8 +48,9 @@ func TestRegistrationTestCmd(t *testing.T) {
 	lockFile, _ := writeRegistrationCluster(t, 4)
 	outputJSON := filepath.Join(t.TempDir(), "output.json")
 	cfg := testRegistrationConfig{
-		LockFile: lockFile,
-		Duration: time.Millisecond,
+		LockFile:         lockFile,
+		Duration:         time.Millisecond,
+		BatchesPerThread: registrationBatchesPerThread,
 		// The internet tests need the network.
 		TestCases: []string{"CeremonySpeed"},
 
@@ -78,7 +79,8 @@ func TestRegistrationTestCmd(t *testing.T) {
 
 	cfg = testRegistrationConfig{
 		Operators: 7, Duration: time.Millisecond, TestCases: []string{"CeremonySpeed"},
-		Timeout: time.Minute,
+		BatchesPerThread: registrationBatchesPerThread,
+		Timeout:          time.Minute,
 	}
 
 	res, err = runTestRegistration(t.Context(), io.Discard, cfg)
@@ -103,7 +105,8 @@ func TestRegistrationTestCmd(t *testing.T) {
 func TestRegistrationTestCmdErrors(t *testing.T) {
 	valid := testRegistrationConfig{
 		Operators: 4, Duration: time.Millisecond,
-		Timeout: time.Minute,
+		BatchesPerThread: registrationBatchesPerThread,
+		Timeout:          time.Minute,
 	}
 
 	if !registrationSupported {
@@ -122,7 +125,7 @@ func TestRegistrationTestCmdErrors(t *testing.T) {
 		{"zero duration", func(c *testRegistrationConfig) { c.Duration = 0 }, "the duration must be positive"},
 		{"negative duration", func(c *testRegistrationConfig) { c.Duration = -time.Second }, "the duration must be positive"},
 		{"duration of the timeout", func(c *testRegistrationConfig) { c.Duration = c.Timeout }, "shorter than the timeout"},
-		{"negative batches", func(c *testRegistrationConfig) { c.BatchesInFlight = -1 }, "batches in flight must not be negative"},
+		{"no batches", func(c *testRegistrationConfig) { c.BatchesPerThread = 0 }, "non-positive batches per thread"},
 		{"one operator", func(c *testRegistrationConfig) { c.Operators = 1 }, "unsupported number of operators"},
 		{"negative operators", func(c *testRegistrationConfig) { c.Operators = -1 }, "unsupported number of operators"},
 		{"many operators", func(c *testRegistrationConfig) { c.Operators = 11 }, "unsupported number of operators"},
@@ -201,8 +204,8 @@ func TestRegistrationResults(t *testing.T) {
 	// A batch of 198 rounds takes 1.98s at 10ms for each message, and 16 batches in flight have 25.5 leaves.
 	require.InDelta(t, 12.88, registrationLatencySpeed(20*time.Millisecond, 16, speed), 0.01)
 	require.Equal(t, "12.9 leaves/s", registrationLeavesPerSecond(12.88))
-	require.Equal(t, 32, registrationBatchesInFlight(32))
-	require.Equal(t, 2*runtime.NumCPU(), registrationBatchesInFlight(0))
+	require.Equal(t, 2*runtime.NumCPU(), registrationBatchesInFlight(registrationBatchesPerThread))
+	require.Equal(t, 8*runtime.NumCPU(), registrationBatchesInFlight(8))
 
 	// 312,336 leaves at 34.9 leaves/s take 8,949 seconds.
 	require.Equal(t, 312_336, registrationKeyLeaves)

@@ -109,6 +109,8 @@ func listTestCases(cmd *cobra.Command) []string {
 		testCaseNames = slices.Collect(maps.Keys(supportedInfraTestCases()))
 	case registrationSoloCmd:
 		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationTestCases()))
+	case registrationClusterCmd:
+		testCaseNames = slices.Collect(maps.Keys(supportedRegistrationClusterTestCases()))
 	case allTestCategory:
 		testCaseNames = slices.Concat(
 			slices.Collect(maps.Keys(supportedPeerTestCases())),
