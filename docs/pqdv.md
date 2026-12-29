@@ -30,7 +30,11 @@ What runs on this branch today:
 
 **Performance fits the slot.** Sources are in [Measured performance](#measured-performance).
 - **Measured end to end:** in the readiness test (3-of-4, 32 validators, 8 s slots, one host), the combined signature
-  lands about 110 ms after the VC asks for attestation data. At worst, with a node offline, it lands 3.22 s into the
+  lands about 110 ms after the VC asks for attestation data.
+  - The ~2.1 s median from slot start is the VC's request time, not processing. The test's VCs ask at the
+    attestation due time, 25% of the slot. charon has decided by about 0.74 s, 70 ms after the head event.
+  - A VC that asks when the block arrives, which the spec allows, would have the combined signature about 0.2 s
+    after the block. At worst, with a node offline, it lands 3.22 s into the
   slot, against the 4.4 s deadline (55% of the slot).
 - **CPU per signature:**
   - about 18 ms for a validator client to sign for one quorum (median, with its durable leaf record; 46 ms at p95);
@@ -47,11 +51,18 @@ What runs on this branch today:
   - If QBFT's first round times out, the duty decides about a second later, for BLS and PQ alike.
 - **At 1,000 validators on one node** (derived): about 31 duties a slot. That's about 1.7 s of CPU at the VC and
   0.3 s in charon per 12 s slot, spread over cores.
-- **Memory and disk:**
-  - charon keeps about 29 MB of RAM per loaded 3-year key;
-  - it reads that key's 1.5 GB public cache from disk in order, 4.8 KB per epoch;
-  - planned: memory-mapping the tree levels brings RAM to about 6 MB per key
-    ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)).
+- **Memory and disk**, per 3-year key at 3-of-4. These are computed from the structure sizes in
+  [costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md), not measured on a running node.
+
+  | | Today (unoptimised) | Planned | Further option |
+  |---|---|---|---|
+  | charon RAM | ~29 MB: tree levels 12.5 MB, commitments 6.2 MB, proof tree 10 MB | ~6 MB, with the tree levels and proof tree memory-mapped | KBs, with the commitments on disk too |
+  | charon disk (public cache) | ~1.5 GB, read in order at 4.8 KB an epoch | shrinks over the key's life as records behind the current epoch are pruned: ~0.75 GB on average | an epoch-ahead window on local disk (a week is ~8 MB), the rest fetched from peers or cold storage and checked against the cache's SSZ root |
+  | VC or signer | no cache; 20 B commitments with proofs | the same | the same |
+  | 100 keys on one charon | ~2.9 GB RAM, ~150 GB disk | ~0.6 GB RAM, ~75 GB disk on average | under 0.1 GB RAM, ~1 GB disk |
+
+  Shorter key lifetimes scale all of these down; an 8-week devnet key's cache is 80.6 MB. Only keys with live
+  validators need to be loaded.
 
 **The heavy cost is key generation,** once per key and before the key signs anything. A 3-year key sends about
 440 GB per operator at 3-of-4, roughly 31 minutes at 1 Gbps on low-latency links. Three things cut it:
