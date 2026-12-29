@@ -656,7 +656,13 @@ func (fakeEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) 
 		return pubkey, errors.Wrap(err, "no staged share")
 	}
 
-	if err := os.WriteFile(params.Keystore, params.Password, 0o600); err != nil {
+	// A keystore-shaped file: its crypto section stands in for the encrypted share, sealed with the password.
+	ks, err := json.Marshal(map[string]any{"crypto": string(params.Password), "pubkey": hex.EncodeToString(pubkey[:])})
+	if err != nil {
+		return pubkey, errors.Wrap(err, "marshal keystore")
+	}
+
+	if err := os.WriteFile(params.Keystore, ks, 0o600); err != nil {
 		return pubkey, errors.Wrap(err, "write keystore")
 	}
 
@@ -1112,12 +1118,14 @@ func TestRunPeerGone(t *testing.T) {
 	var (
 		eg      errgroup.Group
 		reports []string
+		dirs    []string
 	)
 
 	for i := range lock.Operators {
 		def := lock.Definition
 		dir := t.TempDir()
 		reports = append(reports, filepath.Join(dir, "report.json"))
+		dirs = append(dirs, dir)
 
 		nodeCtx := ctx
 		if i == 2 {
@@ -1157,6 +1165,11 @@ func TestRunPeerGone(t *testing.T) {
 		requireStagingWiped(t, report)
 		require.Len(t, report.Validators, 1)
 		require.True(t, report.Validators[0].StagingWiped, "a failed ceremony reports its staging wipe")
+	}
+
+	// A failed ceremony publishes nothing a validator client could activate.
+	for _, dir := range dirs {
+		require.NoDirExists(t, filepath.Join(dir, ValidatorKeysDirName))
 	}
 }
 
