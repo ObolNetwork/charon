@@ -83,7 +83,8 @@ What changes in this mode:
   the only fields Silver reads from it).
 - **`-pq-silver-nodes`** sets how many nodes (the first ones) run silver-vc; the others run the mock VC. Each
   silver-vc maps about 40 MiB of `/dev/shm` for its spine, under its own `XDG_DATA_HOME` (two clients sharing one
-  would share queues). A container with the default 64 MiB `/dev/shm` fits one; a host with more runs all four.
+  would share queues). A container with the default 64 MiB `/dev/shm` fits one; a host with more runs all four
+  (`-pq-silver-nodes=4`).
 - **The keys** are each node's PQ ceremony output (`--dv-keys <node>/pq`), opened without the cache
   (`--dv-proof-only`), with leaf records created on first start (`--init-leaf-records`).
 - **Each node keeps one validator API address** across its restart, since a VC's beacon node URL is fixed.
@@ -98,7 +99,24 @@ What changes in this mode:
   the mock VC's reports. The charon-side checks (every attestation combined and verified at its leaf, one signature
   per leaf and root at every node) still run, and Silver's leaf guard refuses a second root at a leaf.
 
-Measured at 8 s slots (2026-12-29), with silver-vc on node 0 and the mock VC on nodes 1 to 3 (`-pq-silver-nodes=1`):
+**All four nodes on silver-vc** (`-pq-silver-nodes=4`), 8 s slots, on an AMD Ryzen 5 3600 (6 cores, 12 threads,
+31 GiB) on 2026-12-29, at charon 5323d4034 and pq-silver f8509b8b:
+- **Result:** passed. All 48 attestations over epochs 1 and 2 were combined and verified, with 0 VC duty failures.
+  - Node 0 was restarted in slot 37 and node 2 was offline in epoch 2.
+- **Latency from slot start**, p50/p95/max:
+  - decided 749 ms / 3.024 s / 3.025 s;
+  - combined 835 ms / 3.15 s / 3.20 s, against the 4.4 s deadline.
+  - Silver signs when the block arrives, not at the attestation due time, so most slots combine about 0.1 s after the
+    decision. The tail is the 6 slots led by the offline node, which decide in round 2.
+  - The VC-side columns come only from the mock VC, so this run has none.
+- **Round 0:** 59 fallbacks, against 52 in the one-node control. Both come from the restarted node losing its
+  round-1 shares for the rest of the epoch.
+- **Silver's logs** have no errors. Their warnings match the injected faults: event streams dropped at the restart and
+  while node 2 was offline.
+- A control on the same host with Silver on node 0 only gave combined 2.119 s / 3.243 s / 3.337 s.
+
+Measured at 8 s slots (2026-12-29), with silver-vc on node 0 and the mock VC on nodes 1 to 3 (`-pq-silver-nodes=1`),
+in the development container:
 - **Result:** passed. 48 attestations expected over epochs 1 and 2, all combined and verified in time.
   - Node 0, the Silver node, was the one restarted, in slot 37. Node 2 was offline in epoch 2.
   - Latency from slot start, p50/p95/max: decided 742 ms / 3.024 s / 3.026 s, combined 2.095 s / 3.124 s / 3.168 s.
@@ -120,7 +138,8 @@ silver-vc for a network directory, a slot and an object root.
 
 ## Measured
 
-At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 and 3:
+At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 and 3. An AMD Ryzen 5 3600 (6 cores)
+gave the same numbers on 2026-12-29; 12 s slots are below.
 
 - **Coverage.** 48 attestations, all combined and verified in time at every node that was up for the duty. Five slots
   were led by the offline node, so they decided in round 2.
@@ -137,6 +156,13 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - The head event comes at 667 ms, so the round-1 decision takes about 70 ms with the beacon node's 20–60 ms.
   - On the happy path, the VC asks at 2.0 s (2500 bps) and its attestation combines about 110 ms later.
   - Round-2 slots decide 25 ms after round 1 times out at 3.0 s, and combine by 3.22 s.
+- **At 12 s slots** (`-pq-slot-duration=12s`, AMD Ryzen 5 3600, 2026-12-29, 997 s): all 48 attestations combined.
+  Latency from slot start, p50 / p95 / max:
+  - decided 1.07 s / 4.03 s / 4.03 s;
+  - VC served 3.00 s / 4.03 s / 4.03 s;
+  - combined 3.10 s / 4.16 s / 4.26 s, against a 6.6 s deadline.
+  - The 5 slots led by the offline node decided at 4.03 s, 1 s after round 1 timed out at the 3 s due time, as
+    expected.
 - **The restart.** The crashed node had sent its 2 messages (PREPARE and COMMIT) in the restart slot. The peers got
   nothing more from it. Released once the restarted process ran the slot's instance, all four nodes decided after the
   restart. The restarted node, as an observer, even combined that slot's signature in time, and it signed every later
@@ -186,7 +212,7 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
 - **The gloas attester round timer is fixed in seconds, not scaled to the slot.** It anchors 3 s before the due time
   and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: measured
   3.03 s at 8 s slots, against a 3.8 s cutoff. Derived, not measured: at 6 s it lands about 0.2 s before the
-  cutoff, and below that after it. At 12 s it would decide about 4.0 s in, against a 6.0 s cutoff (derived).
+  cutoff, and below that after it. At 12 s it decides 4.03 s in, against a 6.0 s cutoff (measured 2026-12-29).
 - **Still stood in:**
   - charon's scheduler, which keys duties by BLS pubkey;
   - the head-event stream (a timed `HandleHeadEvent`);
@@ -199,6 +225,9 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   epochs. A VC could re-post the current and next epoch when its charon's process changes.
 - **Not covered:** proposals, PTC, sync committees, the fork-boundary just-in-time round 1, latency between nodes, and
   a VC restart.
+- **Seen upstream:** in a local orb-devnet-1 run on 2026-12-29, Silver's beacon node logged `checkpoint persist failed`
+  with `code: 95` (EOPNOTSUPP) for its finalized checkpoints on the Kurtosis Docker volume. That's Silver's storage,
+  not charon's, and the chain still finalized.
 
 ## Kurtosis (once PQ client images exist)
 

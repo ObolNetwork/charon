@@ -29,28 +29,41 @@ What runs on this branch today:
     [remote-signing-api#40](https://github.com/ethereum/remote-signing-api/pull/40) and
     [keymanager-APIs#101](https://github.com/ethereum/keymanager-APIs/pull/101).
 
-**Performance fits the slot.** Sources are in [Measured performance](#measured-performance).
-- **Measured end to end:** in the readiness test (3-of-4, 32 validators, 8 s slots, one host), the combined signature
-  lands about 110 ms after the VC asks for attestation data.
-  - The ~2.1 s median from slot start is the VC's request time, not processing. The test's VCs ask at the
-    attestation due time, 25% of the slot. charon has decided by about 0.74 s, 70 ms after the head event.
-  - A VC that asks when the block arrives, which the spec allows, would have the combined signature about 0.2 s
-    after the block. At worst, with a node offline, it lands 3.22 s into the
-  slot, against the 4.4 s deadline (55% of the slot).
+**Performance fits the slot, with seconds to spare.** Sources are in [Measured performance](#measured-performance).
+- **With real PQ validator clients, the signature is combined a few hundred milliseconds into the slot.** All four
+  nodes ran `silver-vc --distributed` in the [readiness test](pqdv-readiness.md#with-a-real-silver-vc-acceptance-1)
+  (3-of-4, 8 s slots, a mid-duty restart and an epoch with a node offline). Results:
+  - every attestation was combined;
+  - the combined signature landed at 835 ms from slot start at the median, about 0.1 s after the decision, because
+    Silver signs when the block arrives.
+- **The worst case is a round-1 leader that's offline,** for PQ and BLS alike. QBFT then decides about a second later
+  in round 2. Even then the signature lands far inside the deadline:
+  - at 8 s slots, 3.20 s against 4.4 s;
+  - at 12 s slots, with mock VCs that wait for the attestation due time, 4.26 s against 6.6 s (median 3.10 s).
+- **Against BLS: about 30 ms more on the hot path, which is indistinguishable at slot scale.** It isn't faster end to
+  end. Once the VC has the data:
+  - a PQ DV attestation takes about 53 ms at 35 ms RTT, against about 22 ms for a BLS DV;
+  - at 140 ms RTT it's about 105 ms against 74 ms.
+  - Verification is lighter for PQ (0.04 ms against 1.16 ms); signing and combining are heavier.
+  - Measured on one AMD Ryzen 5 3600 on 12-29, medians of 3 runs, from pqdv's
+    [costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md#signing-in-a-slot).
+
+  ![An attestation's hot path: solo BLS, a BLS DV and a PQ DV](fig/hot-path-pq-vs-bls.svg)
 - **CPU per signature:**
-  - about 18 ms for a validator client to sign for one quorum (median, with its durable leaf record; 46 ms at p95);
-  - about 9 ms for charon to combine (median; 37 ms at p95);
-  - 28 µs to verify.
-  - Measured on a desktop 6-core CPU.
+  - about 24 ms for a validator client's first quorum (randomizer search and durable leaf record), and 0.15 ms for
+    each further quorum at the same leaf;
+  - about 10 ms for charon to combine;
+  - 0.04 ms to verify.
+  - These are from a loaded desktop CPU; quieter runs gave 16–18 ms and 8–9 ms.
 - **Bandwidth:** a partial is 2,264 B, against 96 B for BLS. A duty sends one or two partials to each peer, a few KB.
 - **The work is bounded.** Izar caps the attesting set at 8,192 validators an epoch, so the whole network makes about
   256 attestations a slot, and a node signs for each of its validators at most once an epoch.
-- **At 12 s slots and 140 ms RTT** (derived): 140 ms is the slow tail of Obol's mainnet clusters; most large ones
-  have median peer RTTs of 14–38 ms. The data and the randomness are ready when the VC asks at 3 s. The VC signs for
-  up to 3 quorums (about 55 ms at the median), the partials take one hop (about 70 ms) and charon combines (about
-  9 ms), so a duty finishes about 0.15 s after it's due, against charon's 6.6 s deadline.
-  - If QBFT's first round times out, the duty decides about a second later, for BLS and PQ alike.
-- **At 1,000 validators on one node** (derived): about 31 duties a slot. That's about 1.7 s of CPU at the VC and
+- **At 12 s slots and 140 ms RTT** (*derived*): 140 ms is the slow tail of Obol's mainnet clusters; most large ones
+  have median peer RTTs of 14–38 ms. A duty finishes about 0.1 s after the VC asks:
+  - the VC signs (about 24 ms);
+  - the partials take one hop (about 70 ms);
+  - charon combines (about 10 ms).
+- **At 1,000 validators on one node** (*derived*): about 31 duties a slot. That's about 0.8 s of CPU at the VC and
   0.3 s in charon per 12 s slot, spread over cores.
 - **Memory and disk**, per 3-year key at 3-of-4. These are computed from the structure sizes in
   [costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md), not measured on a running node.
@@ -73,8 +86,7 @@ What runs on this branch today:
 
 **What remains:**
 - `charon run` wiring: the PQ scheduler, deadlines and broadcast. The duty path itself is built.
-- A multi-host devnet.
-- Every node on a real PQ validator client.
+- A multi-host devnet, over real links and against a real beacon node.
 - Proposals and PTC.
 - Round timers that scale with the slot, in case slots shorten.
 - Shapes beyond 3-of-4, which are limited by key generation's security bound, not by performance.
@@ -109,7 +121,7 @@ on ethresear.ch.
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (always, no flag: no Noise, no QUIC, no classical fallback). Released charon already negotiates X25519MLKEM768 on TCP and QUIC through Go's TLS defaults, with Noise as a fallback | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
-| Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process, with mock VCs or real `silver-vc --distributed` clients (`-pq-silver-vc`; one node so far, four on a host with more `/dev/shm`) |
+| Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process, with mock VCs or real `silver-vc --distributed` clients (`-pq-silver-vc`): all four nodes on Silver passed on a 6-core host (12-29), and at 12 s slots with mock VCs |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
 | Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
 | One deadline per duty; late signatures are never published | works |
@@ -124,7 +136,7 @@ on ethresear.ch.
 | Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, asking the beacon node per call (`NewPQBeaconDuties`) until the PQ scheduler exists |
 | Izar beacon API shapes: Silver's answers as fixtures (`testutil/beaconmock/testdata/izar`), `eth2util/pqapi` (validators by 40 B key or index, attester, proposer and PTC duties, the leanXMSS attestation submit; `Eth-Consensus-Version` from the spec), and the beaconmock's Izar routes and event stream (`WithIzarHTTP`) | works; tested against the fixtures, which host captures of a running node will confirm |
 | charon's startup against an Izar beacon node (`TestIzarStartup`): Heze and Izar in the fork schedule (`ForkAt`, `ConsensusVersion` "izar"; go-eth2-client objects stay Gloas-shaped), an active fork unknown to charon is an error, and the event subscription drops topics the beacon node refuses (Silver serves no `chain_reorg` or `block_gossip`) and keeps `head` mandatory | works against the fixtures and the Izar beaconmock; `charon run` itself isn't wired for PQ yet |
-| `charon run` wiring, a devnet | not yet; a real VC (Silver) runs against charon in the readiness test |
+| `charon run` wiring, a devnet | not yet; real VCs (Silver, on all four nodes) run against charon in the readiness test |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
 
@@ -140,22 +152,26 @@ Measured unless marked *derived*. Here, "one host" means one 12-core machine run
 |---|---|---|
 | VC request → combined signature | ~110 ms (p50) | readiness test, 3-of-4, 32 validators, 8 s slots, one host, 2026-12-21 ([readiness](pqdv-readiness.md#measured)) |
 | Combined signature, from slot start | 2.11 s p50, 3.22 s max; deadline 4.4 s | same run, including a mid-duty restart and an offline node |
-| Same, with a real `silver-vc` on node 0 | 2.10 s p50, 3.17 s max | readiness test with `-pq-silver-vc`, 2026-12-29 ([readiness](pqdv-readiness.md)) |
+| Same, with real `silver-vc` clients on all 4 nodes | 835 ms p50, 3.15 s p95, 3.20 s max; 0 VC duty failures | readiness test with `-pq-silver-vc -pq-silver-nodes=4`, AMD Ryzen 5 3600 (6 cores), 2026-12-29. Silver signs when the block arrives |
+| Same, with a real `silver-vc` on node 0 only | 2.12 s p50, 3.34 s max | same host and date (control) |
+| Combined signature from slot start, 12 s slots (mock VCs) | 3.10 s p50, 4.16 s p95, 4.26 s max; deadline 6.6 s. Decided 1.07 s p50, 4.03 s max | readiness test with `-pq-slot-duration=12s`, AMD Ryzen 5 3600, 2026-12-29 |
 | QBFT decision, from slot start | 739 ms p50 (head event at 667 ms) | readiness test, 2026-12-21 |
-| VC round 2, one quorum, with the durable leaf record | 18 ms p50, 46 ms p95, 81 ms max | tlxmss `signing_step_timings` (`cargo test --release --lib signing_step_timings -- --ignored --nocapture`), 3-of-4, 64 leaves, AMD Ryzen 5 3600 shared with other jobs, NVMe, 2026-12-29 |
-| charon combine from public data | 9 ms p50, 37 ms p95, 71 ms max | same |
+| VC round 2, first quorum, with the durable leaf record | 24.3 ms p50 (16–18 ms on quieter runs: 46 ms p95, 81 ms max) | tlxmss `signing_step_timings` (`cargo test --release --lib signing_step_timings -- --ignored --nocapture`), 3-of-4, 64 leaves, AMD Ryzen 5 3600 shared with other jobs, NVMe, 2026-12-29, medians of 3 runs |
+| Each further quorum at the same leaf | 0.15 ms p50 (no second leaf-record write) | same |
+| charon combine from public data | 10.5 ms p50 (8–9 ms on quieter runs: 37 ms p95, 71 ms max) | same |
 | Round-1 share; combining ρ | ~2 µs; ~1 µs | same |
-| Verify (leanVM verifier) | 28 µs | same |
+| Verify (leanVM verifier) | 0.04 ms (BLS: 1.16 ms) | same; BLS from charon's `tbls` (herumi) benchmark on the same CPU |
+| Hot path once the VC has the data, PQ DV against BLS DV | ~53 ms against ~22 ms at 35 ms RTT; ~105 ms against ~74 ms at 140 ms (*derived* from the rows above and one network hop) | [pqdv costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md#signing-in-a-slot) |
 | Partial, signature | 2,264 B each (BLS: 96 B) | leanVM bindings-v0.26.0 |
 | charon RAM per loaded key | ~29 MB for a 3-year key; ~6 MB planned | sizes of its tree levels, commitments and proof tree ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
 | Public cache on disk | 4,820 B per leaf: 80.6 MB for an 8-week devnet key, ~1.5 GB for a 3-year key | same |
 | Key generation traffic | 1.42 MB per leaf per operator at 3-of-4 | tlxmss bench ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
 | Key generation time, 3-year key | ~31 min at 1 Gbps and 3–15 ms RTT, ~1 h at 35 ms (*derived* from measured runs) | same |
 | PQ DKG of the test's 32 keys | 34 s | readiness test |
-| Duty at 12 s slots, 140 ms RTT, after its due time | ~0.15 s (*derived* from the rows above) | [above](#is-charon-ready-for-post-quantum-ethereum) |
+| Duty at 12 s slots, 140 ms RTT, after the VC asks | ~0.1 s (*derived* from the rows above) | [above](#is-charon-ready-for-post-quantum-ethereum) |
 
-Not yet measured: multiple hosts, real network links, a real beacon node, all four nodes on Silver, 12 s slots in the
-readiness test, mainnet-sized keys loaded in charon, and proposals.
+Not yet measured: multiple hosts, real network links, a real beacon node, all four nodes on Silver at 12 s slots,
+mainnet-sized keys loaded in charon, and proposals.
 
 ## Roadmap
 
