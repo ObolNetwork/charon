@@ -362,7 +362,7 @@ func infraDiskReadIOPSTest(ctx context.Context, conf *testInfraConfig) testResul
 		return failedTestResult(testRes, err)
 	}
 
-	diskReadIOPS, err := conf.DiskTestTool.ReadSpeed(ctx, testFilePath, conf.DiskIOBlockSizeKb)
+	diskReadIOPS, err := conf.DiskTestTool.ReadIOPS(ctx, testFilePath, conf.DiskIOBlockSizeKb)
 	if err != nil {
 		return failedTestResult(testRes, err)
 	}
