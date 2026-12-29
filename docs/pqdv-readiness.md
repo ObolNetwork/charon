@@ -138,6 +138,11 @@ silver-vc for a network directory, a slot and an object root.
 
 ## Measured
 
+**Without round 0** (design log 27; mock VCs, 8 s slots, 2026-12-29, the same scenario): passed. 48 of 48 combined at
+every node up for the duty; 0 duties missed for lack of a selection (the restarted node formed rho from the other
+nodes' COMMITs). Combined 2.103 s / 3.142 s / 3.242 s (p50/p95/max) against 4.4 s; decided 738 ms at p50. The VC duty
+failures are the 24 of the offline and restarting nodes, as before.
+
 At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 and 3. An AMD Ryzen 5 3600 (6 cores)
 gave the same numbers on 2026-12-29; 12 s slots are below.
 
