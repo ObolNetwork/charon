@@ -85,12 +85,14 @@ type PQReport struct {
 	// Served is when attestation_data with the Eth-DV-Selections header was served, Submitted when the partials
 	// were accepted.
 	Asked, Served, Submitted time.Duration
-	// Quorums is the number of quorums signed; JustInTime is true if the VC posted round 0 after the selection had
-	// no rho.
-	Quorums    int
-	JustInTime bool
-	Err        error
+	// Quorums is the number of quorums signed.
+	Quorums int
+	Err     error
 }
+
+// ErrNoSelection is a PQReport's error for a validator without a selection (no rho after charon's wait): the duty is
+// missed, and the VC signed and posted nothing for it.
+var ErrNoSelection = errors.New("no selection, duty missed")
 
 // PQPost is the outcome of one round-1 post of a PQ VC.
 type PQPost struct {
@@ -106,11 +108,12 @@ type PQPost struct {
 //   - at start, it posts the round-1 shares of its remaining duties of the current epoch, and of the next epoch if
 //     its post slot has passed;
 //   - at the post slot of every epoch, it fetches the next epoch's duties and posts their round-1 shares for rounds
-//     0..K to distributed_validator_selections, and gives each commitment proof of the reply to the signer;
+//     1..K to distributed_validator_selections, and gives each commitment proof of the reply to the signer;
 //   - for every duty, at the attestation due time it fetches attestation_data with the Eth-DV-Selections header,
-//     checks the header's signing root against the body, posts round 0 just in time for a selection without rho,
-//     runs round 2 for every listed quorum (refetching a missing commitment proof at most pqdv.ProofRefetchMax
-//     times) and submits the PQ partials to the attestation pool endpoint.
+//     checks the header's signing root against the body, and, for a validator with a selection (none means no rho:
+//     the duty is missed and nothing is signed), runs round 2 for every listed quorum (refetching a missing commitment
+//     proof at most pqdv.ProofRefetchMax times by posting the identical entry again) and submits the PQ partials to
+//     the attestation pool endpoint.
 func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 	if conf.PostSlot == 0 {
 		conf.PostSlot = conf.SlotsPerEpoch * 5 / 8
@@ -206,11 +209,12 @@ func (vc *pqVC) epochDuties(ctx context.Context, epoch uint64) ([]*eth2v1.Attest
 	return duties, nil
 }
 
-// entry returns the round-1 shares entry of a duty: round 0 alone, or rounds 0..K.
-func (vc *pqVC) entry(key PQKey, slot uint64, roundZeroOnly bool) (pqdv.SharesEntry, uint32, error) {
+// entry returns the round-1 shares entry of a duty: QBFT rounds 1..K, round r at index r-1. It is deterministic, so a
+// repeat is identical (the proof refetch).
+func (vc *pqVC) entry(key PQKey, slot uint64) (pqdv.SharesEntry, error) {
 	leaf, err := vc.conf.Layout.AttestationLeaf(slot / vc.conf.SlotsPerEpoch)
 	if err != nil {
-		return pqdv.SharesEntry{}, 0, err
+		return pqdv.SharesEntry{}, err
 	}
 
 	e := pqdv.SharesEntry{
@@ -220,12 +224,7 @@ func (vc *pqVC) entry(key PQKey, slot uint64, roundZeroOnly bool) (pqdv.SharesEn
 		LeafIndex:      strconv.FormatUint(uint64(leaf), 10),
 	}
 
-	rounds := vc.conf.Rounds
-	if roundZeroOnly {
-		rounds = 0
-	}
-
-	for r := 0; r <= rounds; r++ {
+	for r := 1; r <= vc.conf.Rounds; r++ {
 		mask := pqdv.Round1Context(key.Context, pqdv.DutyAttestation, slot, uint32(r))
 
 		var b []byte
@@ -233,7 +232,7 @@ func (vc *pqVC) entry(key PQKey, slot uint64, roundZeroOnly bool) (pqdv.SharesEn
 		for _, set := range pqdv.Quorums(vc.conf.Operators, vc.conf.Threshold, key.Signer.Index()) {
 			share, err := key.Signer.Round1Share(leaf, pqdv.Members(set), mask)
 			if err != nil {
-				return pqdv.SharesEntry{}, 0, err
+				return pqdv.SharesEntry{}, err
 			}
 
 			b = append(b, share[:]...)
@@ -242,7 +241,7 @@ func (vc *pqVC) entry(key PQKey, slot uint64, roundZeroOnly bool) (pqdv.SharesEn
 		e.RandomnessShares = append(e.RandomnessShares, "0x"+hex.EncodeToString(b))
 	}
 
-	return e, leaf, nil
+	return e, nil
 }
 
 // post posts the round-1 shares of the VC's duties of an epoch after the slot now, once per epoch.
@@ -278,7 +277,7 @@ func (vc *pqVC) post(ctx context.Context, epoch, now uint64) {
 			continue
 		}
 
-		e, _, err := vc.entry(key, uint64(duty.Slot), false)
+		e, err := vc.entry(key, uint64(duty.Slot))
 		if err != nil {
 			report.Err = err
 			return
@@ -505,30 +504,10 @@ func (vc *pqVC) sign(ctx context.Context, r *PQReport, data eth2p0.AttestationDa
 	key := vc.keys[r.Validator]
 	idx := strconv.FormatUint(uint64(r.Validator), 10)
 
+	// No selection, or one without rho: the duty is missed, and nothing is signed or posted.
 	sel, ok := sels[idx]
-	if !ok {
-		return nil, errors.New("no selection")
-	}
-
-	if sel.Rho == nil {
-		// A selection without rho: post round 0 just in time, then ask again.
-		r.JustInTime = true
-
-		e, _, err := vc.entry(key, r.Slot, true)
-		if err != nil {
-			return nil, err
-		}
-
-		_, _ = vc.postShares(ctx, []pqdv.SharesEntry{e})
-
-		_, _, again, err := vc.attestationData(ctx, r.Slot)
-		if err != nil {
-			return nil, err
-		}
-
-		if sel, ok = again[idx]; !ok || sel.Rho == nil {
-			return nil, errors.New("no rho")
-		}
+	if !ok || sel.Rho == nil {
+		return nil, ErrNoSelection
 	}
 
 	leaf, err := strconv.ParseUint(sel.Leaf, 10, 32)
@@ -608,7 +587,7 @@ func (vc *pqVC) sign(ctx context.Context, r *PQReport, data eth2p0.AttestationDa
 }
 
 // round2 returns the round-2 output of a quorum. Without a verified commitment it refetches the proof by posting the
-// duty's round-0 entry alone, at most pqdv.ProofRefetchMax times.
+// duty's entry again, identical, at most pqdv.ProofRefetchMax times.
 func (vc *pqVC) round2(ctx context.Context, key PQKey, slot uint64, leaf uint32, root [32]byte, set uint16, rho [pqdv.ShareSize]byte) ([]byte, error) {
 	for n := 0; ; n++ {
 		out, err := key.Signer.Round2Shares(leaf, pqdv.PadRoot(root), pqdv.Members(set), rho)
@@ -616,7 +595,7 @@ func (vc *pqVC) round2(ctx context.Context, key PQKey, slot uint64, leaf uint32,
 			return out, err
 		}
 
-		e, _, err := vc.entry(key, slot, true)
+		e, err := vc.entry(key, slot)
 		if err != nil {
 			return nil, err
 		}

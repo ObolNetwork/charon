@@ -796,7 +796,6 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	h.mu.Unlock()
 
 	consensus.RegisterPQHook(pqHook{Component: n.comp, h: h, idx: i, booted: n.booted, restarted: restarted})
-	pqdv.RegisterRound0P2P(hst, h.peerIDs, n.comp)
 	consensus.Subscribe(db.Store)
 	consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
 		h.evMu.Lock()
@@ -1281,11 +1280,18 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		t.Log(r)
 	}
 
-	var failed []string
+	var (
+		failed []string
+		missed int // VC reports without a selection (no rho after charon's wait): duties missed at that node.
+	)
 
 	for _, r := range h.vcReports {
 		if r.Err != nil && r.Slot >= first && r.Slot <= last {
 			failed = append(failed, fmt.Sprintf("slot %d val %d: %v", r.Slot, r.Validator, r.Err))
+
+			if errors.Is(r.Err, validatormock.ErrNoSelection) {
+				missed++
+			}
 		}
 	}
 
@@ -1297,7 +1303,7 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		"decided after round 1 (%d slots led by the offline node): %s",
 		pqStats(decideLat), pqStats(servedLat), pqStats(submitLat), pqStats(combLat), h.deadline(0).Sub(h.genesis),
 		offlineLed, pqStats(laterLat))
-	t.Logf("VC duty failures (down or fenced nodes only): %d", len(failed))
+	t.Logf("VC duty failures (down or fenced nodes only): %d, of which without a selection (no rho): %d", len(failed), missed)
 
 	for _, f := range failed {
 		t.Log("  " + f)
@@ -1329,7 +1335,7 @@ func (h *pqHarness) slotReports(slot uint64, idx eth2p0.ValidatorIndex) []string
 
 	for _, r := range h.vcReports {
 		if r.Slot == slot && r.Validator == idx {
-			resp = append(resp, fmt.Sprintf("{served %s submitted %s quorums %d jit %v err %v}", r.Served, r.Submitted, r.Quorums, r.JustInTime, r.Err))
+			resp = append(resp, fmt.Sprintf("{served %s submitted %s quorums %d err %v}", r.Served, r.Submitted, r.Quorums, r.Err))
 		}
 	}
 
