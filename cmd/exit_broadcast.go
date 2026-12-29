@@ -255,6 +255,12 @@ func fetchFullExit(ctx context.Context, exitFilePath string, config exitConfig, 
 }
 
 func broadcastExitsToBeacon(ctx context.Context, eth2Cl eth2wrap.Client, exits map[core.PubKey]eth2p0.SignedVoluntaryExit) error {
+	// Querying validators without any public key fetches the full beacon state.
+	if len(exits) == 0 {
+		log.Warn(ctx, "No full exits available, nothing to broadcast", nil)
+		return nil
+	}
+
 	blsKeys := []eth2p0.BLSPubKey{}
 
 	for key := range exits {
