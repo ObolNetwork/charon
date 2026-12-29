@@ -1,5 +1,5 @@
 > [!NOTE]
-> **Branch `oisin/pqdv`: experimental post-quantum distributed validators.** See [docs/pqdv.md](docs/pqdv.md) for what this branch does and its status. Research code, not for real funds.
+> **Branch `oisin/pqdv`: charon for post-quantum Ethereum.** Threshold leanXMSS keys from a dealerless ceremony, signing within the slot with round 1 on QBFT COMMIT, and a real PQ validator client attesting through charon in the readiness test. [docs/pqdv.md](docs/pqdv.md) answers "is charon ready for post-quantum Ethereum?", with measured performance. Research code, not audited, not for real funds.
 
 <div align="center"><img src="./docs/images/charonlogo.svg" /></div>
 <h1 align="center">Charon<br/>The Distributed Validator middleware client</h1>

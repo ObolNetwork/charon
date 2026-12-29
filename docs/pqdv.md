@@ -1,11 +1,72 @@
 # Post-quantum distributed validators (branch `oisin/pqdv`)
 
-This branch is an experimental proof of concept: charon as a distributed validator middleware for **leanXMSS**, the
-hash-based signature planned for post-quantum Ethereum. Four operators jointly produce a **standard leanXMSS
+This branch makes charon a distributed validator middleware for **leanXMSS**, the hash-based signature of
+post-quantum Ethereum (Izar). Four operators jointly produce a **standard leanXMSS
 signature**, which the unmodified verifier accepts. Each validator client holds one key share. charon combines only
 public data and never holds a share at runtime.
 
 It is research code with no security audit. Don't use it with real funds.
+
+## Is charon ready for post-quantum Ethereum?
+
+Yes: distributed validators carry over, and charon's duty path already runs with leanXMSS. The shape doesn't change.
+QBFT agrees on the duty data as it does for BLS. Each operator's validator client holds one key share. charon combines
+the partials into one standard leanXMSS signature, which clients verify like a solo validator's.
+
+What runs on this branch today:
+- **Keys without a dealer.** `charon alpha pq dkg` makes threshold leanXMSS keys over charon's own p2p. Every link
+  uses hybrid post-quantum TLS (X25519MLKEM768).
+- **Signing within the slot.** Round 1 of the two-round PRAWNS scheme rides on the QBFT COMMIT messages, so a PQ duty
+  needs one partial-signature exchange after agreement, as a BLS duty does.
+- **A real PQ validator client.** `silver-vc --distributed`, on our fork of Silver (an Izar client), attests through
+  charon's validator API in the [readiness test](pqdv-readiness.md). charon and Silver compute the same signing roots.
+- **Faults.** In the same test, a node restarting mid-duty and a node offline for an epoch cost no attestation, and
+  no leaf is opened for two roots.
+- **Around the duties:**
+  - registration and deposit tooling for EIP-8483 and Izar;
+  - the signer interface, proposed upstream as
+    [remote-signing-api#40](https://github.com/ethereum/remote-signing-api/pull/40) and
+    [keymanager-APIs#101](https://github.com/ethereum/keymanager-APIs/pull/101).
+
+**Performance fits the slot.** Sources are in [Measured performance](#measured-performance).
+- **Measured end to end:** in the readiness test (3-of-4, 32 validators, 8 s slots, one host), the combined signature
+  lands about 110 ms after the VC asks for attestation data. At worst, with a node offline, it lands 3.22 s into the
+  slot, against the 4.4 s deadline (55% of the slot).
+- **CPU per signature:**
+  - about 18 ms for a validator client to sign for one quorum (median, with its durable leaf record; 46 ms at p95);
+  - about 9 ms for charon to combine (median; 37 ms at p95);
+  - 28 µs to verify.
+  - Measured on a desktop 6-core CPU.
+- **Bandwidth:** a partial is 2,264 B, against 96 B for BLS. That's about 2.2 KB to each peer per duty.
+- **The work is bounded.** Izar caps the attesting set at 8,192 validators an epoch, so the whole network makes about
+  256 attestations a slot, and a node signs for each of its validators at most once an epoch.
+- **At 12 s slots and 140 ms RTT** (derived): 140 ms is the slow tail of Obol's mainnet clusters; most large ones
+  have median peer RTTs of 14–38 ms. The data and the randomness are ready when the VC asks at 3 s. The VC signs for
+  up to 3 quorums (about 55 ms at the median), the partials take one hop (about 70 ms) and charon combines (about
+  9 ms), so a duty finishes about 0.15 s after it's due, against charon's 6.6 s deadline.
+  - If QBFT's first round times out, the duty decides about a second later, for BLS and PQ alike.
+- **At 1,000 validators on one node** (derived): about 31 duties a slot. That's about 1.7 s of CPU at the VC and
+  0.3 s in charon per 12 s slot, spread over cores.
+- **Memory and disk:**
+  - charon keeps about 29 MB of RAM per loaded 3-year key;
+  - it reads that key's 1.5 GB public cache from disk in order, 4.8 KB per epoch;
+  - planned: memory-mapping the tree levels brings RAM to about 6 MB per key
+    ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)).
+
+**The heavy cost is key generation,** once per key and before the key signs anything. A 3-year key sends about
+440 GB per operator at 3-of-4, roughly 31 minutes at 1 Gbps on low-latency links. Three things cut it:
+- shorter key lifetimes;
+- consolidation entries, so one key covers many validators of one withdrawal address;
+- key rotation (EIP-8581, Draft).
+
+**What remains:**
+- `charon run` wiring: the PQ scheduler, deadlines and broadcast. The duty path itself is built.
+- A multi-host devnet.
+- Every node on a real PQ validator client.
+- Proposals and PTC.
+- Round timers that scale with the slot, in case slots shorten.
+- Shapes beyond 3-of-4, which are limited by key generation's security bound, not by performance.
+- A security audit.
 
 ## How it works
 
@@ -36,7 +97,7 @@ on ethresear.ch.
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (always, no flag: no Noise, no QUIC, no classical fallback). Released charon already negotiates X25519MLKEM768 on TCP and QUIC through Go's TLS defaults, with Noise as a fallback | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
-| Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process with mock VCs |
+| Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process, with mock VCs or real `silver-vc --distributed` clients (`-pq-silver-vc`; one node so far, four on a host with more `/dev/shm`) |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
 | Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
 | One deadline per duty; late signatures are never published | works |
@@ -51,11 +112,38 @@ on ethresear.ch.
 | Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, asking the beacon node per call (`NewPQBeaconDuties`) until the PQ scheduler exists |
 | Izar beacon API shapes: Silver's answers as fixtures (`testutil/beaconmock/testdata/izar`), `eth2util/pqapi` (validators by 40 B key or index, attester, proposer and PTC duties, the leanXMSS attestation submit; `Eth-Consensus-Version` from the spec), and the beaconmock's Izar routes and event stream (`WithIzarHTTP`) | works; tested against the fixtures, which host captures of a running node will confirm |
 | charon's startup against an Izar beacon node (`TestIzarStartup`): Heze and Izar in the fork schedule (`ForkAt`, `ConsensusVersion` "izar"; go-eth2-client objects stay Gloas-shaped), an active fork unknown to charon is an error, and the event subscription drops topics the beacon node refuses (Silver serves no `chain_reorg` or `block_gossip`) and keeps `head` mandatory | works against the fixtures and the Izar beaconmock; `charon run` itself isn't wired for PQ yet |
-| `charon run` wiring, a real VC, a devnet | not yet |
+| `charon run` wiring, a devnet | not yet; a real VC (Silver) runs against charon in the readiness test |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
 
-The supported shapes are 3-of-4 (one fault) and 2-of-3 (testing). 5-of-7 is refused.
+The supported shapes are 3-of-4 (one fault) and 2-of-3 (testing). 5-of-7 is refused for now. The limit is key
+generation's security: with 3 corrupt operators of 7, one signing term's holders can all be corrupt. Signing cost
+barely grows with n, since QBFT is the same as for BLS and charon combines t partials.
+
+## Measured performance
+
+Measured unless marked *derived*. Here, "one host" means one 12-core machine running every node in process.
+
+| What | Number | How and where |
+|---|---|---|
+| VC request → combined signature | ~110 ms (p50) | readiness test, 3-of-4, 32 validators, 8 s slots, one host, 2026-12-21 ([readiness](pqdv-readiness.md#measured)) |
+| Combined signature, from slot start | 2.11 s p50, 3.22 s max; deadline 4.4 s | same run, including a mid-duty restart and an offline node |
+| Same, with a real `silver-vc` on node 0 | 2.10 s p50, 3.17 s max | readiness test with `-pq-silver-vc`, 2026-12-29 ([readiness](pqdv-readiness.md)) |
+| QBFT decision, from slot start | 739 ms p50 (head event at 667 ms) | readiness test, 2026-12-21 |
+| VC round 2, one quorum, with the durable leaf record | 18 ms p50, 46 ms p95, 81 ms max | tlxmss `signing_step_timings` (`cargo test --release --lib signing_step_timings -- --ignored --nocapture`), 3-of-4, 64 leaves, AMD Ryzen 5 3600 shared with other jobs, NVMe, 2026-12-29 |
+| charon combine from public data | 9 ms p50, 37 ms p95, 71 ms max | same |
+| Round-1 share; combining ρ | ~2 µs; ~1 µs | same |
+| Verify (leanVM verifier) | 28 µs | same |
+| Partial, signature | 2,264 B each (BLS: 96 B) | leanVM bindings-v0.26.0 |
+| charon RAM per loaded key | ~29 MB for a 3-year key; ~6 MB planned | sizes of its tree levels, commitments and proof tree ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
+| Public cache on disk | 4,820 B per leaf: 80.6 MB for an 8-week devnet key, ~1.5 GB for a 3-year key | same |
+| Key generation traffic | 1.42 MB per leaf per operator at 3-of-4 | tlxmss bench ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
+| Key generation time, 3-year key | ~31 min at 1 Gbps and 3–15 ms RTT, ~1 h at 35 ms (*derived* from measured runs) | same |
+| PQ DKG of the test's 32 keys | 34 s | readiness test |
+| Duty at 12 s slots, 140 ms RTT, after its due time | ~0.15 s (*derived* from the rows above) | [above](#is-charon-ready-for-post-quantum-ethereum) |
+
+Not yet measured: multiple hosts, real network links, a real beacon node, all four nodes on Silver, 12 s slots in the
+readiness test, mainnet-sized keys loaded in charon, and proposals.
 
 ## Roadmap
 
@@ -87,7 +175,7 @@ this order:
    ethereum/lean-xmss and of the EIP-8483 contracts of sys-asm#62 (merged at f5e68060). The key is `P ‖ root`, the
    leaf index is 4 bytes big-endian at the start of the signature, the signed context is `leanXMSS:160-v1`, and the
    cache's parameter set is `leanXMSS:160-v1:h32w4T160` (cache header `105 + 16r` bytes), so a cache of the 0.24
-   format is refused. Sizes are those of 0.24. Registration tooling passes a signature through as produced. The formats stay v0,
+   format is refused. Sizes are unchanged since 0.24. Registration tooling passes a signature through as produced. The formats stay v0,
    without migrations, until a key runs on a public devnet; a later pin changes them again.
 3. **The fork's types and duties in charon:** blocks, attestations and PTC with XMSS signatures; a scheduler that
    follows the attesting set; round timers checked against the new slot timing.
