@@ -154,3 +154,18 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
         duties yet. A VC would otherwise try to sign a block with its share. This isn't the final shape.
     - A `PQDutySource` behind the routes asks the beacon node on every call for now. The PQ scheduler will answer from
       its own view instead.
+22. **Heze and Izar are in charon's fork schedule.** go-eth2-client has no data version for them.
+    - `ForkAt` and `ConsensusVersion` name the fork of an epoch: "izar" goes in `Eth-Consensus-Version`, as Silver
+      sends and expects it.
+    - `DataVersion` stays the version of go-eth2-client objects, so Heze and Izar epochs report Gloas. A PQ attestation
+      duty carries unversioned attestation data, so it needs no version of its own.
+    - An unknown fork is an error once it's active, since charon would run on wrong rules. Before activation it stays
+      the fork readiness warning, so operators can upgrade in time rather than have charon refuse to start weeks
+      early.
+23. **Event topics beyond `head` are best-effort.** Silver refuses a whole subscription for one topic it doesn't serve
+    (`chain_reorg`), and charon's scheduler and fetcher feed from that stream.
+    - On a 400, charon probes `head` with each optional topic once, then resubscribes in one stream to the topics the
+      node serves. One stream keeps gossip, block and head events in order, which the block timing metrics need.
+    - A node that refuses `head` is an error.
+    - The narrowed set holds until restart. Without `chain_reorg`, charon learns of reorgs only from head events'
+      dependent roots, which it already checks.
