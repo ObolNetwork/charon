@@ -90,7 +90,7 @@ func TestDKG(t *testing.T) {
 		version        string // Defaults to latest if empty
 		depositAmounts []eth2p0.Gwei
 		builderURLs    []string
-		keymanager     bool
+		keymanager     string // Keymanager import status of the keystores, no keymanager if empty
 		publish        bool
 	}{
 		{
@@ -126,7 +126,12 @@ func TestDKG(t *testing.T) {
 		{
 			name:       "dkg with keymanager",
 			dkgAlgo:    "frost",
-			keymanager: true,
+			keymanager: "imported",
+		},
+		{
+			name:       "dkg with failing keymanager",
+			dkgAlgo:    "frost",
+			keymanager: "error",
 		},
 		{
 			name:    "dkg with lockfile publish",
@@ -166,10 +171,15 @@ func TestDKG(t *testing.T) {
 
 			testDKG(t, lock.Definition, dir, keys, test.keymanager, test.publish, nil)
 
-			if !test.keymanager {
+			// Key shares are saved to disk unless the keymanager imported them.
+			if test.keymanager != "imported" {
 				verifyDKGResults(t, lock.Definition, dir)
 			} else {
 				verifyProposerConfigs(t, dir, len(lock.Operators))
+
+				for i := range lock.Operators {
+					require.NoDirExists(t, path.Join(dir, fmt.Sprintf("node%d", i), "validator_keys"))
+				}
 			}
 		})
 	}
@@ -204,7 +214,7 @@ func TestAppendDKG(t *testing.T) {
 	require.NoError(t, lock.Definition.VerifyHashes())
 	require.NoError(t, lock.Definition.VerifySignatures(eth1))
 
-	testDKG(t, lock.Definition, srcDir, keys, false, false, nil)
+	testDKG(t, lock.Definition, srcDir, keys, "", false, nil)
 	verifyDKGResults(t, lock.Definition, srcDir)
 
 	dstDir := t.TempDir()
@@ -273,7 +283,7 @@ func TestAppendDKG(t *testing.T) {
 		}
 	}
 
-	testDKG(t, lock.Definition, dstDir, keys, false, false, appendConfigs)
+	testDKG(t, lock.Definition, dstDir, keys, "", false, appendConfigs)
 
 	totalVals := vals + addVals
 	secretShares := make([][]tbls.PrivateKey, totalVals)
@@ -325,7 +335,7 @@ func TestAppendDKG(t *testing.T) {
 	}
 }
 
-func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.PrivateKey, keymanager bool, publish bool, addConfig []dkg.AppendConfig) {
+func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.PrivateKey, keymanager string, publish bool, addConfig []dkg.AppendConfig) {
 	t.Helper()
 
 	require.NoError(t, def.VerifySignatures(nil))
@@ -359,13 +369,15 @@ func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.Pri
 
 	allReceivedKeystores := make(chan struct{}) // Receives struct{} for each `numNodes` keystore intercepted by the keymanager server
 
-	if keymanager {
+	if keymanager != "" {
 		const testAuthToken = "test-auth-token"
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			bearerAuthToken := strings.Split(r.Header.Get("Authorization"), " ")
 			require.Equal(t, bearerAuthToken[0], "Bearer")
 			require.Equal(t, bearerAuthToken[1], testAuthToken)
+
+			testutil.WriteKeymanagerImportResp(t, w, r, keymanager)
 
 			go func() {
 				allReceivedKeystores <- struct{}{}
@@ -425,7 +437,13 @@ func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.Pri
 	// Wait until complete
 	err := eg.Wait()
 	testutil.SkipIfBindErr(t, err)
-	testutil.RequireNoError(t, err)
+
+	if keymanager == "error" {
+		// The nodes complete the ceremony before returning the import error.
+		require.ErrorContains(t, err, "import keyshares to keymanager")
+	} else {
+		testutil.RequireNoError(t, err)
+	}
 
 	// check that the privkey lock file has NOT been deleted in all nodes at the end of dkg
 	for i := range len(def.Operators) {
@@ -435,7 +453,7 @@ func testDKG(t *testing.T, def cluster.Definition, dir string, p2pKeys []*k1.Pri
 		require.NoError(t, openErr)
 	}
 
-	if keymanager {
+	if keymanager != "" {
 		// Wait until all keystores are received by the keymanager server
 		expectedReceives := len(def.Operators)
 		for expectedReceives > 0 {
@@ -905,7 +923,7 @@ func TestZipped(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, vals, nodes, nodes, seed, random)
 
 	dkgDir := t.TempDir()
-	testDKG(t, lock.Definition, dkgDir, keys, false, false, nil)
+	testDKG(t, lock.Definition, dkgDir, keys, "", false, nil)
 
 	// Test bundling only for the first node
 	nodeDir := path.Join(dkgDir, "node0")

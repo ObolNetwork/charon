@@ -3,7 +3,9 @@
 package testutil
 
 import (
+	"encoding/json"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -54,4 +56,25 @@ func GetFreePort(t *testing.T) int {
 	port := l.Addr().(*net.TCPAddr).Port
 
 	return port
+}
+
+// WriteKeymanagerImportResp writes a keymanager API import keystores response, reporting the status for each keystore in the request.
+func WriteKeymanagerImportResp(t *testing.T, w http.ResponseWriter, r *http.Request, status string) {
+	t.Helper()
+
+	var req struct {
+		Keystores []string `json:"keystores"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+	type result struct {
+		Status string `json:"status"`
+	}
+
+	results := make([]result, len(req.Keystores))
+	for i := range results {
+		results[i].Status = status
+	}
+
+	require.NoError(t, json.NewEncoder(w).Encode(map[string][]result{"data": results}))
 }
