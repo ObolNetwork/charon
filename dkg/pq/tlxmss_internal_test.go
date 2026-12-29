@@ -69,7 +69,7 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 
 	dirs := runCluster(t, lock.Definition, keys, nil, func(_ int, conf *Config) {
 		conf.Layout = dvlayout.GasperV0
-		conf.AnchorEpoch = 100
+		conf.AnchorEpoch, conf.AnchorEpochSet = 100, true
 		conf.StartEpoch = 102
 		conf.LifetimeEpochs = 8
 		conf.ClassLeaves = 1

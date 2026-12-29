@@ -35,6 +35,9 @@ type Network struct {
 	// GloasHardForkTimestamp represents the wall-clock time at which the gloas hard fork
 	// activates on the network, in unix seconds. Zero when the fork is not scheduled.
 	GloasHardForkTimestamp int64
+	// PQForkEpoch is the epoch of the network's post-quantum fork (Izar), the anchor epoch of every PQ leaf layout on
+	// the network. Nil until the network schedules it.
+	PQForkEpoch *uint64
 }
 
 // IsNonZero checks if each field in this struct is not equal to its zero value.
@@ -221,6 +224,17 @@ func NetworkToSlotDuration(name string) (uint64, error) {
 	}
 
 	return network.SlotDuration, nil
+}
+
+// ForkVersionToPQForkEpoch returns the post-quantum fork epoch of the network of the fork version, and false when the
+// network is unknown or hasn't scheduled the fork.
+func ForkVersionToPQForkEpoch(forkVersion []byte) (uint64, bool) {
+	network, err := networkFromForkVersion(fmt.Sprintf("%#x", forkVersion))
+	if err != nil || network.PQForkEpoch == nil {
+		return 0, false
+	}
+
+	return *network.PQForkEpoch, true
 }
 
 func ForkVersionToGenesisTime(forkVersion []byte) (time.Time, error) {

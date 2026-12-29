@@ -34,7 +34,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 	// 1. Dealer keys with no deposit binding.
 	stdout, code, err := runCLI(t, "create", "cluster", "--pq", "--dealer", "--pq-no-deposit", "--nodes", "4", "--threshold", "3",
 		"--num-validators", "2", "--network", "hoodi", "--insecure-keys", "--cluster-dir", dir,
-		"--pq-layout", "orbit-v0", "--pq-role", "core", "--pq-anchor-epoch", "100", "--pq-start-epoch", "102",
+		"--pq-layout", "orbit-v0", "--pq-role", "core", "--pq-fork-epoch", "100", "--pq-start-epoch", "102",
 		"--pq-lifetime-epochs", "8", "--pq-class-leaves", "1", "--pq-vrf-slots", "16")
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)
@@ -195,7 +195,7 @@ func TestPQDealerWithDepositPQ(t *testing.T) {
 	stdout, code, err := runCLI(t, "create", "cluster", "--pq", "--dealer", "--pq-enable-dormant-one-offs", "--pq-deposit-contract", dealerContract,
 		"--pq-sweep-threshold", "32", "--withdrawal-addresses", dealerWithdrawalA, "--nodes", "3", "--num-validators", "1",
 		"--network", "hoodi", "--insecure-keys", "--cluster-dir", dir, "--pq-layout", "orbit-v0", "--pq-role", "core",
-		"--pq-anchor-epoch", "100", "--pq-start-epoch", "102", "--pq-lifetime-epochs", "8", "--pq-class-leaves", "1",
+		"--pq-fork-epoch", "100", "--pq-start-epoch", "102", "--pq-lifetime-epochs", "8", "--pq-class-leaves", "1",
 		"--pq-vrf-slots", "16")
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)

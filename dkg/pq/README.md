@@ -49,7 +49,9 @@ or `--pq-layout orbit-v0 --pq-role core|orbit` (Izar, consensus-specs v1.7.3) it
   `ceil(lifetime_epochs × 2^14 / 246,544)`, at least 256 and at most 2^16. That is 16,384 for 3 years and 1,024 for the
   devnet lifetime, the same margin at the same validator count.
 
-`--pq-anchor-epoch` is the PQ fork epoch of the network. `--pq-lifetime-epochs` defaults to 246,544 epochs (about 3
+The anchor epoch is the network's PQ fork epoch. It comes from charon's network table once a network schedules
+its PQ fork, and is otherwise required as `--pq-fork-epoch` with `--pq-layout`. There is no default, and a value that
+differs from the table is refused. `--pq-lifetime-epochs` defaults to 246,544 epochs (about 3
 years); `--pq-devnet-lifetime` sets 12,600 (about 8 weeks). The lock records the ranges (`leaves`), the `layout`, the
 `role` and the `anchor_epoch`.
 

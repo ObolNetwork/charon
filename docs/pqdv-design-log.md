@@ -169,3 +169,13 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - A node that refuses `head` is an error.
     - The narrowed set holds until restart. Without `chain_reorg`, charon learns of reorgs only from head events'
       dependent roots, which it already checks.
+24. **The layout's anchor epoch is the network's PQ fork epoch, never defaulted.** Validator clients pin a key from
+    its keystore and take the anchor from their chain config (Silver: the Izar fork epoch). So a key made with any
+    other anchor can't sign: the VC refuses every selection charon sends it.
+    - `charon alpha pq dkg` and `create cluster --pq --dealer` take the anchor from charon's network table
+      (`eth2util.Network.PQForkEpoch`). No public network has scheduled its PQ fork yet, so for now the anchor is
+      required as `--pq-fork-epoch`, renamed from the old free `--pq-anchor-epoch` with its default 0.
+    - A given value that differs from the table is refused. Zero is valid: devnets put Izar at genesis.
+    - The keystore gets no layout fields for it (lead, 12-29).
+    - `charon alpha test registration`'s bench keys keep anchor 0. They're throwaway keys that are timed, never
+      signed with.

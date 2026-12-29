@@ -152,13 +152,16 @@ X25519MLKEM768, which the ceremony requires, is a no-go. It exits with an error 
 	return cmd
 }
 
+// pqForkEpochFlag names the network's post-quantum fork epoch, the anchor epoch of the PQ leaf layouts.
+const pqForkEpochFlag = "pq-fork-epoch"
+
 // bindPQKeyFlags binds the flags of the PQ keys' leaves and layout, shared by charon alpha pq dkg and charon create
 // cluster --pq --dealer.
 func bindPQKeyFlags(flags *pflag.FlagSet, config *pq.Config, role *string, devnet *bool) {
 	flags.Uint32Var(&config.Leaves, "pq-leaves", 1024, "One-time keys (signatures) per validator key, a power of two: the leaves 0..pq-leaves-1. Ignored with --pq-layout.")
 	flags.StringVar(&config.Layout, "pq-layout", "", "Leaf layout of the keys: empty for the first --pq-leaves leaves, gasper-v0 (consensus-specs pq: one-off leaves, the attestation leaves of --pq-lifetime-epochs epochs and --pq-class-leaves leaves per class: proposer, preferences, PTC, aggregate) or orbit-v0 (Izar at consensus-specs v1.7.3, with --pq-role: the same attestation window for both roles, signed only when selected, and no aggregate class).")
 	flags.StringVar(role, "pq-role", "", "Attesting role of the validators under --pq-layout orbit-v0 when the keys are made: core or orbit. Both get the epoch-indexed attestation window, so a validator promoted or demoted keeps signing. Empty for gasper-v0.")
-	flags.Uint64Var(&config.AnchorEpoch, "pq-anchor-epoch", 0, "Anchor epoch of the leaf layout: the PQ fork epoch of the network. All clusters of a network use the same value.")
+	flags.Uint64Var(&config.AnchorEpoch, pqForkEpochFlag, 0, "The network's post-quantum (Izar) fork epoch, the anchor of the leaf layout. Required with --pq-layout unless charon knows the network's fork epoch, and refused if it differs from it. Validator clients take it from their chain config, so keys made with another value can't sign.")
 	flags.Uint64Var(&config.StartEpoch, "pq-start-epoch", 0, "First epoch of the key's attestation window; 0 uses the epoch of the definition timestamp (at least the anchor epoch).")
 	flags.Uint64Var(&config.LifetimeEpochs, "pq-lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Epochs of the key's attestation window; 246544 is about three years.")
 	flags.BoolVar(devnet, "pq-devnet-lifetime", false, "Use the devnet key lifetime of 12600 epochs (about 8 weeks) instead of --pq-lifetime-epochs.")
@@ -179,6 +182,7 @@ func applyPQKeyFlags(cmd *cobra.Command, config *pq.Config, role string, devnet 
 	}
 
 	config.Role = dvlayout.Role(role)
+	config.AnchorEpochSet = cmd.Flags().Changed(pqForkEpochFlag)
 
 	return nil
 }

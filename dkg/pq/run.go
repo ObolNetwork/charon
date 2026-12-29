@@ -74,6 +74,11 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
+	conf, err = resolveAnchor(conf, def)
+	if err != nil {
+		return err
+	}
+
 	conf.ranges, err = keyRanges(conf, def)
 	if err != nil {
 		return err

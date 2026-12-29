@@ -49,8 +49,10 @@ type Config struct {
 	Layout string
 	// Role is the attesting role of the validators under orbit-v0: dvlayout.RoleCore or dvlayout.RoleOrbit.
 	Role dvlayout.Role
-	// AnchorEpoch is the anchor epoch of the layout (the PQ fork epoch of the network).
+	// AnchorEpoch is the anchor epoch of the layout: the network's PQ fork epoch (resolveAnchor).
 	AnchorEpoch uint64
+	// AnchorEpochSet is whether AnchorEpoch was given (--pq-fork-epoch). Zero is a valid epoch (a PQ fork at genesis).
+	AnchorEpochSet bool
 	// StartEpoch is the first epoch of the key's attestation window; 0 derives it from the definition timestamp.
 	StartEpoch uint64
 	// LifetimeEpochs is the number of epochs of the key's attestation window: dvlayout.MainnetLifetimeEpochs (about 3
@@ -102,6 +104,33 @@ type TestConfig struct {
 	BatchSize int
 	// engine overrides the tlxmss engine.
 	engine engine
+}
+
+// resolveAnchor returns conf with the anchor epoch of its layout: the PQ fork epoch of the definition's network. A
+// VC derives a key's leaves from its own chain's PQ fork epoch, so a key made with another anchor can never sign: the
+// anchor is never defaulted. It comes from charon's network table when the network has scheduled its PQ fork, and
+// must otherwise be given (--pq-fork-epoch). A given value that differs from the table is refused.
+func resolveAnchor(conf Config, def cluster.Definition) (Config, error) {
+	if conf.Layout == "" {
+		return conf, nil
+	}
+
+	known, ok := eth2util.ForkVersionToPQForkEpoch(def.ForkVersion)
+
+	switch {
+	case ok && conf.AnchorEpochSet && conf.AnchorEpoch != known:
+		return Config{}, errors.New("--pq-fork-epoch differs from the network's post-quantum fork epoch",
+			z.U64("given", conf.AnchorEpoch), z.U64("network", known))
+	case ok:
+		conf.AnchorEpoch = known
+	case !conf.AnchorEpochSet:
+		return Config{}, errors.New("give --pq-fork-epoch, the network's post-quantum (Izar) fork epoch: charon doesn't " +
+			"know it for this network, and keys made with another anchor epoch than the validator clients' can't sign")
+	default:
+		// The given anchor, for a network whose PQ fork epoch charon doesn't know.
+	}
+
+	return conf, nil
 }
 
 // keyRanges returns the leaf ranges of the keys of the ceremony: the first Leaves leaves, or the layout's ranges of the

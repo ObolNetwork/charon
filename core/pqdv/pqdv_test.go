@@ -160,6 +160,7 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 			Log:              log.DefaultConfig(),
 			Layout:           dvlayout.GasperV0,
 			AnchorEpoch:      anchorEpoch,
+			AnchorEpochSet:   true,
 			StartEpoch:       anchorEpoch,
 			LifetimeEpochs:   lifetime,
 			ClassLeaves:      1,

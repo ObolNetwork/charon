@@ -268,6 +268,7 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) [][]
 			Layout:           dvlayout.OrbitV0,
 			Role:             dvlayout.RoleCore,
 			AnchorEpoch:      pqAnchorEpoch,
+			AnchorEpochSet:   true,
 			StartEpoch:       pqAnchorEpoch,
 			LifetimeEpochs:   pqLifetime,
 			ClassLeaves:      1,

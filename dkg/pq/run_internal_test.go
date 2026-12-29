@@ -34,6 +34,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
 	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
+	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -104,6 +105,47 @@ func TestValidateFlags(t *testing.T) {
 	bad = layout
 	bad.Layout = "dv-v1"
 	require.ErrorContains(t, validateFlags(bad), "unknown leaf layout")
+}
+
+func TestResolveAnchor(t *testing.T) {
+	unknown := cluster.Definition{ForkVersion: []byte{0xde, 0xad, 0x00, 0x01}}
+	orbit := Config{Layout: "orbit-v0", Role: dvlayout.RoleCore}
+
+	// Without a layout there is no anchor.
+	conf, err := resolveAnchor(Config{Leaves: 16}, unknown)
+	require.NoError(t, err)
+	require.Zero(t, conf.AnchorEpoch)
+
+	// An unknown fork epoch is never defaulted, not even to 0.
+	_, err = resolveAnchor(orbit, unknown)
+	require.ErrorContains(t, err, "give --pq-fork-epoch")
+
+	given := orbit
+	given.AnchorEpoch, given.AnchorEpochSet = 0, true
+	conf, err = resolveAnchor(given, unknown)
+	require.NoError(t, err)
+	require.Zero(t, conf.AnchorEpoch)
+
+	// A network that has scheduled its PQ fork gives the anchor, and a different given value is refused.
+	epoch := uint64(4242)
+	eth2util.AddTestNetwork(eth2util.Network{
+		ChainID: 0x9a9a, Name: "pq-anchor-test", GenesisForkVersionHex: "0x9a9a0001", GenesisTimestamp: 1, PQForkEpoch: &epoch,
+	})
+
+	known := cluster.Definition{ForkVersion: []byte{0x9a, 0x9a, 0x00, 0x01}}
+
+	conf, err = resolveAnchor(orbit, known)
+	require.NoError(t, err)
+	require.Equal(t, epoch, conf.AnchorEpoch)
+
+	given.AnchorEpoch = epoch
+	conf, err = resolveAnchor(given, known)
+	require.NoError(t, err)
+	require.Equal(t, epoch, conf.AnchorEpoch)
+
+	given.AnchorEpoch = epoch + 1
+	_, err = resolveAnchor(given, known)
+	require.ErrorContains(t, err, "differs from the network's post-quantum fork epoch")
 }
 
 func TestKeyRanges(t *testing.T) {
@@ -912,6 +954,7 @@ func TestRunFakeEngineOneOffs(t *testing.T) {
 
 	dirs := runCluster(t, lock.Definition, keys, fakeEngine{frames: 10}, func(_ int, conf *Config) {
 		conf.Layout = dvlayout.GasperV0
+		conf.AnchorEpochSet = true // Anchor epoch 0, a PQ fork at genesis.
 		conf.LifetimeEpochs = 4
 		conf.ClassLeaves = 1
 	})

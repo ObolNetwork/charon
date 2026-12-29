@@ -79,6 +79,11 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		return Lock{}, errors.New("no validators to deal")
 	}
 
+	conf, err := resolveAnchor(conf, def)
+	if err != nil {
+		return Lock{}, err
+	}
+
 	ranges, err := keyRanges(conf, def)
 	if err != nil {
 		return Lock{}, err
