@@ -85,13 +85,19 @@ func (s *attestationStore) NewAttestationData(ctx context.Context, slot eth2p0.S
 // newAttestationData returns a deterministic attestation data that should pass superficial validation.
 // NOTE: This can be made more non-deterministic, to be more aligned with real world data.
 func newAttestationData(epoch eth2p0.Epoch, slot eth2p0.Slot, index eth2p0.CommitteeIndex) *eth2p0.AttestationData {
+	// The previous epoch is the source; in epoch 0 it is the genesis checkpoint, epoch 0.
+	source := epoch
+	if source > 0 {
+		source--
+	}
+
 	return &eth2p0.AttestationData{
 		Slot:            slot,
 		Index:           index,
 		BeaconBlockRoot: mustRoot(uint64(slot)),
 		Source: &eth2p0.Checkpoint{
-			Epoch: epoch - 1,
-			Root:  mustRoot(uint64(epoch - 1)),
+			Epoch: source,
+			Root:  mustRoot(uint64(source)),
 		},
 		Target: &eth2p0.Checkpoint{
 			Epoch: epoch,
