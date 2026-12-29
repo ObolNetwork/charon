@@ -34,6 +34,10 @@ const (
 	// 4 classes of rare duties (proposer, proposer preferences, PTC and aggregate).
 	registrationKeyLeaves = 256 + 246_544 + 4*16_384
 
+	// registrationBatchesPerThread is the default number of batches that an operator runs at the same time for each CPU
+	// thread, the default of tlxmss.
+	registrationBatchesPerThread = 2
+
 	registrationUnsupportedMsg = "charon is built without post-quantum support, build it with the pq build tag and the tlxmss library"
 )
 
@@ -63,8 +67,8 @@ type testRegistrationConfig struct {
 	LockFile       string
 	DefinitionFile string
 	Duration       time.Duration
-	// BatchesInFlight is the number of batches that the operator runs at the same time, 0 for two for each thread.
-	BatchesInFlight int
+	// BatchesPerThread is the number of batches that the operator runs at the same time for each CPU thread.
+	BatchesPerThread int
 
 	InternetTestServersOnly    []string
 	InternetTestServersExclude []string
@@ -110,7 +114,7 @@ func newTestRegistrationSoloCmd(runFunc func(context.Context, io.Writer, testReg
 	cmd.Flags().StringVar(&config.DefinitionFile, "definition-file", "", "The path to the cluster definition file or an HTTP URL, instead of a lock file.")
 	cmd.Flags().DurationVar(&config.Duration, "duration", 5*time.Minute, "Time to run the key ceremony work for.")
 
-	cmd.Flags().IntVar(&config.BatchesInFlight, "batches-in-flight", 0, "The number of batches that the operator runs at the same time in the key ceremony, for the leaves per second of the internet latency. 0 takes two for each CPU thread, the default of the key ceremony.")
+	cmd.Flags().IntVar(&config.BatchesPerThread, "batches-per-thread", registrationBatchesPerThread, "The number of batches that the operator runs at the same time in the key ceremony, for each CPU thread. It sets the leaves per second of the internet latency: more batches hide the latency, and take more memory.")
 	cmd.Flags().StringSliceVar(&config.InternetTestServersOnly, "internet-test-servers-only", []string{}, "List of specific server names to be included for the internet tests, the best performing one is chosen. If not provided, closest and best performing servers are chosen automatically.")
 	cmd.Flags().StringSliceVar(&config.InternetTestServersExclude, "internet-test-servers-exclude", []string{}, "List of server names to be excluded from the tests. To be specified only if you experience issues with a server that is wrongly considered best performing.")
 
@@ -149,8 +153,8 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 		return res, errors.New("publishing the post-quantum test results is not supported yet")
 	}
 
-	if cfg.BatchesInFlight < 0 {
-		return res, errors.New("the batches in flight must not be negative", z.Int("batches_in_flight", cfg.BatchesInFlight))
+	if cfg.BatchesPerThread <= 0 {
+		return res, errors.New("non-positive batches per thread", z.Int("batches_per_thread", cfg.BatchesPerThread))
 	}
 
 	// The test ends the batches it is in, so it takes longer than the duration.
@@ -184,7 +188,7 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 
 	log.Info(ctx, "Running the key ceremony work of one operator...",
 		z.Int("operators", operators), z.Any("duration", cfg.Duration),
-		z.Int("batches_in_flight", registrationBatchesInFlight(cfg.BatchesInFlight)))
+		z.Int("batches_in_flight", registrationBatchesInFlight(cfg.BatchesPerThread)))
 
 	speed, err := runRegistrationCeremony(timeoutCtx, operators, cfg.Duration)
 
@@ -271,48 +275,55 @@ func loadRegistrationCluster(ctx context.Context, cfg testRegistrationConfig) (o
 		return cfg.Operators, 1, nil
 	}
 
-	if cfg.DefinitionFile != "" {
-		return loadRegistrationDefinition(ctx, cfg.DefinitionFile)
-	}
-
-	f, err := os.ReadFile(cfg.LockFile)
+	def, err := loadRegistrationDefinition(ctx, cfg.DefinitionFile, cfg.LockFile)
 	if err != nil {
-		return 0, 0, errors.Wrap(err, "read lock file", z.Str("path", cfg.LockFile))
-	}
-
-	var lock cluster.Lock
-
-	err = json.Unmarshal(f, &lock)
-	if err != nil {
-		return 0, 0, errors.Wrap(err, "unmarshal lock json", z.Str("path", cfg.LockFile))
-	}
-
-	return len(lock.Operators), lock.NumValidators, nil
-}
-
-// loadRegistrationDefinition returns the numbers of operators and of validators of the definition at the path or URL. It does
-// not verify the definition, so one that its operators have not signed yet is fine.
-func loadRegistrationDefinition(ctx context.Context, file string) (operators, validators int, err error) {
-	var def cluster.Definition
-
-	if validURI(file) {
-		def, err = cluster.FetchDefinition(ctx, file)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "fetch definition", z.Str("url", file))
-		}
-	} else {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "read definition file", z.Str("path", file))
-		}
-
-		err = json.Unmarshal(b, &def)
-		if err != nil {
-			return 0, 0, errors.Wrap(err, "unmarshal definition json", z.Str("path", file))
-		}
+		return 0, 0, err
 	}
 
 	return len(def.Operators), def.NumValidators, nil
+}
+
+// loadRegistrationDefinition returns the definition at the path or URL, else that of the lock file. It does not verify
+// it, so a definition that its operators have not signed yet is fine.
+func loadRegistrationDefinition(ctx context.Context, definitionFile, lockFile string) (cluster.Definition, error) {
+	if definitionFile == "" {
+		f, err := os.ReadFile(lockFile)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "read lock file", z.Str("path", lockFile))
+		}
+
+		var lock cluster.Lock
+
+		err = json.Unmarshal(f, &lock)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "unmarshal lock json", z.Str("path", lockFile))
+		}
+
+		return lock.Definition, nil
+	}
+
+	if validURI(definitionFile) {
+		def, err := cluster.FetchDefinition(ctx, definitionFile)
+		if err != nil {
+			return cluster.Definition{}, errors.Wrap(err, "fetch definition", z.Str("url", definitionFile))
+		}
+
+		return def, nil
+	}
+
+	b, err := os.ReadFile(definitionFile)
+	if err != nil {
+		return cluster.Definition{}, errors.Wrap(err, "read definition file", z.Str("path", definitionFile))
+	}
+
+	var def cluster.Definition
+
+	err = json.Unmarshal(b, &def)
+	if err != nil {
+		return cluster.Definition{}, errors.Wrap(err, "unmarshal definition json", z.Str("path", definitionFile))
+	}
+
+	return def, nil
 }
 
 // registrationCeremonySpeedTest reports the leaves this machine creates per second as one operator of the cluster.
@@ -327,6 +338,12 @@ func registrationCeremonySpeedTest(_ context.Context, _ *testRegistrationConfig,
 // registrationSummary returns the lines after the results: the bottleneck, the leaves per second that it allows, and the time
 // that the keys of the validators take at this speed.
 func registrationSummary(bottleneck string, leaves float64, validators int) string {
+	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
+		registrationKeyTime(leaves, validators) + "\n\n"
+}
+
+// registrationKeyTime returns the sentences on the time that the keys of the validators take at the leaves per second.
+func registrationKeyTime(leaves float64, validators int) string {
 	keys := "1 validator key takes"
 	if validators != 1 {
 		keys = strconv.Itoa(validators) + " validator keys take"
@@ -334,9 +351,8 @@ func registrationSummary(bottleneck string, leaves float64, validators int) stri
 
 	seconds := float64(validators) * registrationKeyLeaves / leaves
 
-	return "The bottleneck is the " + bottleneck + ", at " + registrationLeavesPerSecond(leaves) + ".\n" +
-		"A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
-		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed.\n\n"
+	return "A validator key for 3 years of signing has about " + strconv.Itoa(registrationKeyLeaves) + " leaves. " +
+		keys + " about " + registrationTimeString(time.Duration(seconds*float64(time.Second))) + " at this speed."
 }
 
 // registrationTimeString returns a time in days, hours and minutes, with its two largest units.
@@ -368,7 +384,7 @@ func registrationInternetLatencyTest(ctx context.Context, cfg *testRegistrationC
 		return failedTestResult(testRes, err), 0
 	}
 
-	leaves := registrationLatencySpeed(latency, registrationBatchesInFlight(cfg.BatchesInFlight), speed)
+	leaves := registrationLatencySpeed(latency, registrationBatchesInFlight(cfg.BatchesPerThread), speed)
 	testRes.Verdict = testVerdictOk
 	testRes.Measurement = latency.Round(time.Microsecond).String() + ", " + registrationLeavesPerSecond(leaves)
 
@@ -430,14 +446,10 @@ func registrationLatencySpeed(latency time.Duration, batches int, speed registra
 	return float64(batches) * speed.LeavesPerBatch / batchSeconds
 }
 
-// registrationBatchesInFlight returns the batches that the operator runs at the same time: those of the flag, else two for each
-// thread, the default of tlxmss. More batches in flight hide the latency, and take more memory.
-func registrationBatchesInFlight(flag int) int {
-	if flag != 0 {
-		return flag
-	}
-
-	return 2 * runtime.NumCPU()
+// registrationBatchesInFlight returns the batches that the operator runs at the same time, from the batches for each
+// thread. More batches in flight hide the latency, and take more memory.
+func registrationBatchesInFlight(perThread int) int {
+	return perThread * runtime.NumCPU()
 }
 
 func registrationLeavesPerSecond(leaves float64) string {
