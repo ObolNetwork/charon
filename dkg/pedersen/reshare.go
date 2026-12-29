@@ -119,6 +119,7 @@ func RunReshareDKG(ctx context.Context, config *Config, board *Board, shares []s
 
 	oldNodes := make([]kdkg.Node, 0, len(nodes))
 	newNodes := make([]kdkg.Node, 0, len(nodes))
+	oldNodesRemaining := 0 // Number of old nodes that are also part of the new cluster.
 	thisIsRemovedNode := false
 	thisIsAddedNode := false
 
@@ -162,6 +163,11 @@ func RunReshareDKG(ctx context.Context, config *Config, board *Board, shares []s
 		if !isRemoving {
 			newNodes = append(newNodes, node)
 		}
+
+		// Count before the new nodes are reindexed below, after which old and new indices are not comparable.
+		if !isNewlyAdded && !isRemoving {
+			oldNodesRemaining++
+		}
 	}
 
 	// For remove-only operations, reassign compact indices to newNodes.
@@ -186,25 +192,11 @@ func RunReshareDKG(ctx context.Context, config *Config, board *Board, shares []s
 	}
 
 	// Validate that at least one old node remains after removal operation
-	if len(config.Reshare.RemovedPeers) > 0 {
-		oldNodesRemaining := 0
-
-		for _, oldNode := range oldNodes {
-			// Check if this old node is in the new cluster
-			for _, newNode := range newNodes {
-				if oldNode.Index == newNode.Index {
-					oldNodesRemaining++
-					break
-				}
-			}
-		}
-
-		if oldNodesRemaining == 0 {
-			return nil, errors.New("remove operation would remove all nodes from original cluster, at least one original node must remain",
-				z.Int("old_nodes", len(oldNodes)),
-				z.Int("removed_peers", len(config.Reshare.RemovedPeers)),
-			)
-		}
+	if len(config.Reshare.RemovedPeers) > 0 && oldNodesRemaining == 0 {
+		return nil, errors.New("remove operation would remove all nodes from original cluster, at least one original node must remain",
+			z.Int("old_nodes", len(oldNodes)),
+			z.Int("removed_peers", len(config.Reshare.RemovedPeers)),
+		)
 	}
 
 	newThreshold := config.Reshare.NewThreshold
