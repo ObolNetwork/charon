@@ -191,3 +191,74 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       value would be a collision, and it's refused.
     - Only the decided round and value count, and only the first COMMIT per source and round, since an honest node
       commits once per round. Round 0 stays the fallback when no complete quorum combines, as with two bad operators.
+
+26. **A VC pins each key from its own keystore, not from charon's lock (proposed, under review).**
+
+    **What a pin is for.** Before a signer releases anything message-dependent at a leaf, it needs fixed public values
+    to check charon against:
+    - the group key, t, n and the leaf ranges;
+    - the cache root, which every leaf's commitment proof must verify against.
+
+    Without a trusted root, whoever supplies the commitments could get a share opened at a leaf under a randomness
+    value of their choosing. That's why charon isn't trusted to choose them (entry 8).
+
+    **What changed.** The VC used to read these values from charon's `cluster-lock.json`. The profile said it MUST
+    also check the expected lock hash and every node signature, but Silver did neither, by the lead's decision that the
+    VC doesn't adjudicate. The VC now reads them from its own threshold keystore. Its operator's key generation wrote
+    that keystore after validating the full cache, and it already carries `cache.hash_tree_root`. The anchor epoch is
+    the network's PQ fork epoch, from the VC's chain config. Charon alone checks the lock: every node signature and
+    the key origin.
+
+    **Why:**
+    - **Independence from charon's files.** charon and the VC have separate mounts, so the VC's secrets stay out of
+      charon's container. Under that layout, a VC that read charon's unsigned-checked lock would trust a file that
+      charon's host can rewrite. Its own keystore sits on its own mount. A compromised charon then can't move the
+      root the VC checks proofs against; it can only cost duties.
+    - **A smaller VC.** The VC needs no lock parser, no node-signature verification, no expected-lock-hash
+      configuration and no origin policy. The lock stays charon's format, free to change while it's v0.
+    - **One lock authority.** charon does every lock check in one place.
+    - **It fails closed.** If the keystore's root differs from the lock's, every proof charon serves fails at the
+      VC, and the VC releases nothing. The cost is liveness, not safety.
+
+    **Costs and limits:**
+    - **The trust root is local.** It's a file the operator's own tool wrote, not something every node signed. An
+      attacker who can write to the VC's keystore directory can change the root. The same attacker could replace a
+      lock file too, and can already reach the encrypted share and the leaf record.
+    - **Imported keystores.** A VC handed keystores it didn't generate, by a dealer or by migration, has no
+      first-hand validation behind the root. Import paths SHOULD check the keystore against a lock whose signatures
+      they verify. A VC MAY always check against the lock as well.
+    - **A wrong root shows up as liveness, not as a clear error.** A VC with the wrong root refuses every proof. The
+      operator needs a log line that names the root mismatch, not just "proof failed".
+
+    **What is safety and what is liveness.**
+    - **The safety-critical parts are the proof check and the record, not where the pin comes from.**
+      - The VC must check every leaf's commitment proof against its pinned root before round 2.
+      - Its leaf record must pin the signer inputs, which include the cache root. tlxmss does this: the record's
+        identity carries the digest of those inputs, a reopen under another cache is refused, and a retry gives the
+        identical part.
+    - **With those in place, a wrong pin, honest or tampered at provisioning, costs liveness:**
+      - proofs fail, so nothing is signed;
+      - at worst, each VC opens each leaf once under a randomness value that charon chose. A one-time signature
+        tolerates that (an external review is asked to confirm).
+      - Two quorums can't both sign at one leaf, because 2t > n means they share a VC, and that VC has already
+        recorded the leaf.
+    - **It turns into a safety risk together with record loss or rollback.**
+      - After a restore, the pin is the only thing still fixing ρ per leaf.
+      - If an attacker controlled the pin, a malicious charon could get a second, different opening at a leaf from a
+        VC whose record is gone. With t such VCs, the key can be forged.
+      - That's the threat the boot fence and the clock floor exist for. A pin that charon can't rewrite narrows it
+        further.
+    - **Dropping the proof check altogether is a safety risk outright** (entry 8).
+
+    So the line that matters isn't "lock or keystore". It's whether the VC checks proofs against a pin charon can't
+    rewrite, and fixes that pin in its records. A keystore on the VC's own mount meets that. An unverified lock on a
+    mount charon's host can write doesn't.
+
+    **Rejected alternative:** the VC verifies the lock itself (the expected hash and all node signatures).
+    - It's stronger only where the keystore's root could be wrong while the lock is right.
+    - It costs every VC team a lock parser and signature checks over a format that's still changing.
+    - It's equivalent to the keystore route when both files sit on the same disk.
+
+    **Where it lives:** tlxmss `Pin::from_keystore` (468f179); Silver `distributed-mode-devnet1` (1f6c60ae); ERC step 2
+    of signer-only Loading (babeab6a); distributed-validator-specs #17 "Keys and the Cluster Lock" (38b425d). An external
+    review is asked to challenge it.
