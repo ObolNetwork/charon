@@ -8,6 +8,7 @@ import (
 
 	"github.com/attestantio/go-eth2-client/api"
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -168,14 +169,35 @@ func TestParseSlotTimingConfig(t *testing.T) {
 	}
 }
 
-// TestForkDataVersions ensures every fork has a data version, so a new fork isn't silently
-// resolved to the previous fork's data version.
+// TestForkDataVersions ensures every fork go-eth2-client models has a data version, so a new fork isn't silently
+// resolved to the previous fork's data version. Heze and Izar have none by design: their epochs report Gloas objects,
+// and ForkAt and ConsensusVersion name the fork itself.
 func TestForkDataVersions(t *testing.T) {
 	for fork := range forkLabels {
 		_, ok := forkDataVersions[fork]
-		require.True(t, ok, "fork %s has no data version", fork)
+		require.Equal(t, fork != Heze && fork != Izar, ok, "fork %s", fork)
 	}
 
 	require.Equal(t, Gloas, latestFork())
 	require.Equal(t, eth2spec.DataVersionGloas, ForkForkSchedule{Gloas: {Epoch: 0}}.DataVersion(0))
+
+	schedule := ForkForkSchedule{
+		Altair: {Epoch: 0},
+		Gloas:  {Epoch: 0},
+		Heze:   {Epoch: 1},
+		Izar:   {Epoch: 5},
+	}
+
+	for epoch, want := range map[eth2p0.Epoch]string{0: "gloas", 1: "heze", 4: "heze", 5: "izar", 99: "izar"} {
+		require.Equal(t, want, schedule.ConsensusVersion(epoch), "epoch %d", epoch)
+		require.Equal(t, eth2spec.DataVersionGloas, schedule.DataVersion(epoch), "epoch %d", epoch)
+	}
+
+	fork, ok := schedule.ForkAt(5)
+	require.True(t, ok)
+	require.Equal(t, Izar, fork)
+
+	_, ok = ForkForkSchedule{}.ForkAt(0)
+	require.False(t, ok)
+	require.Equal(t, "phase0", ForkForkSchedule{}.ConsensusVersion(0))
 }

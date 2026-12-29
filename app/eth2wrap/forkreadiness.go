@@ -5,13 +5,16 @@ package eth2wrap
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
 	eth2client "github.com/attestantio/go-eth2-client"
 	"github.com/attestantio/go-eth2-client/api"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 )
@@ -116,6 +119,33 @@ func evaluateForkReadiness(ctx context.Context, client eth2client.SpecProvider,
 			z.Str("fork", name),
 			z.U64("network_epoch", epoch))
 	}
+}
+
+// CheckUnknownForks returns an error if the network spec schedules a fork unknown to this charon version at or before
+// the provided epoch: charon would run past it on the rules of the forks it knows. A fork scheduled later is not an
+// error, only a fork readiness warning (evaluateForkReadiness), so that operators can upgrade before it activates.
+func CheckUnknownForks(ctx context.Context, client eth2client.SpecProvider, epoch eth2p0.Epoch) error {
+	spec, err := client.Spec(ctx, &api.SpecOpts{})
+	if err != nil {
+		return errors.Wrap(err, "fetch network spec")
+	}
+
+	var active []string
+
+	for name, forkEpoch := range unknownScheduledForks(spec.Data) {
+		if forkEpoch <= uint64(epoch) {
+			active = append(active, name)
+		}
+	}
+
+	if len(active) > 0 {
+		slices.Sort(active)
+
+		return errors.New("beacon node runs a fork that this charon version does not support: upgrade charon",
+			z.Any("forks", active), z.U64("epoch", uint64(epoch)))
+	}
+
+	return nil
 }
 
 // unknownScheduledForks returns the scheduled forks in the network spec that are unknown to

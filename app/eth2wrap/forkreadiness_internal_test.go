@@ -59,10 +59,10 @@ func TestEvaluateForkReadiness(t *testing.T) {
 			name:    "upgrade required",
 			applied: testSpec(nil),
 			current: testSpec(map[string]any{
-				"HEZE_FORK_VERSION": eth2p0.Version{0x90},
-				"HEZE_FORK_EPOCH":   uint64(8192),
+				"JUPITER_FORK_VERSION": eth2p0.Version{0x90},
+				"JUPITER_FORK_EPOCH":   uint64(8192),
 			}),
-			fork:   "heze",
+			fork:   "jupiter",
 			status: forkStatusUpgradeRequired,
 		},
 	}
@@ -84,14 +84,40 @@ func TestEvaluateForkReadiness(t *testing.T) {
 
 func TestUnknownScheduledForks(t *testing.T) {
 	spec := testSpec(map[string]any{
-		"HEZE_FORK_VERSION":  eth2p0.Version{0x90},   // Unknown scheduled fork.
-		"HEZE_FORK_EPOCH":    uint64(8192),           // Unknown scheduled fork.
-		"IZMIR_FORK_VERSION": eth2p0.Version{0xa0},   // Unknown unscheduled fork.
-		"IZMIR_FORK_EPOCH":   uint64(math.MaxUint64), // Unknown unscheduled fork.
-		"OSAKA_FORK_VERSION": eth2p0.Version{0xb0},   // Unknown fork without an epoch.
+		"JUPITER_FORK_VERSION": eth2p0.Version{0x90},   // Unknown scheduled fork.
+		"JUPITER_FORK_EPOCH":   uint64(8192),           // Unknown scheduled fork.
+		"IZMIR_FORK_VERSION":   eth2p0.Version{0xa0},   // Unknown unscheduled fork.
+		"IZMIR_FORK_EPOCH":     uint64(math.MaxUint64), // Unknown unscheduled fork.
+		"OSAKA_FORK_VERSION":   eth2p0.Version{0xb0},   // Unknown fork without an epoch.
 	})
 
-	require.Equal(t, map[string]uint64{"heze": 8192}, unknownScheduledForks(spec))
+	require.Equal(t, map[string]uint64{"jupiter": 8192}, unknownScheduledForks(spec))
+}
+
+func TestCheckUnknownForks(t *testing.T) {
+	spec := specProvider(testSpec(map[string]any{
+		"JUPITER_FORK_VERSION": eth2p0.Version{0x90},
+		"JUPITER_FORK_EPOCH":   uint64(8192),
+		"IZMIR_FORK_VERSION":   eth2p0.Version{0xa0},
+		"IZMIR_FORK_EPOCH":     uint64(math.MaxUint64),
+	}))
+
+	// Before activation it's only a fork readiness warning, so operators can upgrade in time.
+	require.NoError(t, CheckUnknownForks(t.Context(), spec, 8191))
+
+	// From its activation, charon would run on wrong rules.
+	err := CheckUnknownForks(t.Context(), spec, 8192)
+	require.ErrorContains(t, err, "does not support")
+	require.ErrorContains(t, CheckUnknownForks(t.Context(), spec, 9000), "does not support")
+
+	// Heze and Izar are known.
+	known := specProvider(testSpec(map[string]any{
+		"HEZE_FORK_VERSION": eth2p0.Version{0x08},
+		"HEZE_FORK_EPOCH":   uint64(1),
+		"IZAR_FORK_VERSION": eth2p0.Version{0x09},
+		"IZAR_FORK_EPOCH":   uint64(5),
+	}))
+	require.NoError(t, CheckUnknownForks(t.Context(), known, 100))
 }
 
 func TestEvaluateBNForkReadiness(t *testing.T) {

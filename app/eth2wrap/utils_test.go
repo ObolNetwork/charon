@@ -106,6 +106,8 @@ func TestFetchForkConfig(t *testing.T) {
 		eth2wrap.Fulu:      eth2wrap.ForkSchedule{Epoch: 18446744073709551615, Version: [4]byte(fVersion)},
 		// Gloas spec keys are absent from beaconmock/static.json, so the optional fork resolves to unscheduled.
 		eth2wrap.Gloas: eth2wrap.ForkSchedule{Epoch: math.MaxUint64},
+		eth2wrap.Heze:  eth2wrap.ForkSchedule{Epoch: math.MaxUint64},
+		eth2wrap.Izar:  eth2wrap.ForkSchedule{Epoch: math.MaxUint64},
 	}
 
 	// Matching beaconmock/static.json

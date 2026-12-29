@@ -5,6 +5,7 @@ package eth2wrap
 import (
 	"context"
 	"math"
+	"strings"
 	"time"
 
 	eth2client "github.com/attestantio/go-eth2-client"
@@ -30,8 +31,34 @@ func (s ForkForkSchedule) Active(fork Fork, epoch eth2p0.Epoch) bool {
 	return ok && fs.Epoch != math.MaxUint64 && epoch >= fs.Epoch
 }
 
-// DataVersion returns the data version of the latest fork active at the provided epoch,
-// phase0 if none is.
+// ForkAt returns the latest fork active at the provided epoch, Heze and Izar included, and false if none is (phase0).
+func (s ForkForkSchedule) ForkAt(epoch eth2p0.Epoch) (Fork, bool) {
+	for fork := Izar; ; fork-- {
+		if s.Active(fork, epoch) {
+			return fork, true
+		}
+
+		if fork == Altair {
+			return 0, false
+		}
+	}
+}
+
+// ConsensusVersion returns the name of the latest fork active at the provided epoch as the beacon API's
+// Eth-Consensus-Version carries it ("izar" in Izar), "phase0" if none is.
+func (s ForkForkSchedule) ConsensusVersion(epoch eth2p0.Epoch) string {
+	fork, ok := s.ForkAt(epoch)
+	if !ok {
+		return "phase0"
+	}
+
+	return strings.ToLower(fork.String())
+}
+
+// DataVersion returns the version of the go-eth2-client objects of the provided epoch: that of the latest active fork
+// that go-eth2-client models, phase0 if none is. go-eth2-client models no Heze or Izar objects, so their epochs report
+// Gloas: charon builds Gloas-shaped BLS objects there, and PQ attestation duties carry unversioned attestation data.
+// Use ForkAt or ConsensusVersion for the fork itself.
 func (s ForkForkSchedule) DataVersion(epoch eth2p0.Epoch) eth2spec.DataVersion {
 	for fork := latestFork(); ; fork-- {
 		if s.Active(fork, epoch) {
@@ -54,6 +81,11 @@ const (
 	Electra
 	Fulu
 	Gloas
+	// Heze has no go-eth2-client data version: see DataVersion.
+	Heze
+	// Izar (consensus-specs v1.7.3) is the post-quantum fork: leanXMSS validator keys and signatures, and the orbit
+	// attesting set. It has no go-eth2-client data version: see DataVersion.
+	Izar
 )
 
 // forkDataVersions maps each fork to the data version of the objects it introduces.
@@ -67,7 +99,7 @@ var forkDataVersions = map[Fork]eth2spec.DataVersion{
 	Gloas:     eth2spec.DataVersionGloas,
 }
 
-// latestFork returns the most recent fork with a data version.
+// latestFork returns the most recent fork with a go-eth2-client data version.
 func latestFork() Fork {
 	var latest Fork
 	for fork := range forkDataVersions {
@@ -89,12 +121,16 @@ var forkLabels = map[Fork]string{
 	Electra:   "ELECTRA",
 	Fulu:      "FULU",
 	Gloas:     "GLOAS",
+	Heze:      "HEZE",
+	Izar:      "IZAR",
 }
 
 // optionalForks are future forks that beacon nodes may not publish spec keys for yet.
 // Missing spec keys resolve to an unscheduled fork instead of an error.
 var optionalForks = map[Fork]bool{
 	Gloas: true,
+	Heze:  true,
+	Izar:  true,
 }
 
 // Sentinel errors are wrapped when first returned so that the stack trace and the wrapping message

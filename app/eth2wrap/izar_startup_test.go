@@ -123,18 +123,26 @@ func TestIzarStartup(t *testing.T) {
 	require.EqualValues(t, 1, spec.Data["HEZE_FORK_EPOCH"])
 	require.Contains(t, spec.Data, "DOMAIN_ORBIT")
 
-	// What charon gets wrong today: its fork list ends at Gloas, so Heze and Izar are dropped without an error, and an
-	// Izar epoch reports the Gloas data version (and the Gloas slot timing).
+	// charon's fork list has Heze and Izar: an Izar epoch reports the fork "izar" (for Eth-Consensus-Version), and the
+	// Gloas go-eth2-client objects (see ForkForkSchedule.DataVersion), with the Gloas slot timing.
 	forks, err := eth2wrap.FetchForkConfig(ctx, cl)
 	require.NoError(t, err)
 	require.True(t, forks.Active(eth2wrap.Gloas, 0))
+	require.True(t, forks.Active(eth2wrap.Heze, 1))
+	require.True(t, forks.Active(eth2wrap.Izar, 5))
+	require.False(t, forks.Active(eth2wrap.Izar, 4))
+	require.Equal(t, eth2wrap.ForkSchedule{Version: izarVersion, Epoch: 5}, forks[eth2wrap.Izar])
+
+	latest, ok := forks.ForkAt(5)
+	require.True(t, ok)
+	require.Equal(t, eth2wrap.Izar, latest)
+	require.Equal(t, "izar", forks.ConsensusVersion(5))
+	require.Equal(t, "heze", forks.ConsensusVersion(4))
 	require.Equal(t, eth2spec.DataVersionGloas, forks.DataVersion(5))
-
-	for fork, fs := range forks {
-		require.NotEqual(t, eth2p0.Version(izarVersion), fs.Version, "fork %v", fork)
-	}
-
 	require.NotEqual(t, uint64(math.MaxUint64), uint64(forks[eth2wrap.Gloas].Epoch))
+
+	// Silver schedules no fork charon doesn't know.
+	require.NoError(t, eth2wrap.CheckUnknownForks(ctx, cl, 100))
 
 	mu.Lock()
 	defer mu.Unlock()

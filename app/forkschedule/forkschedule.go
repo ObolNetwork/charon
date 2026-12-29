@@ -76,6 +76,11 @@ func start(ctx context.Context, eth2Cl eth2wrap.Client, addrs []string, period t
 		}
 	}
 
+	// A fork unknown to this charon version that is already active is an error: charon would run on wrong rules.
+	if err := eth2wrap.CheckUnknownForks(ctx, eth2Cl, currentEpoch()); err != nil {
+		return nil, nil, err
+	}
+
 	setForkMetrics(applied, currentEpoch())
 
 	var mu sync.RWMutex
@@ -103,6 +108,10 @@ func start(ctx context.Context, eth2Cl eth2wrap.Client, addrs []string, period t
 				logChanges(ctx, applied, schedule)
 				applied = schedule
 				mu.Unlock()
+			}
+
+			if err := eth2wrap.CheckUnknownForks(ctx, eth2Cl, currentEpoch()); err != nil {
+				log.Error(ctx, "Running past a fork this charon version does not support", err)
 			}
 
 			// Applied is only written by this goroutine, so it is safe to read without the lock.
