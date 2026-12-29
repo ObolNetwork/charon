@@ -8,7 +8,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
    duties or elicit openings for locally admissible data. It can't extract seeds.
 2. **Randomness shares ride on QBFT COMMIT.** A quorum that commits has also released enough shares to form ρ, so
    signing needs no extra round in the common case. The release threshold K is set per duty from charon's real round
-   timers. A post-decision round 0 covers late nodes, and only a node holding the decision certificate releases.
+   timers. A post-decision round 0 covered late nodes, and only a node holding the decision certificate released
+   (round 0 removed by entry 27).
 3. **Headers, not a typed DV route, for devnets.** The VC sees the normal beacon API plus `Eth-DV-Selections`, with one
    endpoint for posting randomness shares. A typed, versioned route is the fallback if proxies or VC teams reject
    headers.
@@ -109,8 +110,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       headers, the shares arrive only with the VC's fetch, so the extra exchange (a quorum of VCs, one p2p round)
       starts at about 3 s and lands on the publish time: about 0.4–0.7 s later, which gives back the head start
       that starting at slot start buys.
-    - **Why it isn't the default:** we don't spend hot-path time we can avoid. Charon can serve both, since the
-      round-0 post-decision exchange already exists as the fallback. A VC may use the header path as its first
+    - **Why it isn't the default:** we don't spend hot-path time we can avoid. Charon could serve both through the
+      round-0 post-decision exchange, which entry 27 removed; the header path would now need its own exchange. A VC may use the header path as its first
       integration, and measuring both on the same duty traces is part of the first devnet trial.
 18. **consensus-specs v1.7.3: one-off leaves 1 and 2 go dormant; unsigned deposits need tooling guards.** Orbit is in
     Izar (EIP-8558), EIP-8205 preregistrations and voluntary exits are gone (#6056, #6069), and Izar deposits carry
@@ -190,7 +191,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - A bad share can't choose rho. c_e is a hash of rho, so every quorum that combines gives the same value; a second
       value would be a collision, and it's refused.
     - Only the decided round and value count, and only the first COMMIT per source and round, since an honest node
-      commits once per round. Round 0 stays the fallback when no complete quorum combines, as with two bad operators.
+      commits once per round. With no complete quorum, as with two bad operators, the duty was left to round 0 (since
+      entry 27: no selection, the duty is missed).
 
 26. **A VC pins each key from its own keystore, not from charon's lock (proposed, under review).**
 
