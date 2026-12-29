@@ -42,7 +42,8 @@ or `--pq-layout orbit-v0 --pq-role core|orbit` (Izar, consensus-specs v1.7.3) it
   v1.7.3 Izar deposits are unsigned and exits are EL withdrawal requests, so nothing signs them unless dormant
   one-offs are enabled explicitly (`dvlayout.OneOffKind.Dormant`);
 - the attestation leaves `2^24 + (epoch - anchor_epoch)` of `--pq-lifetime-epochs` epochs from `--pq-start-epoch`
-  (default: the epoch of the definition timestamp, which the definition hash covers), except for an orbit validator;
+  (when not given: the epoch of the definition timestamp, which the definition hash covers; a given 0 is epoch 0, for
+  a PQ fork at genesis), except for an orbit validator;
 - `--pq-class-leaves` leaves of each class from `2^30 + k·2^16`: proposer (0), proposer preferences (1), PTC (2), and
   aggregate (3) in `gasper-v0` only, or the planned orbit attestations (4) of an orbit validator in `orbit-v0`. The
   default scales with the lifetime, as in tlxmss `src/layout.rs`: the next power of two of

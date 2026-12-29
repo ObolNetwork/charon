@@ -53,8 +53,12 @@ type Config struct {
 	AnchorEpoch uint64
 	// AnchorEpochSet is whether AnchorEpoch was given (--pq-fork-epoch). Zero is a valid epoch (a PQ fork at genesis).
 	AnchorEpochSet bool
-	// StartEpoch is the first epoch of the key's attestation window; 0 derives it from the definition timestamp.
+	// StartEpoch is the first epoch of the key's attestation window. Unless StartEpochSet, 0 derives it from the
+	// definition timestamp.
 	StartEpoch uint64
+	// StartEpochSet is whether StartEpoch was given (--pq-start-epoch): epoch 0 is a valid start where the PQ fork is
+	// at genesis.
+	StartEpochSet bool
 	// LifetimeEpochs is the number of epochs of the key's attestation window: dvlayout.MainnetLifetimeEpochs (about 3
 	// years) or dvlayout.DevnetLifetimeEpochs (about 8 weeks) are the usual ones.
 	LifetimeEpochs uint64
@@ -168,7 +172,7 @@ func keyRanges(conf Config, def cluster.Definition) ([]dvlayout.Range, error) {
 // keyStart returns the first epoch of the key's attestation window: --pq-start-epoch, or the epoch of the definition
 // timestamp (at least the anchor epoch).
 func keyStart(conf Config, def cluster.Definition) (uint64, error) {
-	if conf.StartEpoch != 0 {
+	if conf.StartEpochSet || conf.StartEpoch != 0 {
 		return conf.StartEpoch, nil
 	}
 

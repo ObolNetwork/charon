@@ -194,6 +194,15 @@ func TestKeyRanges(t *testing.T) {
 	ranges, err = keyRanges(Config{Layout: "gasper-v0", StartEpoch: 7, LifetimeEpochs: 4, ClassLeaves: 1}, def)
 	require.NoError(t, err)
 	require.Equal(t, LeafRange{First: 1<<24 + 7, Last: 1<<24 + 10}, ranges[1])
+
+	// A given start of 0 is epoch 0 (a PQ fork at genesis), not the definition's epoch.
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Greater(t, ranges[1].First, uint32(1<<24))
+
+	ranges, err = keyRanges(Config{Layout: "gasper-v0", StartEpochSet: true, LifetimeEpochs: 4, ClassLeaves: 1}, def)
+	require.NoError(t, err)
+	require.Equal(t, LeafRange{First: 1 << 24, Last: 1<<24 + 3}, ranges[1])
 }
 
 func TestFrameRoundTrip(t *testing.T) {
