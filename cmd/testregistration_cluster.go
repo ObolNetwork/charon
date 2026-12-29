@@ -119,6 +119,10 @@ func runTestRegistrationClusterWith(ctx context.Context, w io.Writer, cfg testRe
 		return res, errors.New("the leaves must be positive", z.Int("leaves", cfg.Leaves))
 	}
 
+	if cfg.Leaves > pq.MaxLeaves {
+		return res, errors.New("too many leaves", z.Int("leaves", cfg.Leaves), z.Int("max", pq.MaxLeaves))
+	}
+
 	def, err := loadRegistrationDefinition(ctx, cfg.DefinitionFile, cfg.LockFile)
 	if err != nil {
 		return res, err
@@ -157,12 +161,13 @@ func runTestRegistrationClusterWith(ctx context.Context, w io.Writer, cfg testRe
 
 	for _, t := range queuedTests {
 		switch {
+		case err != nil:
+			// A failed ceremony has no peers: all tests fail at the cluster.
+			targets[cluster] = append(targets[cluster], failedTestResult(testResult{Name: t.name}, err))
 		case t.name == "ResponseTime":
 			for _, link := range ceremony.Peers {
 				targets[link.Name] = append(targets[link.Name], registrationTimesResult(t.name, link.Response))
 			}
-		case err != nil:
-			targets[cluster] = append(targets[cluster], failedTestResult(testResult{Name: t.name}, err))
 		case t.name == "LocalWorkTime":
 			targets[cluster] = append(targets[cluster], registrationTimesResult(t.name, ceremony.LocalWork))
 		default:

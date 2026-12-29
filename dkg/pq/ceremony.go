@@ -6,6 +6,9 @@ package pq
 
 import "time"
 
+// MaxLeaves is the most leaves of a key that tlxmss supports.
+const MaxLeaves = 1 << 31
+
 // ceremonyParams are the parameters of the tlxmss key ceremony of one operator.
 type ceremonyParams struct {
 	OperatorIdx int

@@ -416,6 +416,7 @@ func TestRunTestErrors(t *testing.T) {
 		err    string
 	}{
 		{"leaves", func(c *TestConfig) { c.Leaves = 0 }, "non-positive leaves"},
+		{"many leaves", func(c *TestConfig) { c.Leaves = MaxLeaves + 1 }, "too many leaves"},
 		{"shape", func(c *TestConfig) { c.testEngine = fakeEngine{shapeErr: errors.New("no such shape")} }, "unsupported cluster"},
 		{"key", func(c *TestConfig) { c.Key = other }, "private key not matching the cluster"},
 	}

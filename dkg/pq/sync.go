@@ -246,9 +246,10 @@ func (s *syncer) err() error {
 // nextStep moves to the next step and waits until all peers reached it.
 func (s *syncer) nextStep(ctx context.Context) error {
 	s.step++
+	step := s.step
 
 	for _, client := range s.clients {
-		client.SetStep(s.step)
+		client.SetStep(step)
 	}
 
 	// A failed sync never reaches the step: stop waiting for it.
@@ -273,7 +274,7 @@ func (s *syncer) nextStep(ctx context.Context) error {
 				missing := s.missing()
 				if len(missing) > 0 {
 					log.Warn(ctx, "Waiting for peers that are disconnected, stop the test if they left", nil,
-						z.Any("missing", missing), z.Int("step", s.step))
+						z.Any("missing", missing), z.Int("step", step))
 				}
 
 				lastLog = time.Now()
@@ -286,7 +287,7 @@ func (s *syncer) nextStep(ctx context.Context) error {
 		}
 	}()
 
-	err := s.server.AwaitAllAtStep(ctx, s.step)
+	err := s.server.AwaitAllAtStep(ctx, step)
 
 	ferr := s.err()
 	if ferr != nil && !s.shutdownStarted.Load() {
@@ -294,7 +295,7 @@ func (s *syncer) nextStep(ctx context.Context) error {
 	}
 
 	if err != nil {
-		return errors.Wrap(err, "sync step", z.Int("step", s.step))
+		return errors.Wrap(err, "sync step", z.Int("step", step))
 	}
 
 	return nil

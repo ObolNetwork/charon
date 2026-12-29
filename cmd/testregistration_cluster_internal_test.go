@@ -124,11 +124,11 @@ func TestRegistrationClusterTestFailed(t *testing.T) {
 	res, err := runTestRegistrationClusterWith(t.Context(), &buf, cfg, run)
 	require.NoError(t, err)
 
-	// The results of the cluster fail, and there are none of the peers.
+	// All tests fail at the cluster, and there are no results of the peers.
 	require.Len(t, res.Targets, 1)
 
 	results := res.Targets["4 operator ceremony"]
-	require.Len(t, results, 2)
+	require.Len(t, results, 3)
 
 	for _, result := range results {
 		require.Equal(t, testVerdictFail, result.Verdict)
@@ -136,6 +136,13 @@ func TestRegistrationClusterTestFailed(t *testing.T) {
 	}
 
 	require.NotContains(t, buf.String(), "The cluster created")
+
+	cfg.TestCases = []string{"ResponseTime"}
+
+	res, err = runTestRegistrationClusterWith(t.Context(), io.Discard, cfg, run)
+	require.NoError(t, err)
+	require.Len(t, res.Targets["4 operator ceremony"], 1)
+	require.Equal(t, testVerdictFail, res.Targets["4 operator ceremony"][0].Verdict)
 }
 
 func TestRegistrationClusterTestErrors(t *testing.T) {
@@ -151,6 +158,7 @@ func TestRegistrationClusterTestErrors(t *testing.T) {
 		{"publish", func(c *testRegistrationClusterConfig) { c.Publish = true }, "not supported yet"},
 		{"batches", func(c *testRegistrationClusterConfig) { c.BatchesPerThread = 0 }, "non-positive batches per thread"},
 		{"leaves", func(c *testRegistrationClusterConfig) { c.Leaves = 0 }, "the leaves must be positive"},
+		{"many leaves", func(c *testRegistrationClusterConfig) { c.Leaves = pq.MaxLeaves + 1 }, "too many leaves"},
 		{"lock", func(c *testRegistrationClusterConfig) { c.LockFile += ".missing" }, "read lock file"},
 		{"key", func(c *testRegistrationClusterConfig) { c.PrivateKeyFile += ".missing" }, "load private key"},
 		{"test case", func(c *testRegistrationClusterConfig) { c.TestCases = []string{"Unknown"} }, "test case not supported"},

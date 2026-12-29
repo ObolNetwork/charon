@@ -103,6 +103,10 @@ func RunTest(ctx context.Context, conf TestConfig) (TestResult, error) {
 		return TestResult{}, errors.New("non-positive leaves", z.Int("leaves", conf.Leaves))
 	}
 
+	if conf.Leaves > MaxLeaves {
+		return TestResult{}, errors.New("too many leaves", z.Int("leaves", conf.Leaves), z.Int("max", MaxLeaves))
+	}
+
 	def := conf.Definition
 	operators, threshold := len(def.Operators), def.Threshold
 
