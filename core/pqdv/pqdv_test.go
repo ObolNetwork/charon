@@ -1524,6 +1524,20 @@ type restartHook struct {
 	committed chan struct{} // Signalled on CommitShares of the slot (the node before its crash).
 	stall     bool          // Blocks CommitShares of the slot until the crash, so the COMMIT is never sent.
 	decided   chan [32]byte // Gets the decided value hash of the slot (the restarted node).
+	// broadcasts counts the node's messages of the slot: the transport runs Participating before each (the node
+	// before its crash).
+	broadcasts *atomic.Int32
+	// prepared is whether the node broadcast a PREPARE before its COMMIT (the node before its crash). QBFT can commit on
+	// the peers' PREPAREs before the node takes in the PRE-PREPARE, and then it never prepares.
+	prepared *atomic.Bool
+}
+
+func (h restartHook) Participating(ctx context.Context, duty core.Duty) error {
+	if duty.Slot == h.slot && h.broadcasts != nil {
+		h.broadcasts.Add(1)
+	}
+
+	return h.Component.Participating(ctx, duty)
 }
 
 func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
@@ -1538,6 +1552,10 @@ func (h restartHook) CommitShares(ctx context.Context, duty core.Duty, round int
 	resp, err := h.Component.CommitShares(ctx, duty, round, value)
 
 	if duty.Slot == h.slot && h.committed != nil {
+		// The COMMIT's own Participating has run: one more means a PREPARE went out first (not the leader, so no
+		// PRE-PREPARE).
+		h.prepared.Store(h.broadcasts.Load() > 1)
+
 		select {
 		case h.committed <- struct{}{}:
 		default:
@@ -1608,10 +1626,12 @@ func testAttesterRestart(t *testing.T, commit bool) {
 	x := (leader(slot, 1) + 1) % operators // Not the round-1 leader.
 
 	var (
-		restarted atomic.Bool
-		hold      = make(chan struct{})
-		committed = make(chan struct{}, 1)
-		decided   = make(chan [32]byte, 1)
+		restarted  atomic.Bool
+		broadcasts atomic.Int32
+		prepared   atomic.Bool
+		hold       = make(chan struct{})
+		committed  = make(chan struct{}, 1)
+		decided    = make(chan [32]byte, 1)
 	)
 
 	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.PQHook {
@@ -1622,7 +1642,10 @@ func testAttesterRestart(t *testing.T, commit bool) {
 		case restarted.Load():
 			return restartHook{Component: comp, slot: slot, decided: decided}
 		default:
-			return restartHook{Component: comp, slot: slot, committed: committed, stall: !commit}
+			return restartHook{
+				Component: comp, slot: slot, committed: committed, stall: !commit,
+				broadcasts: &broadcasts, prepared: &prepared,
+			}
 		}
 	})
 
@@ -1680,13 +1703,22 @@ func testAttesterRestart(t *testing.T, commit bool) {
 		return resp
 	}
 
-	voted := []qbftcore.MsgType{qbftcore.MsgPrepare}
+	// The node's votes before the crash: its PREPARE if it sent one, and its COMMIT if it got past CommitShares.
+	var voted []qbftcore.MsgType
+	if prepared.Load() {
+		voted = append(voted, qbftcore.MsgPrepare)
+	}
+
 	if commit {
 		voted = append(voted, qbftcore.MsgCommit)
 	}
 
+	// The crashed instance ended. Its sniff holds the messages its own loop took in, and a node's own vote reaches its
+	// loop asynchronously (transport.Broadcast sends to self from a goroutine). After a PREPARE the loop is stalled in
+	// CommitShares, so the node's own PREPARE may never reach it before the crash. So the crashed node's own view holds
+	// a subset of its votes. What it sent is checked at the end, from the peers' views.
 	require.Eventually(t, func() bool { return len(sniffedX()) == 1 }, 5*time.Second, 5*time.Millisecond)
-	require.ElementsMatch(t, voted, fromPeer(sniffedX()[0], x), "the node's votes before the crash")
+	require.Subset(t, voted, fromPeer(sniffedX()[0], x), "the node's own view of its votes before the crash")
 
 	tc.nodes[x].mu.Lock()
 	_, ok := tc.nodes[x].decided[slot]
@@ -1761,7 +1793,15 @@ func testAttesterRestart(t *testing.T, commit bool) {
 	instances := slices.Clone(tc.instances)
 	tc.sniffMu.Unlock()
 
-	var seenX int
+	// The crashed node's votes, as the peers took them in. A peer's sniff holds the messages its loop took in before
+	// its instance ended, and a vote in flight at the crash (a slow stream under load) can arrive after a peer has
+	// decided without it, as at a real crash. So each peer holds a subset of the votes. At least one peer holds all of
+	// them, which shows the node sent them before the crash. A node that crashed at its COMMIT without preparing sent
+	// nothing.
+	var (
+		seenX   int
+		allSeen bool
+	)
 
 	for _, inst := range instances {
 		if inst.GetPeerIdx() == int64(x) {
@@ -1773,10 +1813,16 @@ func testAttesterRestart(t *testing.T, commit bool) {
 			continue
 		}
 
-		require.ElementsMatch(t, voted, fromPeer(inst, x), "peer %d", inst.GetPeerIdx())
+		got := fromPeer(inst, x)
+		require.Subset(t, voted, got, "peer %d saw a message the node never sent before the crash", inst.GetPeerIdx())
+
+		if len(got) == len(voted) {
+			allSeen = true
+		}
 	}
 
 	require.Equal(t, 2, seenX)
+	require.True(t, allSeen || len(voted) == 0, "no peer saw the node's votes before the crash")
 	tc.requireSharesOnlyOnCommits(t, 1)
 }
 
