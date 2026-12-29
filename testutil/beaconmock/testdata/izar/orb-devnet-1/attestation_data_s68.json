@@ -1,0 +1,15 @@
+{
+ "data": {
+  "slot": "68",
+  "index": "0",
+  "beacon_block_root": "0x72d4baa6caa25659448b2c5c919db08a034c24b0acae606ec8c69024db7689a1",
+  "source": {
+   "epoch": "0",
+   "root": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "target": {
+   "epoch": "2",
+   "root": "0xd143f2513f2f9609dab2287caffdf3686c8d47758878d34078ef49d7183a3654"
+  }
+ }
+}

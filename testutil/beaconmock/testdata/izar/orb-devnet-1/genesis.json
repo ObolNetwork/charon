@@ -1,0 +1,7 @@
+{
+ "data": {
+  "genesis_time": "1798550865",
+  "genesis_validators_root": "0xe627f8b2c2b3433ef015e665430bdee5de07935445ade82e488e3ade0f7c332f",
+  "genesis_fork_version": "0x10000038"
+ }
+}

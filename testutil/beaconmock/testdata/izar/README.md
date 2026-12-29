@@ -1,11 +1,28 @@
 # Izar beacon API fixtures (Silver)
 
 These are the response bodies an Izar beacon node returns for every call `silver-vc` makes, plus the calls in charon's
-startup. They come from the code of Silver's beacon node: ObolNetwork/pq-silver `distributed-mode-devnet1` 7787fdcc,
-crate `crates/beacon_api`. They are placeholders until host captures of a running orb-devnet-1 node
-(`/workspace/pqdv-host-test/capture-fixtures.sh`) confirm or replace them.
+startup. There are two sets:
 
-## How they were made
+- **This directory** comes from the code of Silver's beacon node (ObolNetwork/pq-silver `distributed-mode-devnet1`
+  7787fdcc, crate `crates/beacon_api`). Its Izar starts at epoch 5, so the fork transition is covered. Tests that need
+  exact values use this set.
+- **`orb-devnet-1/`** was captured on 2026-12-29 from a running orb-devnet-1 beacon node: Silver
+  `v0.1.0-alpha.27`, launched by the `kurtosis/orb-devnet-1` launcher of the same pq-silver commit (consensus-specs
+  v1.7.3, every fork up to Izar at genesis, mainnet preset, 12 s slots, 256 validators). The capture ran at epoch 2.
+  - The bodies are the beacon node's as served, pretty-printed.
+  - Duty lists are trimmed to validators 0 to 3, the ones the validators fixtures ask for.
+  - `events.txt` is a raw 2-slot stream of the topics `silver-vc` subscribes to.
+
+## The captures confirm the code-derived set
+
+Every captured body has the same fields, nesting and byte widths as this directory's
+(`TestIzarHTTPShapes` checks the beaconmock against the captures). The rules below were also confirmed against them:
+the key widths by route, the dependent roots, the event framing, and the refusal of an unknown topic.
+
+The captures found one gap. Silver serves proposer duties on `/eth/v1/validator/duties/proposer/{epoch}` too, with
+the current duty dependent root, and the beaconmock didn't serve that route. It does now.
+
+## How the code-derived set was made
 
 **Dumped** (`.json` files whose source column says "dumped"): rendered by Silver's own router. A scratch test was added
 to `validator/attester_duties.rs`'s test module, in a copy of the crate, not in the branch. It reuses that module's
@@ -60,3 +77,17 @@ consistent with the dumped state: the head at slot 175 and the dependent roots o
 - **Event topics:** an unknown topic in the request fails the whole subscription with 400 (`events/mod.rs:72-111`).
   Silver serves `head`, `head_v2`, `block`, `block_gossip`, `execution_payload_available` and others, but not
   `chain_reorg`.
+
+## `orb-devnet-1/`
+
+| File | Request | Captured as |
+|---|---|---|
+| `genesis.json`, `spec.json`, `fork_schedule.json`, `node_version.json`, `node_syncing.json`, `state_fork.json` | charon's startup calls | as served |
+| `validators_by_index.json` | `POST …/states/head/validators` `{"ids":["0","1","2","3"]}` | as served |
+| `validators_by_padded48.json` | the same with the four 48 B padded keys | as served |
+| `validators_by_xmss40.json` | the same with one 40 B key | as served |
+| `attester_duties_e2.json`, `_e3.json` | `POST …/duties/attester/{2,3}` for validators 0 to 255 | trimmed to validators 0 to 3 |
+| `ptc_duties_e2.json` | `POST …/duties/ptc/2` for validators 0 to 255 | trimmed to validators 0 to 3 |
+| `proposer_duties_v1_e2.json`, `proposer_duties_v2_e2.json` | `GET /eth/v{1,2}/validator/duties/proposer/2` | as served |
+| `attestation_data_s68.json` | `GET …/attestation_data?slot=68&committee_index=0` | as served |
+| `events.txt` | `GET /eth/v1/events?topics=head&topics=execution_payload_available` | 2 slots, raw |

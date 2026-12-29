@@ -1,0 +1,166 @@
+{
+ "dependent_root": "0x9ea4a337479a91992a58193c78c5266b6f9bdda3fc37c759ece095ccbb15da91",
+ "execution_optimistic": false,
+ "data": [
+  {
+   "pubkey": "0x0d2b4c9610ca95e7e03fd1323f2298c840f08e20a9ddc4a79f3068076ca9a77043672b382e130ff9",
+   "validator_index": "146",
+   "slot": "64"
+  },
+  {
+   "pubkey": "0x5f96820d344b97d5913aec1ab8f0b6e2d703b19357ab780a41af86dbeb01aad4fa7c6f477ed52218",
+   "validator_index": "3",
+   "slot": "65"
+  },
+  {
+   "pubkey": "0xafb655e9e3d4a951119d81f94fd78a1800dd25efdad13327a6ed03f6442be9ff3666884d347da418",
+   "validator_index": "9",
+   "slot": "66"
+  },
+  {
+   "pubkey": "0xa0743a77015aea23b126ef29b8db76d528d22faea171bf21b736a9b6776d60b615af96fc95c2571f",
+   "validator_index": "133",
+   "slot": "67"
+  },
+  {
+   "pubkey": "0xb86682f42b82432bbd0b76d48372fb784ab71cb5847057cc6c1b28b621122b49463d5656e0b46842",
+   "validator_index": "13",
+   "slot": "68"
+  },
+  {
+   "pubkey": "0x2fd85caa4378195ed288403782cbe6550439707993a39db0b4d29fc369084566d3e7612b36766305",
+   "validator_index": "6",
+   "slot": "69"
+  },
+  {
+   "pubkey": "0x81d3e5e207eecfb6a7df01a788c7fac1afcc71fe95b2ef2fab9bcf9efd4317668ba889dab0046316",
+   "validator_index": "69",
+   "slot": "70"
+  },
+  {
+   "pubkey": "0xb34befb28f1923b23b0c1f85dc506a041874b5c12175c1908ed162f3872683e2eebf3ca14989f724",
+   "validator_index": "131",
+   "slot": "71"
+  },
+  {
+   "pubkey": "0x05c9a9fcd577fb32408c2bf07535fb0b8849e51d3fc41dc4fb9792c041d8bb4a191e7cc6e94c174b",
+   "validator_index": "67",
+   "slot": "72"
+  },
+  {
+   "pubkey": "0x0ad123f7648924f52c3743f98be291ba639c8557a72c8e2653f302f163029511078eed324f99f0e1",
+   "validator_index": "74",
+   "slot": "73"
+  },
+  {
+   "pubkey": "0x143362f844b1c045d8e4bc763cf4f4db8c0c5bd97a17106f6faa0bb73cf3ca94c80a086e6fbbc68c",
+   "validator_index": "5",
+   "slot": "74"
+  },
+  {
+   "pubkey": "0xa8c793ad866525d9b766e734bece3d6becbb8724688c7a15a5dcad428b20bb709685d82081290984",
+   "validator_index": "193",
+   "slot": "75"
+  },
+  {
+   "pubkey": "0x5948cc6f75f20abd00883d53f186a44fa945c0f802626c158a47e343a16fbfa72b84ebdad0e93ae7",
+   "validator_index": "208",
+   "slot": "76"
+  },
+  {
+   "pubkey": "0x4e00db932b3a86747260810a5ee396d310585f275d572d91f69eceef12a9250771063381809a7136",
+   "validator_index": "0",
+   "slot": "77"
+  },
+  {
+   "pubkey": "0xb75e29c20e43449fa23e088520abd17eabf72049841c6801fd28b18f7a62e0acdd5b3c80d82ed6ac",
+   "validator_index": "202",
+   "slot": "78"
+  },
+  {
+   "pubkey": "0xbbec22cdf7eab6ccf6d5f3e42714c0a3fe56080c02463e56b7c52967c89df40aa5a2e42302e8d6aa",
+   "validator_index": "197",
+   "slot": "79"
+  },
+  {
+   "pubkey": "0x6af4355c2e5706875f3f1330cf86d546afe1866ebfc55b5bd7a8901866ad4d3e49bef066f822deb9",
+   "validator_index": "70",
+   "slot": "80"
+  },
+  {
+   "pubkey": "0xb2a891593c3379b6c1be6d7e2416d2665c2a62c4fc0f7c1422fc6c41e2da4a8b3c12b91514127f63",
+   "validator_index": "201",
+   "slot": "81"
+  },
+  {
+   "pubkey": "0x07fadbcac021023e709110ac8defcbe7c0407d0fdb3ba8fce306244b1a83650c8684a2a39fb82c53",
+   "validator_index": "66",
+   "slot": "82"
+  },
+  {
+   "pubkey": "0x60ae72b2541fb0dba41f8f7c19a30848b5aae4f5cd704bfd348f41a6c4930341b6c6b4e02419db67",
+   "validator_index": "200",
+   "slot": "83"
+  },
+  {
+   "pubkey": "0xe90b901c88d3484b5b3a989f8b324a255fb90c04f723c0f38e1fc220197fecec35613228ea0f4b7a",
+   "validator_index": "134",
+   "slot": "84"
+  },
+  {
+   "pubkey": "0x0f76edc4d251a63e22f443bf8c340edba060ce3c954fbd8079f946b83d5467d125c95a612168f565",
+   "validator_index": "195",
+   "slot": "85"
+  },
+  {
+   "pubkey": "0x05c9a9fcd577fb32408c2bf07535fb0b8849e51d3fc41dc4fb9792c041d8bb4a191e7cc6e94c174b",
+   "validator_index": "67",
+   "slot": "86"
+  },
+  {
+   "pubkey": "0x93f41347be9e692850df561b978cf3bb22fc1ac4c5a9a8f0891e959234d5a3126a30c261f40bde50",
+   "validator_index": "135",
+   "slot": "87"
+  },
+  {
+   "pubkey": "0xe6887e1220067985169668f7eb6c7c5c4e5efb69323437adbb922ad4278c43b67911d5e3a82c4710",
+   "validator_index": "129",
+   "slot": "88"
+  },
+  {
+   "pubkey": "0x5f96820d344b97d5913aec1ab8f0b6e2d703b19357ab780a41af86dbeb01aad4fa7c6f477ed52218",
+   "validator_index": "3",
+   "slot": "89"
+  },
+  {
+   "pubkey": "0x6d6f8c6744763cefc93d30f1234de30da9ceddb3c2c07690b730e22a3eff51ed2504fb345080f80f",
+   "validator_index": "148",
+   "slot": "90"
+  },
+  {
+   "pubkey": "0x5a43c30e8345f33afab257b6a2b22cfd9ba89c34809b59fdd749b439e4d6ae735545288cd8ab0303",
+   "validator_index": "75",
+   "slot": "91"
+  },
+  {
+   "pubkey": "0x35462a22c46eb89b3f27c9a9b561465181590825840f739636c1ba7b1ef2ab96af69ee4edb79a0e3",
+   "validator_index": "139",
+   "slot": "92"
+  },
+  {
+   "pubkey": "0x6df67d867a379e635b883c198435e85a2aca5ba745786ad19fbf77ae6f14958ef29f37d05a13f1f3",
+   "validator_index": "145",
+   "slot": "93"
+  },
+  {
+   "pubkey": "0xaf92b5a2c957d29d7e15317865beb945f67e163aca44e3d8752ae8f99ac8bdc042262d022f8225bb",
+   "validator_index": "10",
+   "slot": "94"
+  },
+  {
+   "pubkey": "0x07fadbcac021023e709110ac8defcbe7c0407d0fdb3ba8fce306244b1a83650c8684a2a39fb82c53",
+   "validator_index": "66",
+   "slot": "95"
+  }
+ ]
+}

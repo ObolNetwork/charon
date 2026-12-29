@@ -1,0 +1,42 @@
+{
+ "dependent_root": "0x9ea4a337479a91992a58193c78c5266b6f9bdda3fc37c759ece095ccbb15da91",
+ "execution_optimistic": false,
+ "data": [
+  {
+   "pubkey": "0x4e00db932b3a86747260810a5ee396d310585f275d572d91f69eceef12a9250771063381809a7136",
+   "validator_index": "0",
+   "committee_index": "0",
+   "committee_length": "8",
+   "committees_at_slot": "1",
+   "validator_committee_index": "0",
+   "slot": "74"
+  },
+  {
+   "pubkey": "0xa188a60f68a6d09cd84389539821635511ff25382e0f8f255f354898761b9bdcd1a6e41c043470bc",
+   "validator_index": "1",
+   "committee_index": "0",
+   "committee_length": "8",
+   "committees_at_slot": "1",
+   "validator_committee_index": "1",
+   "slot": "67"
+  },
+  {
+   "pubkey": "0x9deb34a72055e7425acd68b447c1d4ccc6445dd80b65e75df2edb6813318fa41d909e6c7de9b4359",
+   "validator_index": "2",
+   "committee_index": "0",
+   "committee_length": "8",
+   "committees_at_slot": "1",
+   "validator_committee_index": "7",
+   "slot": "82"
+  },
+  {
+   "pubkey": "0x5f96820d344b97d5913aec1ab8f0b6e2d703b19357ab780a41af86dbeb01aad4fa7c6f477ed52218",
+   "validator_index": "3",
+   "committee_index": "0",
+   "committee_length": "8",
+   "committees_at_slot": "1",
+   "validator_committee_index": "2",
+   "slot": "90"
+  }
+ ]
+}

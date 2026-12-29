@@ -1,0 +1,78 @@
+{
+ "execution_optimistic": false,
+ "finalized": false,
+ "data": [
+  {
+   "index": "0",
+   "balance": "8192000000000",
+   "status": "active_ongoing",
+   "validator": {
+    "version": "0",
+    "pubkey": "0x00000000000000004e00db932b3a86747260810a5ee396d310585f275d572d91f69eceef12a9250771063381809a7136",
+    "vrf_root": "0x4a6bfa481e82e5d0a2ab2794ce7150f880c2706399b3eb255e1e6170ce8739f0c2078b053e28ee44",
+    "execution_address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "max_effective_balance": "8192000000000",
+    "effective_balance": "8192000000000",
+    "slashed": false,
+    "activation_eligibility_epoch": "0",
+    "activation_epoch": "0",
+    "exit_epoch": "18446744073709551615",
+    "withdrawable_epoch": "18446744073709551615"
+   }
+  },
+  {
+   "index": "1",
+   "balance": "8192000000000",
+   "status": "active_ongoing",
+   "validator": {
+    "version": "0",
+    "pubkey": "0x0000000000000000a188a60f68a6d09cd84389539821635511ff25382e0f8f255f354898761b9bdcd1a6e41c043470bc",
+    "vrf_root": "0x790fdd3dd2240c45971ad02ee4cdd6b1100b990e2203aee1acb9cbe56853d7b9aa7cbf50610a4ecb",
+    "execution_address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "max_effective_balance": "8192000000000",
+    "effective_balance": "8192000000000",
+    "slashed": false,
+    "activation_eligibility_epoch": "0",
+    "activation_epoch": "0",
+    "exit_epoch": "18446744073709551615",
+    "withdrawable_epoch": "18446744073709551615"
+   }
+  },
+  {
+   "index": "2",
+   "balance": "8192000000000",
+   "status": "active_ongoing",
+   "validator": {
+    "version": "0",
+    "pubkey": "0x00000000000000009deb34a72055e7425acd68b447c1d4ccc6445dd80b65e75df2edb6813318fa41d909e6c7de9b4359",
+    "vrf_root": "0x5799723d3fd70f981b9582336846a6527eb5a6c8a18561663415c38e81d9d2c37f3a794be3976b51",
+    "execution_address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "max_effective_balance": "8192000000000",
+    "effective_balance": "8192000000000",
+    "slashed": false,
+    "activation_eligibility_epoch": "0",
+    "activation_epoch": "0",
+    "exit_epoch": "18446744073709551615",
+    "withdrawable_epoch": "18446744073709551615"
+   }
+  },
+  {
+   "index": "3",
+   "balance": "8192000000000",
+   "status": "active_ongoing",
+   "validator": {
+    "version": "0",
+    "pubkey": "0x00000000000000005f96820d344b97d5913aec1ab8f0b6e2d703b19357ab780a41af86dbeb01aad4fa7c6f477ed52218",
+    "vrf_root": "0xc38cfdacec0e8fc371dde7b494b8def9c9dea4f04f7ec8b8d5a6235776ef0448a0a5bc930bacf015",
+    "execution_address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "max_effective_balance": "8192000000000",
+    "effective_balance": "8192000000000",
+    "slashed": false,
+    "activation_eligibility_epoch": "0",
+    "activation_epoch": "0",
+    "exit_epoch": "18446744073709551615",
+    "withdrawable_epoch": "18446744073709551615"
+   }
+  }
+ ]
+}

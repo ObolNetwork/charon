@@ -7,7 +7,11 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -285,4 +289,76 @@ func TestIzarHTTPOff(t *testing.T) {
 
 	require.Equal(t, http.StatusNotFound, post.StatusCode, "no Izar attestation route")
 	require.Empty(t, bmock.IzarAttestations())
+}
+
+// TestIzarHTTPShapes checks the mock's Izar answers against answers captured from a running orb-devnet-1 beacon node
+// (testdata/izar/orb-devnet-1): the same fields, nesting and byte widths. Values differ.
+func TestIzarHTTPShapes(t *testing.T) {
+	bmock, _, genesis := newIzarMock(t)
+	current := uint64(time.Since(genesis)/time.Second) / izarSlotsPerEpoch
+	epoch := strconv.FormatUint(current, 10)
+
+	key := izarKey(3)
+	padded := "0x" + strings.Repeat("00", 8) + hex.EncodeToString(key[:])
+
+	for _, tc := range []struct {
+		method, path, body, captured string
+	}{
+		{http.MethodPost, "/eth/v1/beacon/states/head/validators", `{"ids":["` + padded + `"]}`, "validators_by_padded48.json"},
+		{http.MethodPost, "/eth/v1/beacon/states/head/validators", `{"ids":["12"]}`, "validators_by_index.json"},
+		{http.MethodPost, "/eth/v1/validator/duties/attester/" + epoch, `["10","11","12","13"]`, "attester_duties_e2.json"},
+		{http.MethodGet, "/eth/v2/validator/duties/proposer/" + epoch, "", "proposer_duties_v2_e2.json"},
+		{http.MethodGet, "/eth/v1/validator/duties/proposer/" + epoch, "", "proposer_duties_v1_e2.json"},
+		{http.MethodPost, "/eth/v1/validator/duties/ptc/" + epoch, `["10","11","12","13"]`, "ptc_duties_e2.json"},
+	} {
+		t.Run(tc.captured, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), tc.method, bmock.Address()+tc.path, strings.NewReader(tc.body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := new(http.Client).Do(req)
+			require.NoError(t, err)
+
+			defer resp.Body.Close()
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var got, want any
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
+
+			b, err := os.ReadFile(filepath.Join("testdata", "izar", "orb-devnet-1", tc.captured))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, &want))
+
+			require.Equal(t, jsonShape(want), jsonShape(got))
+		})
+	}
+}
+
+// jsonShape returns v with each list cut to its first element and each leaf replaced by its kind: a 0x-prefixed
+// string by its byte length, any other string by "string".
+func jsonShape(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		resp := make(map[string]any, len(v))
+		for k, x := range v {
+			resp[k] = jsonShape(x)
+		}
+
+		return resp
+	case []any:
+		if len(v) == 0 {
+			return []any{}
+		}
+
+		return []any{jsonShape(v[0])}
+	case string:
+		if hexStr, ok := strings.CutPrefix(v, "0x"); ok {
+			return "hex" + strconv.Itoa(len(hexStr)/2)
+		}
+
+		return "string"
+	default:
+		return fmt.Sprintf("%T", v)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,35 +38,7 @@ var izarFixtures = map[string]string{
 // genesis, Heze at epoch 1, Izar at epoch 5, mainnet preset). It pins what works and what charon gets wrong today, so a
 // change to either shows up here.
 func TestIzarStartup(t *testing.T) {
-	var (
-		mu        sync.Mutex
-		requested []string
-	)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-
-		requested = append(requested, r.Method+" "+r.URL.Path)
-		mu.Unlock()
-
-		name := izarFixtures[r.URL.Path]
-		if name == "" {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":404,"message":"not in the Izar startup fixtures"}`))
-
-			return
-		}
-
-		b, err := os.ReadFile(filepath.Join("..", "..", "testutil", "beaconmock", "testdata", "izar", name))
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(b)
-	}))
-	defer srv.Close()
+	srv, requested := izarServer(t, "")
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -144,12 +117,87 @@ func TestIzarStartup(t *testing.T) {
 	// Silver schedules no fork charon doesn't know.
 	require.NoError(t, eth2wrap.CheckUnknownForks(ctx, cl, 100))
 
-	mu.Lock()
-	defer mu.Unlock()
-
 	// Every request was answered from the fixtures: no other endpoint is on this path.
-	for _, req := range requested {
+	for _, req := range requested() {
 		_, ok := izarFixtures[strings.TrimPrefix(req, http.MethodGet+" ")]
 		require.True(t, ok, "unexpected request %s", req)
+	}
+}
+
+// TestIzarStartupOrbDevnet1 runs charon's startup calls against answers captured from a running orb-devnet-1 beacon
+// node (Silver, every fork up to Izar at genesis; testdata/izar/orb-devnet-1).
+func TestIzarStartupOrbDevnet1(t *testing.T) {
+	srv, requested := izarServer(t, "orb-devnet-1")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	izarVersion := [4]byte{0xa0, 0x00, 0x00, 0x38}
+
+	cl, err := eth2wrap.NewMultiHTTP(ctx, 5*time.Second, izarVersion, nil, []string{srv.URL}, nil)
+	require.NoError(t, err)
+
+	slotDuration, slotsPerEpoch, err := eth2wrap.FetchSlotsConfig(ctx, cl)
+	require.NoError(t, err)
+	require.Equal(t, 12*time.Second, slotDuration)
+	require.EqualValues(t, 32, slotsPerEpoch)
+
+	fork, err := cl.Fork(ctx, &eth2api.ForkOpts{State: "head"})
+	require.NoError(t, err)
+	require.Equal(t, eth2p0.Version(izarVersion), fork.Data.CurrentVersion)
+
+	forks, err := eth2wrap.FetchForkConfig(ctx, cl)
+	require.NoError(t, err)
+	require.True(t, forks.Active(eth2wrap.Izar, 0))
+	require.Equal(t, eth2wrap.ForkSchedule{Version: izarVersion, Epoch: 0}, forks[eth2wrap.Izar])
+	require.Equal(t, "izar", forks.ConsensusVersion(0))
+	require.NoError(t, eth2wrap.CheckUnknownForks(ctx, cl, 100))
+
+	for _, req := range requested() {
+		_, ok := izarFixtures[strings.TrimPrefix(req, http.MethodGet+" ")]
+		require.True(t, ok, "unexpected request %s", req)
+	}
+}
+
+// izarServer serves the startup fixtures of testutil/beaconmock/testdata/izar, or of its subdirectory dir, and returns
+// the requests it got.
+func izarServer(t *testing.T, dir string) (*httptest.Server, func() []string) {
+	t.Helper()
+
+	var (
+		mu        sync.Mutex
+		requested []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+
+		requested = append(requested, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+
+		name := izarFixtures[r.URL.Path]
+		if name == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":404,"message":"not in the Izar startup fixtures"}`))
+
+			return
+		}
+
+		b, err := os.ReadFile(filepath.Join("..", "..", "testutil", "beaconmock", "testdata", "izar", dir, name))
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(requested)
 	}
 }

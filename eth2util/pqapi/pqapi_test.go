@@ -359,3 +359,91 @@ func TestForkNameAt(t *testing.T) {
 	_, err = pqapi.ForkNameAt(map[string]any{"IZAR_FORK_EPOCH": "5"}, 5)
 	require.Error(t, err)
 }
+
+// TestOrbDevnet1Captures parses answers captured from a running orb-devnet-1 beacon node (Silver;
+// testutil/beaconmock/testdata/izar/orb-devnet-1) and checks they agree with each other: the same keys by validator
+// index across routes, and the dependent roots of a head event of epoch 2.
+func TestOrbDevnet1Captures(t *testing.T) {
+	captured := func(name string) []byte {
+		return fixture(t, filepath.Join("orb-devnet-1", name))
+	}
+
+	cl, _ := serve(t, map[string][]byte{
+		"POST /eth/v1/validator/duties/attester/2": captured("attester_duties_e2.json"),
+		"POST /eth/v1/validator/duties/attester/3": captured("attester_duties_e3.json"),
+		"GET /eth/v2/validator/duties/proposer/2":  captured("proposer_duties_v2_e2.json"),
+		"GET /eth/v1/validator/duties/proposer/2":  captured("proposer_duties_v1_e2.json"),
+		"POST /eth/v1/validator/duties/ptc/2":      captured("ptc_duties_e2.json"),
+	})
+
+	// Validator records carry the 48-byte padded key, whichever form the request used.
+	keys := make(map[uint64]pqapi.XMSSPubKey)
+
+	for _, name := range []string{"validators_by_padded48.json", "validators_by_index.json", "validators_by_xmss40.json"} {
+		valCl, _ := serve(t, map[string][]byte{"POST /eth/v1/beacon/states/head/validators": captured(name)})
+
+		vals, err := valCl.ValidatorsByIndex(t.Context(), "head", []uint64{0, 1, 2, 3})
+		require.NoError(t, err, name)
+		require.NotEmpty(t, vals, name)
+
+		for _, v := range vals {
+			if k, ok := keys[v.Index]; ok {
+				require.Equal(t, k, v.PubKey, "%s: validator %d", name, v.Index)
+			}
+
+			keys[v.Index] = v.PubKey
+		}
+	}
+
+	require.Len(t, keys, 4)
+
+	var head struct {
+		Previous string `json:"previous_duty_dependent_root"`
+		Current  string `json:"current_duty_dependent_root"`
+	}
+
+	for line := range strings.Lines(string(captured("events.txt"))) {
+		if data, ok := strings.CutPrefix(line, "data: "); ok && strings.Contains(data, "duty_dependent_root") {
+			require.NoError(t, json.Unmarshal([]byte(data), &head))
+			break
+		}
+	}
+
+	root := func(s string) [32]byte {
+		b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
+		require.NoError(t, err)
+
+		return [32]byte(b)
+	}
+	previous, current := root(head.Previous), root(head.Current)
+
+	att, err := cl.AttesterDuties(t.Context(), 2, []uint64{0, 1, 2, 3})
+	require.NoError(t, err)
+	require.Equal(t, previous, att.DependentRoot, "attester duties of E: the previous duty dependent root")
+	require.Len(t, att.Data, 4)
+
+	for _, d := range att.Data {
+		require.Equal(t, keys[d.ValidatorIndex], d.PubKey, "a duty's 40-byte key is the validator's")
+	}
+
+	next, err := cl.AttesterDuties(t.Context(), 3, []uint64{0, 1, 2, 3})
+	require.NoError(t, err)
+	require.Equal(t, current, next.DependentRoot, "attester duties of E+1: the current duty dependent root")
+
+	prop, err := cl.ProposerDuties(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, previous, prop.DependentRoot, "proposer v2 duties of E")
+	require.Len(t, prop.Data, 32)
+
+	propV1, err := cl.ProposerDutiesV1(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, current, propV1.DependentRoot, "proposer v1 duties of E")
+
+	ptc, err := cl.PTCDuties(t.Context(), 2, []uint64{0, 1, 2, 3})
+	require.NoError(t, err)
+	require.Equal(t, previous, ptc.DependentRoot, "PTC duties of E")
+
+	for _, d := range ptc.Data {
+		require.Equal(t, keys[d.ValidatorIndex], d.PubKey)
+	}
+}
