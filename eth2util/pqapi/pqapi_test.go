@@ -34,6 +34,39 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
+// firstEntry returns the first entry of a fixture's data array.
+func firstEntry(t *testing.T, body []byte) string {
+	t.Helper()
+
+	var envelope struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(body, &envelope))
+	require.NotEmpty(t, envelope.Data)
+
+	return string(envelope.Data[0])
+}
+
+// stripRaw returns the entries without their raw JSON, after checking each has some.
+func stripRaw[T any](t *testing.T, entries []T, raw func(*T) *json.RawMessage) []T {
+	t.Helper()
+
+	resp := make([]T, 0, len(entries))
+	for _, e := range entries {
+		r := raw(&e)
+		require.NotEmpty(t, *r)
+		*r = nil
+
+		resp = append(resp, e)
+	}
+
+	return resp
+}
+
+func valRaw(v *pqapi.Validator) *json.RawMessage    { return &v.Raw }
+func attRaw(d *pqapi.AttesterDuty) *json.RawMessage { return &d.Raw }
+func slotRaw(d *pqapi.SlotDuty) *json.RawMessage    { return &d.Raw }
+
 func key(b byte) pqapi.XMSSPubKey {
 	return pqapi.XMSSPubKey(bytes.Repeat([]byte{b}, pqapi.XMSSPubKeySize))
 }
@@ -95,6 +128,7 @@ func TestValidators(t *testing.T) {
 			vals, err := cl.Validators(t.Context(), "head", []pqapi.XMSSPubKey{key(2)})
 			require.NoError(t, err)
 			require.Len(t, vals, 1)
+			require.JSONEq(t, firstEntry(t, answer), string(vals[0].Raw), "the entry as the beacon node wrote it")
 			require.Equal(t, pqapi.Validator{
 				Index:            1,
 				Status:           "active_ongoing",
@@ -103,7 +137,7 @@ func TestValidators(t *testing.T) {
 				EffectiveBalance: 32_000_000_000,
 				ActivationEpoch:  0,
 				ExitEpoch:        ^uint64(0),
-			}, vals[0])
+			}, stripRaw(t, vals, valRaw)[0])
 
 			got := reqs()
 			require.Len(t, got, 1)
@@ -121,6 +155,22 @@ func TestValidators(t *testing.T) {
 		require.Len(t, vals, 1)
 		require.Equal(t, key(2), vals[0].PubKey)
 		require.JSONEq(t, `{"ids":["1"]}`, reqs()[0].body)
+	})
+
+	t.Run("by id", func(t *testing.T) {
+		cl, reqs := serve(t, map[string][]byte{path: fixture(t, "validators_by_padded48.json")})
+
+		set, err := cl.ValidatorsByID(t.Context(), "head", []pqapi.XMSSPubKey{key(2)}, []uint64{7})
+		require.NoError(t, err)
+		require.False(t, set.ExecutionOptimistic)
+		require.True(t, set.Finalized)
+		require.Len(t, set.Data, 1)
+		require.JSONEq(t, `{"ids":["0x0000000000000000`+strings.Repeat("02", pqapi.XMSSPubKeySize)+`","7"]}`, reqs()[0].body)
+
+		// No ids would ask for every validator: refused before any request.
+		_, err = cl.ValidatorsByID(t.Context(), "head", nil, nil)
+		require.ErrorContains(t, err, "without ids")
+		require.Len(t, reqs(), 1)
 	})
 }
 
@@ -140,7 +190,8 @@ func TestDuties(t *testing.T) {
 	require.Equal(t, []pqapi.AttesterDuty{
 		{PubKey: key(2), ValidatorIndex: 1, CommitteeLength: 1, CommitteesAtSlot: 1, Slot: 175},
 		{PubKey: key(3), ValidatorIndex: 2, CommitteeLength: 1, CommitteesAtSlot: 1, Slot: 183},
-	}, att.Data)
+	}, stripRaw(t, att.Data, attRaw))
+	require.JSONEq(t, firstEntry(t, fixture(t, "attester_duties_e5.json")), string(att.Data[0].Raw))
 	require.JSONEq(t, `["0","1","2","3"]`, reqs()[0].body)
 
 	// A padded duty key is accepted, as Silver's validator client accepts it.
@@ -149,19 +200,19 @@ func TestDuties(t *testing.T) {
 	})
 	padded, err := paddedCl.AttesterDuties(t.Context(), 5, []uint64{1})
 	require.NoError(t, err)
-	require.Equal(t, att.Data[0], padded.Data[0])
+	require.Equal(t, stripRaw(t, att.Data, attRaw)[0], stripRaw(t, padded.Data, attRaw)[0])
 
 	prop, err := cl.ProposerDuties(t.Context(), 5)
 	require.NoError(t, err)
 	require.Equal(t, dependent, prop.DependentRoot)
 	require.Len(t, prop.Data, 32)
-	require.Equal(t, pqapi.SlotDuty{PubKey: key(4), ValidatorIndex: 3, Slot: 160}, prop.Data[0])
+	require.Equal(t, pqapi.SlotDuty{PubKey: key(4), ValidatorIndex: 3, Slot: 160}, stripRaw(t, prop.Data, slotRaw)[0])
 
 	ptc, err := cl.PTCDuties(t.Context(), 5, []uint64{0, 1, 2, 3})
 	require.NoError(t, err)
 	require.Equal(t, dependent, ptc.DependentRoot)
 	require.NotEmpty(t, ptc.Data)
-	require.Equal(t, pqapi.SlotDuty{PubKey: key(1), ValidatorIndex: 0, Slot: 160}, ptc.Data[0])
+	require.Equal(t, pqapi.SlotDuty{PubKey: key(1), ValidatorIndex: 0, Slot: 160}, stripRaw(t, ptc.Data, slotRaw)[0])
 }
 
 // TestStrict checks that a malformed field anywhere fails the whole response, as Silver's validator client parses.

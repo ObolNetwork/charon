@@ -50,18 +50,37 @@ func New(addr string, timeout time.Duration, headers map[string]string) Client {
 // Validators returns the validator records of the XMSS keys at a state. Keys the state doesn't hold are left out, as
 // the beacon API does. Keys are sent in their 48-byte padded form, as Silver's validator client sends them.
 func (c Client) Validators(ctx context.Context, stateID string, keys []XMSSPubKey) ([]Validator, error) {
-	ids := make([]string, 0, len(keys))
+	set, err := c.ValidatorsByID(ctx, stateID, keys, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return set.Data, nil
+}
+
+// ValidatorsByIndex returns the validator records of the indices at a state.
+func (c Client) ValidatorsByIndex(ctx context.Context, stateID string, indices []uint64) ([]Validator, error) {
+	set, err := c.ValidatorsByID(ctx, stateID, nil, indices)
+	if err != nil {
+		return nil, err
+	}
+
+	return set.Data, nil
+}
+
+// ValidatorsByID returns the validator records of the XMSS keys and indices at a state, with the state's metadata. At
+// least one id is required: the beacon API answers an empty list with every validator.
+func (c Client) ValidatorsByID(ctx context.Context, stateID string, keys []XMSSPubKey, indices []uint64) (ValidatorSet, error) {
+	if len(keys) == 0 && len(indices) == 0 {
+		return ValidatorSet{}, errors.New("validators lookup without ids")
+	}
+
+	ids := make([]string, 0, len(keys)+len(indices))
 	for _, key := range keys {
 		padded := key.Padded()
 		ids = append(ids, fmt.Sprintf("%#x", padded[:]))
 	}
 
-	return c.validators(ctx, stateID, ids)
-}
-
-// ValidatorsByIndex returns the validator records of the indices at a state.
-func (c Client) ValidatorsByIndex(ctx context.Context, stateID string, indices []uint64) ([]Validator, error) {
-	ids := make([]string, 0, len(indices))
 	for _, idx := range indices {
 		ids = append(ids, strconv.FormatUint(idx, 10))
 	}
@@ -69,41 +88,54 @@ func (c Client) ValidatorsByIndex(ctx context.Context, stateID string, indices [
 	return c.validators(ctx, stateID, ids)
 }
 
-func (c Client) validators(ctx context.Context, stateID string, ids []string) ([]Validator, error) {
+func (c Client) validators(ctx context.Context, stateID string, ids []string) (ValidatorSet, error) {
 	body, err := json.Marshal(struct {
 		IDs []string `json:"ids"`
 	}{ids})
 	if err != nil {
-		return nil, errors.Wrap(err, "marshal validator ids")
+		return ValidatorSet{}, errors.Wrap(err, "marshal validator ids")
 	}
 
 	resp, err := c.do(ctx, http.MethodPost, "/eth/v1/beacon/states/"+url.PathEscape(stateID)+"/validators", body, nil)
 	if err != nil {
-		return nil, err
+		return ValidatorSet{}, err
 	}
 
 	var envelope struct {
-		Data *[]validatorJSON `json:"data"`
+		ExecutionOptimistic bool               `json:"execution_optimistic"`
+		Finalized           bool               `json:"finalized"`
+		Data                *[]json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(resp, &envelope); err != nil {
-		return nil, errors.Wrap(err, "unmarshal validators")
+		return ValidatorSet{}, errors.Wrap(err, "unmarshal validators")
 	}
 
 	if envelope.Data == nil {
-		return nil, errors.New("validators response without data")
+		return ValidatorSet{}, errors.New("validators response without data")
 	}
 
-	vals := make([]Validator, 0, len(*envelope.Data))
-	for _, v := range *envelope.Data {
-		val, err := v.validator()
-		if err != nil {
-			return nil, err
+	set := ValidatorSet{
+		ExecutionOptimistic: envelope.ExecutionOptimistic,
+		Finalized:           envelope.Finalized,
+		Data:                make([]Validator, 0, len(*envelope.Data)),
+	}
+
+	for _, raw := range *envelope.Data {
+		var v validatorJSON
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return ValidatorSet{}, errors.Wrap(err, "unmarshal validator")
 		}
 
-		vals = append(vals, val)
+		val, err := v.validator()
+		if err != nil {
+			return ValidatorSet{}, err
+		}
+
+		val.Raw = raw
+		set.Data = append(set.Data, val)
 	}
 
-	return vals, nil
+	return set, nil
 }
 
 // AttesterDuties returns the attester duties of the validator indices in an epoch. An Izar beacon node serves the
@@ -124,7 +156,17 @@ func (c Client) AttesterDuties(ctx context.Context, epoch uint64, indices []uint
 
 // ProposerDuties returns the proposer duties of an epoch (the v2 route, with the lookahead's dependent root).
 func (c Client) ProposerDuties(ctx context.Context, epoch uint64) (Duties[SlotDuty], error) {
-	resp, err := c.do(ctx, http.MethodGet, "/eth/v2/validator/duties/proposer/"+strconv.FormatUint(epoch, 10), nil, nil)
+	return c.proposerDuties(ctx, "v2", epoch)
+}
+
+// ProposerDutiesV1 returns the proposer duties of an epoch from the v1 route, whose dependent root is the block at the
+// end of the previous epoch.
+func (c Client) ProposerDutiesV1(ctx context.Context, epoch uint64) (Duties[SlotDuty], error) {
+	return c.proposerDuties(ctx, "v1", epoch)
+}
+
+func (c Client) proposerDuties(ctx context.Context, version string, epoch uint64) (Duties[SlotDuty], error) {
+	resp, err := c.do(ctx, http.MethodGet, "/eth/"+version+"/validator/duties/proposer/"+strconv.FormatUint(epoch, 10), nil, nil)
 	if err != nil {
 		return Duties[SlotDuty]{}, err
 	}
@@ -178,11 +220,11 @@ func indicesBody(indices []uint64) ([]byte, error) {
 	return b, nil
 }
 
-func parseDuties[J any, T any](resp []byte, convert func(J) (T, error)) (Duties[T], error) {
+func parseDuties[J any, T any](resp []byte, convert func(J, json.RawMessage) (T, error)) (Duties[T], error) {
 	var envelope struct {
-		DependentRoot       *root `json:"dependent_root"`
-		ExecutionOptimistic bool  `json:"execution_optimistic"`
-		Data                *[]J  `json:"data"`
+		DependentRoot       *root              `json:"dependent_root"`
+		ExecutionOptimistic bool               `json:"execution_optimistic"`
+		Data                *[]json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(resp, &envelope); err != nil {
 		return Duties[T]{}, errors.Wrap(err, "unmarshal duties")
@@ -202,8 +244,13 @@ func parseDuties[J any, T any](resp []byte, convert func(J) (T, error)) (Duties[
 		Data:                make([]T, 0, len(*envelope.Data)),
 	}
 
-	for _, d := range *envelope.Data {
-		duty, err := convert(d)
+	for _, raw := range *envelope.Data {
+		var d J
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return Duties[T]{}, errors.Wrap(err, "unmarshal duty")
+		}
+
+		duty, err := convert(d, raw)
 		if err != nil {
 			return Duties[T]{}, err
 		}

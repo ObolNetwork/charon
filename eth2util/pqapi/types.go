@@ -163,7 +163,7 @@ func decodeHex(digits string, out []byte, field string) error {
 	return nil
 }
 
-// Validator is the part of an Izar validator record that charon reads.
+// Validator is the part of an Izar validator record that charon reads, with the beacon node's entry as it came.
 type Validator struct {
 	Index            uint64
 	Status           string
@@ -173,6 +173,15 @@ type Validator struct {
 	Slashed          bool
 	ActivationEpoch  uint64
 	ExitEpoch        uint64
+	// Raw is the response entry as the beacon node wrote it, for passing on unchanged (core/validatorapi).
+	Raw json.RawMessage
+}
+
+// ValidatorSet is a validators response: the records and the state's metadata.
+type ValidatorSet struct {
+	ExecutionOptimistic bool
+	Finalized           bool
+	Data                []Validator
 }
 
 type validatorJSON struct {
@@ -226,6 +235,8 @@ type AttesterDuty struct {
 	CommitteesAtSlot        uint64
 	ValidatorCommitteeIndex uint64
 	Slot                    uint64
+	// Raw is the response entry as the beacon node wrote it.
+	Raw json.RawMessage
 }
 
 type attesterDutyJSON struct {
@@ -238,7 +249,7 @@ type attesterDutyJSON struct {
 	Slot                    *uint64Str `json:"slot"`
 }
 
-func (d attesterDutyJSON) duty() (AttesterDuty, error) {
+func (d attesterDutyJSON) duty(raw json.RawMessage) (AttesterDuty, error) {
 	if d.PubKey == nil || d.ValidatorIndex == nil || d.CommitteeIndex == nil || d.CommitteeLength == nil ||
 		d.CommitteesAtSlot == nil || d.ValidatorCommitteeIndex == nil || d.Slot == nil {
 		return AttesterDuty{}, errors.New("attester duty misses a field")
@@ -252,6 +263,7 @@ func (d attesterDutyJSON) duty() (AttesterDuty, error) {
 		CommitteesAtSlot:        uint64(*d.CommitteesAtSlot),
 		ValidatorCommitteeIndex: uint64(*d.ValidatorCommitteeIndex),
 		Slot:                    uint64(*d.Slot),
+		Raw:                     raw,
 	}, nil
 }
 
@@ -260,6 +272,8 @@ type SlotDuty struct {
 	PubKey         XMSSPubKey
 	ValidatorIndex uint64
 	Slot           uint64
+	// Raw is the response entry as the beacon node wrote it.
+	Raw json.RawMessage
 }
 
 type slotDutyJSON struct {
@@ -268,12 +282,12 @@ type slotDutyJSON struct {
 	Slot           *uint64Str `json:"slot"`
 }
 
-func (d slotDutyJSON) duty() (SlotDuty, error) {
+func (d slotDutyJSON) duty(raw json.RawMessage) (SlotDuty, error) {
 	if d.PubKey == nil || d.ValidatorIndex == nil || d.Slot == nil {
 		return SlotDuty{}, errors.New("slot duty misses a field")
 	}
 
-	return SlotDuty{PubKey: XMSSPubKey(*d.PubKey), ValidatorIndex: uint64(*d.ValidatorIndex), Slot: uint64(*d.Slot)}, nil
+	return SlotDuty{PubKey: XMSSPubKey(*d.PubKey), ValidatorIndex: uint64(*d.ValidatorIndex), Slot: uint64(*d.Slot), Raw: raw}, nil
 }
 
 // SingleAttestation is an attestation of one Izar validator with its leanXMSS signature, as submitted to

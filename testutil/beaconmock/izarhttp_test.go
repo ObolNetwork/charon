@@ -69,6 +69,8 @@ func TestIzarHTTP(t *testing.T) {
 	vals, err := cl.Validators(ctx, "head", []pqapi.XMSSPubKey{izarKey(3), izarKey(9)})
 	require.NoError(t, err)
 	require.Len(t, vals, 1, "unknown keys are dropped")
+	require.NotEmpty(t, vals[0].Raw)
+	vals[0].Raw = nil
 	require.Equal(t, pqapi.Validator{
 		Index:            12,
 		Status:           "active_ongoing",
@@ -80,6 +82,8 @@ func TestIzarHTTP(t *testing.T) {
 
 	byIndex, err := cl.ValidatorsByIndex(ctx, "head", []uint64{12, 99})
 	require.NoError(t, err)
+	require.Len(t, byIndex, 1)
+	byIndex[0].Raw = nil
 	require.Equal(t, vals, byIndex)
 
 	var dependent [32]byte
