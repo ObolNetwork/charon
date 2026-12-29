@@ -167,6 +167,10 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 		return err
 	}
 
+	if len(pqRound1) > 0 {
+		t.pqHook.ObserveCommit(ctx, duty, peerIdx, round, valueHash, pqRound1)
+	}
+
 	// Send to self (async since buffer is blocking).
 	go func() {
 		select {

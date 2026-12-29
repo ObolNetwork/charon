@@ -119,6 +119,9 @@ func (fenceHook) CommitShares(context.Context, core.Duty, int64, proto.Message) 
 func (fenceHook) Decided(context.Context, core.Duty, [32]byte, proto.Message, int64, map[int64][]*pbv1.QBFTPQRound1) {
 }
 
+func (fenceHook) ObserveCommit(context.Context, core.Duty, int64, int64, [32]byte, []*pbv1.QBFTPQRound1) {
+}
+
 func (fenceHook) Observer(core.Duty) bool { return false }
 
 func (h fenceHook) Participating(_ context.Context, duty core.Duty) error {

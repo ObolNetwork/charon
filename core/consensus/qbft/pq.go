@@ -40,6 +40,13 @@ type PQHook interface {
 	// the hook may release post-decision (round-0) material for exactly this value, and only for its entries. It runs
 	// before the subscribers (dutydb) see the value.
 	Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
+	// ObserveCommit is called with the round-1 shares of every signature-verified COMMIT of the duty, this node's own
+	// and the peers', in or outside a decision certificate, before or after the decision. A certificate holds exactly
+	// a quorum of COMMITs, which is t at charon's thresholds, so it has only one complete signing quorum: the other
+	// COMMITs of the decided round and value let the hook form rho from a quorum without an operator whose shares
+	// fail their commitment. It grants nothing on its own: the hook uses the shares only for the decided round and
+	// value, and checks rho against the commitment.
+	ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1)
 	// Observer returns true if this node must not vote in the duty's instance: the instance may have started before
 	// this process did, so a previous process may have voted in it before a crash (the hook's restart fence). The
 	// consensus then runs the instance as an observer: it sends none of its messages, not even to itself, and decides

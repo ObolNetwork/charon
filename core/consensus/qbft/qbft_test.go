@@ -302,6 +302,9 @@ func (h observerHook) Decided(_ context.Context, _ core.Duty, valueHash [32]byte
 	h.decided <- valueHash
 }
 
+func (observerHook) ObserveCommit(context.Context, core.Duty, int64, int64, [32]byte, []*pbv1.QBFTPQRound1) {
+}
+
 func (observerHook) Observer(core.Duty) bool { return true }
 
 func (observerHook) Participating(context.Context, core.Duty) error { return nil }

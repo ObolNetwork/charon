@@ -840,6 +840,11 @@ func (c *Consensus) handle(ctx context.Context, _ peer.ID, req proto.Message) (p
 		return nil, false, errors.New("duty expired or exempt", z.Any("duty", duty), c.dropFilter)
 	}
 
+	if entries := pbMsg.GetMsg().GetPqRound1(); c.pqHook != nil && len(entries) > 0 {
+		// verifyMsg checked the signature and that only a COMMIT carries round-1 shares.
+		c.pqHook.ObserveCommit(ctx, duty, msg.Source(), msg.Round(), msg.Value(), entries)
+	}
+
 	select {
 	case c.getRecvBuffer(duty) <- msg:
 		return nil, false, nil
