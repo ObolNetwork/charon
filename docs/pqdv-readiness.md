@@ -60,6 +60,61 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   The slot is covered by both fences: the persisted participation mark, and the clock (its instance can start 1 s
   before the slot). `TestAttesterRestart` in `core/pqdv` isolates the persisted one.
 
+## With a real silver-vc (acceptance 1)
+
+`-pq-silver-vc` runs one real `silver-vc --distributed` per node, in place of the mock VC, against the node's
+validator API (the normal listener). Everything the VC calls goes through charon's router: genesis, syncing, the event
+stream, validators and duties (charon answers them for PQ keys), `attestation_data` with `Eth-DV-Selections`, the
+selections POST and the partial submissions.
+
+```sh
+# silver-vc from ObolNetwork/pq-silver distributed-mode-devnet1, and the signing-root check tool
+cargo build -p silver_vc --bin silver-vc            # in the pq-silver checkout (a dev build is fast enough)
+cargo build --release                               # in the silver-signing-root tool (see below)
+CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run TestPQDVReadiness -integration -v \
+  -timeout 25m -pq-silver-vc=/path/to/silver-vc -pq-silver-signing-root=/path/to/silver-signing-root
+```
+
+What changes in this mode:
+- **Izar at genesis.** `silver-vc --distributed` requires it, so the anchor epoch is 0 and the scenario runs in
+  epochs 1 and 2 (the mock VC's run uses anchor 1, epochs 2 and 3).
+- **A devnet metadata directory** for `--network`: `config.yaml` with the beaconmock's fork versions (all forks to
+  Gloas at genesis, Izar at 0) and slot time, and a 40-byte `genesis.ssz` (genesis time and genesis validators root,
+  the only fields Silver reads from it).
+- **`-pq-silver-nodes`** sets how many nodes (the first ones) run silver-vc; the others run the mock VC. Each
+  silver-vc maps about 40 MiB of `/dev/shm` for its spine, under its own `XDG_DATA_HOME` (two clients sharing one
+  would share queues). A container with the default 64 MiB `/dev/shm` fits one; a host with more runs all four.
+- **The keys** are each node's PQ ceremony output (`--dv-keys <node>/pq`), opened without the cache
+  (`--dv-proof-only`), with leaf records created on first start (`--init-leaf-records`).
+- **Each node keeps one validator API address** across its restart, since a VC's beacon node URL is fixed.
+- **Checks before the scenario:**
+  - the attestation signing root that charon computes equals the one Silver computes for the same data, with
+    Silver's own chain-spec loading and domain functions (`-pq-silver-signing-root`; without it, silver-vc's own
+    refusal of a mismatched root shows up in its log);
+  - a head event reaches a VC through charon's validator API within 500 ms of the beacon node sending it.
+- **Logs:** each silver-vc logs to files in the test's temp dir (`-pq-silver-logs=<dir>` keeps copies). On failure
+  the test prints the first warnings and errors of each.
+- **Not checked in this mode:** the VC-side latency columns and the "one root per (key, leaf) across VCs" check use
+  the mock VC's reports. The charon-side checks (every attestation combined and verified at its leaf, one signature
+  per leaf and root at every node) still run, and Silver's leaf guard refuses a second root at a leaf.
+
+Measured at 8 s slots (2026-12-29), with silver-vc on node 0 and the mock VC on nodes 1 to 3 (`-pq-silver-nodes=1`):
+- **Result:** passed. 48 attestations expected over epochs 1 and 2, all combined and verified in time.
+  - Node 0, the Silver node, was the one restarted, in slot 37. Node 2 was offline in epoch 2.
+  - Latency from slot start, p50/p95/max: decided 742 ms / 3.024 s / 3.026 s, combined 2.095 s / 3.124 s / 3.168 s.
+- **Round 0:** 52 duties fell back to it ("no complete quorum in the decided commits"). That's the restart's
+  expected cost: node 0 lost silver-vc's round-1 shares for the rest of epoch 1.
+- **Found by the real VC, and fixed:**
+  - the beaconmock's fork schedule disagreed with its spec, so charon signed Izar attestations under a pre-Gloas
+    domain;
+  - `--pq-start-epoch 0` meant "derive";
+  - epoch 0's source checkpoint underflowed;
+  - Silver used the old round-1 tag.
+
+The signing-root tool is a scratch Rust bin outside any repo (path dependencies on the pq-silver checkout's
+`silver_config`, `silver_common` and `silver_beacon_state_data`): it prints `SigningDomains::signing_root` of
+silver-vc for a network directory, a slot and an object root.
+
 ## Measured
 
 At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 and 3:

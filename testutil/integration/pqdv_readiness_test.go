@@ -116,12 +116,18 @@ func TestPQDVReadiness(t *testing.T) {
 	lock, p2pKeys, _ := cluster.NewForT(t, pqValidators, pqThreshold, pqOperators, 1, random)
 
 	start := time.Now()
-	keys := pqKeys(t, lock.Definition, p2pKeys)
+	// A real silver-vc needs an Izar genesis (anchor 0); the mock VC runs the fork one epoch in.
+	anchor := uint64(pqAnchorEpoch)
+	if *pqSilverVC != "" {
+		anchor = 0
+	}
+
+	keys := pqKeys(t, lock.Definition, p2pKeys, anchor)
 	t.Logf("PQ DKG of %d orbit-v0 keys: %s", pqValidators, time.Since(start).Round(time.Millisecond))
 
 	// Start 3 slots before slot 20 of the anchor epoch, the VCs' epoch-ahead post.
 	// Whole seconds, as the beacon API's genesis_time: charon's timers and the harness share one clock.
-	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(pqAnchorEpoch*pqSlotsPerEpoch+17) * slotDuration)
+	genesis := time.Now().Truncate(time.Second).Add(-time.Duration(anchor*pqSlotsPerEpoch+17) * slotDuration)
 
 	set := beaconmock.PQOrbitSet{OrbitSize: pqOrbitSize}
 
@@ -145,12 +151,17 @@ func TestPQDVReadiness(t *testing.T) {
 		beaconmock.WithGenesisTime(genesis),
 		beaconmock.WithSlotDuration(slotDuration),
 		beaconmock.WithSlotsPerEpoch(pqSlotsPerEpoch),
-		beaconmock.WithSpecOverride("GLOAS_FORK_VERSION", "0x07000000"),
+		// Every fork before Izar at genesis, in the spec and in the fork schedule alike: charon's signing domains
+		// follow the fork schedule, and a VC's follow its chain config, so the two must agree.
+		beaconmock.WithSpecOverride("ELECTRA_FORK_EPOCH", "0"),
+		beaconmock.WithSpecOverride("FULU_FORK_EPOCH", "0"),
+		beaconmock.WithSpecOverride("GLOAS_FORK_VERSION", pqGloasForkVersion),
 		beaconmock.WithSpecOverride("GLOAS_FORK_EPOCH", "0"),
+		beaconmock.WithEndpoint("/eth/v1/config/fork_schedule", pqForkSchedule(anchor)),
 		// Izar (consensus-specs v1.7.3) from the anchor epoch, with orbit in it as on orb-devnet-1 (no separate
 		// pq-orbit fork): the attesting set below follows its core and orbit (CORE_SIZE and ORBIT_SIZE scaled down).
-		beaconmock.WithSpecOverride("IZAR_FORK_VERSION", "0x09000000"),
-		beaconmock.WithSpecOverride("IZAR_FORK_EPOCH", strconv.Itoa(pqAnchorEpoch)),
+		beaconmock.WithSpecOverride("IZAR_FORK_VERSION", pqIzarForkVersion),
+		beaconmock.WithSpecOverride("IZAR_FORK_EPOCH", strconv.FormatUint(anchor, 10)),
 		beaconmock.WithSpecOverride("CORE_SIZE", strconv.Itoa(pqValidators/2)),
 		beaconmock.WithSpecOverride("ORBIT_SIZE", strconv.Itoa(pqOrbitSize)),
 		beaconmock.WithPQOrbitAttesterDuties(set),
@@ -161,9 +172,12 @@ func TestPQDVReadiness(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	h := newPQHarness(t, ctx, bmock, lock, p2pKeys, keys, genesis, slotDuration, set)
+	h := newPQHarness(t, ctx, bmock, lock, p2pKeys, keys, genesis, slotDuration, set, anchor)
+	if *pqSilverVC != "" {
+		h.silver = newPQSilver(t, h)
+	}
 
-	firstEpoch := uint64(pqAnchorEpoch + 1)
+	firstEpoch := anchor + 1
 	restartSlot := h.firstDutySlot(t, firstEpoch*pqSlotsPerEpoch+4)
 	// The offline node leads round 1 of the first duty slot of its epoch, so that slot decides in round 2.
 	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
@@ -176,7 +190,16 @@ func TestPQDVReadiness(t *testing.T) {
 
 	for i := range pqOperators {
 		h.start(t, i)
-		h.startVC(t, i)
+
+		if h.silver != nil && h.silver.runs(i) {
+			h.silver.start(t, i)
+		} else {
+			h.startVC(t, i)
+		}
+	}
+
+	if h.silver != nil {
+		h.silver.checkEvents(t)
 	}
 
 	// The restart: crash 50 ms after the node's first message in the slot's instance (its PREPARE, then its round-1
@@ -226,7 +249,7 @@ type pqKeyFiles struct {
 
 // pqKeys runs the PQ DKG of the cluster: orbit-v0 core keys with the one-off leaves, pqLifetime attestation epochs from
 // the anchor and one leaf per class. It returns the files by validator, then operator.
-func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) [][]pqKeyFiles {
+func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anchor uint64) [][]pqKeyFiles {
 	t.Helper()
 
 	root := t.TempDir()
@@ -267,9 +290,10 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) [][]
 			Log:              log.DefaultConfig(),
 			Layout:           dvlayout.OrbitV0,
 			Role:             dvlayout.RoleCore,
-			AnchorEpoch:      pqAnchorEpoch,
+			AnchorEpoch:      anchor,
 			AnchorEpochSet:   true,
-			StartEpoch:       pqAnchorEpoch,
+			StartEpoch:       anchor,
+			StartEpochSet:    true,
 			LifetimeEpochs:   pqLifetime,
 			ClassLeaves:      1,
 			PTCLeaves:        1,
@@ -367,6 +391,8 @@ type pqHarness struct {
 	layout       dvlayout.Layout
 	set          beaconmock.PQOrbitSet
 	vals         []pqValidator
+	// silver runs a real silver-vc per node in place of the mock VC (-pq-silver-vc), nil otherwise.
+	silver *pqSilver
 
 	p2pKeys []*k1.PrivateKey
 	peers   []p2p.Peer
@@ -423,7 +449,7 @@ type pqNode struct {
 }
 
 func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock cluster.Lock, p2pKeys []*k1.PrivateKey,
-	keys [][]pqKeyFiles, genesis time.Time, slotDuration time.Duration, set beaconmock.PQOrbitSet,
+	keys [][]pqKeyFiles, genesis time.Time, slotDuration time.Duration, set beaconmock.PQOrbitSet, anchor uint64,
 ) *pqHarness {
 	t.Helper()
 
@@ -434,12 +460,12 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 	forks, err := eth2wrap.FetchForkConfig(ctx, bmock)
 	require.NoError(t, err)
 	require.True(t, forks.Active(eth2wrap.Gloas, 0))
-	require.Equal(t, "izar", forks.ConsensusVersion(pqAnchorEpoch))
+	require.Equal(t, "izar", forks.ConsensusVersion(eth2p0.Epoch(anchor)))
 
 	slotOffset, err := core.NewSlotOffsetFunc(ctx, bmock, func() eth2wrap.ForkForkSchedule { return forks })
 	require.NoError(t, err)
 
-	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, pqAnchorEpoch, dvlayout.DevnetLifetimeEpochs)
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, dvlayout.DevnetLifetimeEpochs)
 	require.NoError(t, err)
 	layout, err = layout.WithClassLeaves(1)
 	require.NoError(t, err)
@@ -808,7 +834,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp, duties))
 	require.NoError(t, err)
 
-	n.server = httptest.NewServer(router)
+	n.server = h.serve(t, i, router)
 
 	fetch, err := fetcher.New(ctx, h.bmock, nil, false, nil, forks, pqSlotsPerEpoch, nil, nil, false)
 	require.NoError(t, err)
@@ -899,6 +925,8 @@ func (h *pqHarness) stop(i int) {
 
 	h.urls[i].Store("http://127.0.0.1:1")
 	n.cancel()
+	// A VC's event stream never completes, and Close waits for every request in flight.
+	n.server.CloseClientConnections()
 	n.server.Close()
 	_ = n.host.Close()
 	n.comp.Close()
