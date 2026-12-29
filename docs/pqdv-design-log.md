@@ -217,8 +217,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **A smaller VC.** The VC needs no lock parser, no node-signature verification, no expected-lock-hash
       configuration and no origin policy. The lock stays charon's format, free to change while it's v0.
     - **One lock authority.** charon does every lock check in one place.
-    - **It fails closed.** If the keystore's root differs from the lock's, every proof charon serves fails at the
-      VC, and the VC releases nothing. The cost is liveness, not safety.
+    - **It fails closed for message-dependent output.** If the keystore's root differs from the lock's, every proof
+      charon serves fails at the VC, and the VC releases no round-2 part. The cost is liveness, not safety.
 
     **Costs and limits:**
     - **The trust root is local.** It's a file the operator's own tool wrote, not something every node signed. An
@@ -230,29 +230,30 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **A wrong root shows up as liveness, not as a clear error.** A VC with the wrong root refuses every proof. The
       operator needs a log line that names the root mismatch, not just "proof failed".
 
-    **What is safety and what is liveness.**
-    - **The safety-critical parts are the proof check and the record, not where the pin comes from.**
-      - The VC must check every leaf's commitment proof against its pinned root before round 2.
-      - Its leaf record must pin the signer inputs, which include the cache root. tlxmss does this: the record's
-        identity carries the digest of those inputs, a reopen under another cache is refused, and a retry gives the
-        identical part.
-    - **With those in place, a wrong pin, honest or tampered at provisioning, costs liveness:**
-      - proofs fail, so nothing is signed;
-      - at worst, each VC opens each leaf once under a randomness value that charon chose. A one-time signature
-        tolerates that (an external review is asked to confirm).
-      - Two quorums can't both sign at one leaf, because 2t > n means they share a VC, and that VC has already
-        recorded the leaf.
-    - **It turns into a safety risk together with record loss or rollback.**
-      - After a restore, the pin is the only thing still fixing ρ per leaf.
-      - If an attacker controlled the pin, a malicious charon could get a second, different opening at a leaf from a
-        VC whose record is gone. With t such VCs, the key can be forged.
-      - That's the threat the boot fence and the clock floor exist for. A pin that charon can't rewrite narrows it
-        further.
-    - **Dropping the proof check altogether is a safety risk outright** (entry 8).
+    **Conditions (12-29 external review).** The keystore pin stands only with all of these:
+    - **Only approved shares are activated.** A trusted local provisioning step validates the cache, the complete
+      lock, its signatures, the origin and the intended deployment once. It then publishes the approved keystores into
+      the signer's input directory atomically, after success.
+      - A keystore can exist after a failed ceremony, because the DKG exports keys before final lock agreement. So a
+        VC must never activate every keystore it finds in a directory.
+      - Where mounting the wrong complete directory is plausible, compare against an independently configured
+        deployment identifier.
+    - **charon can't write the pin.** A read-only VC mount isn't enough if charon can write the underlying file.
+    - **M2–M4 stay together:**
+      - the proof check against the fixed pin, before any message-dependent output (round 1 runs without a proof);
+      - the record pinning the signer inputs;
+      - recovery by default on every signer start whose storage freshness is uncertain, with clone exclusion as an
+        operational requirement.
 
-    So the line that matters isn't "lock or keystore". It's whether the VC checks proofs against a pin charon can't
-    rewrite, and fixes that pin in its records. A keystore on the VC's own mount meets that. An unverified lock on a
-    mount charon's host can write doesn't.
+      A pin carries no history of used leaves or votes, so it never replaces recovery.
+
+    **Not claimed.** This entry doesn't claim the following, and nothing relies on them:
+    - that a wrong or tampered pin only costs liveness;
+    - that one opening per leaf under a charon-chosen randomness value is harmless;
+    - anything about what fewer than t openings of a second codeword leak.
+
+    Those are open cryptographic questions. The intersection argument (2t − n greater than the number of
+    equivocating indices) holds at 3-of-4 with one equivocating index. At 2-of-3 it holds only with none.
 
     **Rejected alternative:** the VC verifies the lock itself (the expected hash and all node signatures).
     - It's stronger only where the keystore's root could be wrong while the lock is right.
