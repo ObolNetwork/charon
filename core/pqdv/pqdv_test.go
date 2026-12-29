@@ -1440,6 +1440,16 @@ func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round i
 	return resp, nil
 }
 
+// ObserveCommit drops every COMMIT for the victim, whose view is only its certificate, so it has no honest quorum and
+// signs via round 0. TestRhoFromCommitsOutsideCertificate covers the COMMIT seen outside the certificate.
+func (h byzantineHook) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {
+	if h.victim {
+		return
+	}
+
+	h.Component.ObserveCommit(ctx, duty, source, round, valueHash, entries)
+}
+
 func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if h.victim {
 		view := make(map[int64][]*pbv1.QBFTPQRound1)

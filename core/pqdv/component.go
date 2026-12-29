@@ -189,13 +189,19 @@ type slotState struct {
 	// may release its round-0 shares to a peer that decided the same value.
 	decided   bool
 	valueHash [32]byte
+	round     int64
 	// resolved is closed once rho is formed for every selection, or the round-0 fetch gave up. It is separate from
 	// decided, so a node answers round-0 requests while it still waits for rho itself.
 	resolved   chan struct{}
 	fetching   bool
 	committers map[int]bool
 	// round0 holds the peers' round-0 shares by source and DV.
-	round0     map[int]map[core.PubKey][]byte
+	round0 map[int]map[core.PubKey][]byte
+	// commits holds the round-1 shares of every COMMIT seen for the slot (ObserveCommit), by source, round and value,
+	// the first per source and round: an honest node commits once per round.
+	commits map[commitKey]map[core.PubKey][]byte
+	// rejected are the operators already reported for round-1 shares that failed their commitment in this slot.
+	rejected   map[int]bool
 	selections map[core.PubKey]Selection
 	roots      map[core.PubKey][32]byte
 	partials   map[core.PubKey]map[int]Partial
@@ -470,6 +476,8 @@ func (c *Component) slot(slot uint64) *slotState {
 			resolved:   make(chan struct{}),
 			committers: make(map[int]bool),
 			round0:     make(map[int]map[core.PubKey][]byte),
+			commits:    make(map[commitKey]map[core.PubKey][]byte),
+			rejected:   make(map[int]bool),
 			selections: make(map[core.PubKey]Selection),
 			roots:      make(map[core.PubKey][32]byte),
 			partials:   make(map[core.PubKey]map[int]Partial),
@@ -886,8 +894,17 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		return
 	}
 
-	s.decided, s.valueHash, s.committers = true, valueHash, committers
+	s.decided, s.valueHash, s.round, s.committers = true, valueHash, round, committers
 	s.roots = roots
+
+	// The certificate holds exactly a quorum of COMMITs; add the other COMMITs of the decided round and value seen so
+	// far, so rho can come from a quorum without an operator whose shares fail. The certificate's are kept for the
+	// retries of later COMMITs (ObserveCommit).
+	for source, m := range bySource {
+		s.commits[commitKey{source: source, round: round, valueHash: valueHash}] = m
+	}
+
+	mergeCommits(s, round, valueHash, bySource, committers)
 
 	for pubkey := range roots {
 		key := c.conf.Keys[pubkey]
@@ -899,7 +916,9 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 
 		sel := Selection{PubKey: pubkey, Index: key.Index, Leaf: leaf, Root: roots[pubkey]}
 
-		rho, set, err := c.combineRho(key.Key, leaf, pubkey, bySource)
+		rho, set, rejected, err := c.combineRho(key.Key, leaf, pubkey, bySource)
+		reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
+
 		if err != nil {
 			log.Debug(ctx, "No PQ rho from the decided commits, falling back to round 0", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
 		} else {
@@ -1146,8 +1165,12 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 
 	formed := make(map[core.PubKey]Selection)
 
+	rejectedBy := make(map[core.PubKey]uint16)
+
 	for _, pubkey := range pending {
-		rho, set, err := c.combineRho(c.conf.Keys[pubkey].Key, leaf, pubkey, bySource)
+		rho, set, rejected, err := c.combineRho(c.conf.Keys[pubkey].Key, leaf, pubkey, bySource)
+		rejectedBy[pubkey] = rejected
+
 		if err != nil {
 			continue
 		}
@@ -1156,6 +1179,10 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 	}
 
 	c.mu.Lock()
+
+	for pubkey, rejected := range rejectedBy {
+		reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
+	}
 
 	var withRho []core.PubKey
 
@@ -1264,10 +1291,23 @@ func anyShares(bySource map[int]map[core.PubKey][]byte, pubkey core.PubKey) bool
 	return false
 }
 
-// combineRho returns rho of a DV from the first quorum (ascending) whose members all have shares in the decided
-// COMMITs and that combines, checked against c_e.
-func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySource map[int]map[core.PubKey][]byte) ([ShareSize]byte, uint16, error) {
-	err := errors.New("no complete quorum in the decided commits")
+// combineRho returns rho of a DV from the first quorum (ascending) whose members all have shares in bySource and that
+// combines, checked against c_e, with the quorum.
+//
+// Round-1 shares are masked per quorum, so a single share can't be checked on its own: only a quorum's combination is
+// checked against c_e. If a complete quorum fails, combineRho tries every complete quorum and also returns the operators
+// in some failing quorum and in no combining one (rejected), as a bitmask: those whose shares fail their commitment. A
+// bad share can't choose rho: c_e is a hash of rho, so every quorum that combines gives the same value, and a second,
+// different value would be a hash collision, which combineRho refuses. The cost of the full pass is one XOR and one hash
+// per complete quorum, at most C(10, 5) = 252 quorums at the largest cluster (maxOperators), and it runs only after a
+// failure.
+func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySource map[int]map[core.PubKey][]byte) (rho [ShareSize]byte, chosen, rejected uint16, err error) {
+	var (
+		failed, combined uint16
+		found            bool
+	)
+
+	err = errors.New("no complete quorum in the decided commits")
 
 	for _, set := range AllQuorums(c.conf.Operators, c.conf.Threshold) {
 		members := Members(set)
@@ -1289,21 +1329,186 @@ func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySourc
 		}
 
 		var (
-			rho  [ShareSize]byte
+			r    [ShareSize]byte
 			cerr error
 		)
 
-		if !c.useKeys(func() { rho, cerr = key.CombineRound1(leaf, members, shares) }) {
-			return [ShareSize]byte{}, 0, errClosed
-		}
-		if cerr == nil {
-			return rho, set, nil
+		if !c.useKeys(func() { r, cerr = key.CombineRound1(leaf, members, shares) }) {
+			return [ShareSize]byte{}, 0, 0, errClosed
 		}
 
-		err = cerr
+		switch {
+		case cerr != nil:
+			failed |= set
+			err = cerr
+		case !found:
+			rho, chosen, found = r, set, true
+			combined |= set
+
+			if failed == 0 {
+				// The common case: the first complete quorum combines, nothing to attribute.
+				return rho, chosen, 0, nil
+			}
+		case r != rho:
+			return [ShareSize]byte{}, 0, 0, errors.New("two quorums combine to different rho values")
+		default:
+			combined |= set
+		}
 	}
 
-	return [ShareSize]byte{}, 0, err
+	if !found {
+		return [ShareSize]byte{}, 0, 0, err
+	}
+
+	return rho, chosen, failed &^ combined, nil
+}
+
+// reportRejectedUnsafe logs and counts, once per slot, each operator in rejected (a bitmask) whose round-1 shares
+// failed their commitment. The caller holds the lock.
+func reportRejectedUnsafe(ctx context.Context, s *slotState, slot uint64, pubkey core.PubKey, rejected uint16) {
+	for _, op := range Members(rejected) {
+		if s.rejected[op] {
+			continue
+		}
+
+		s.rejected[op] = true
+		round1Rejected.WithLabelValues(strconv.Itoa(op)).Inc()
+		log.Warn(ctx, "PQ round-1 shares of an operator failed their commitment, rho formed without them", nil,
+			z.Int("operator", op), z.U64("slot", slot), z.Any("pubkey", pubkey))
+	}
+}
+
+// mergeCommits adds to bySource the observed COMMITs of the decided round and value whose sources it lacks, and marks
+// those sources as committers. The caller holds the lock.
+func mergeCommits(s *slotState, round int64, valueHash [32]byte, bySource map[int]map[core.PubKey][]byte, committers map[int]bool) {
+	for k, m := range s.commits {
+		if k.round != round || k.valueHash != valueHash {
+			continue
+		}
+
+		if _, ok := bySource[k.source]; !ok {
+			bySource[k.source] = m
+		}
+
+		committers[k.source] = true
+	}
+}
+
+// commitKey identifies an observed COMMIT: its source, round and value.
+type commitKey struct {
+	source    int
+	round     int64
+	valueHash [32]byte
+}
+
+// ObserveCommit stores the round-1 shares of a COMMIT of the duty (qbft.PQHook), the first per source and round, for
+// the DVs of this cluster. Once the slot is decided, a COMMIT of the decided round and value retries rho for the DVs
+// still without it, so a quorum without a failing operator forms rho on the COMMIT path rather than in round 0.
+func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {
+	if duty.Type != core.DutyAttester || source < 0 || int(source) >= c.conf.Operators || round < 1 ||
+		round > int64(c.rounds(duty.Type)) || c.pastCutoff(duty.Slot) {
+		return
+	}
+
+	shares := make(map[core.PubKey][]byte)
+
+	for _, e := range entries {
+		pubkey := core.PubKey(e.GetPubkey())
+		if _, ok := c.conf.Keys[pubkey]; !ok || len(e.GetShares()) == 0 || len(e.GetShares()) > maxQuorumShares {
+			continue
+		}
+
+		shares[pubkey] = bytes.Clone(e.GetShares())
+	}
+
+	if len(shares) == 0 {
+		return
+	}
+
+	c.mu.Lock()
+
+	s := c.slot(duty.Slot)
+
+	for k := range s.commits {
+		if k.source == int(source) && k.round == round {
+			c.mu.Unlock()
+			return // An honest node commits once per round: keep the first.
+		}
+	}
+
+	s.commits[commitKey{source: int(source), round: round, valueHash: valueHash}] = shares
+
+	retry := s.decided && s.round == round && s.valueHash == valueHash && len(pendingUnsafe(s)) > 0
+	c.mu.Unlock()
+
+	if retry {
+		c.combineCommits(ctx, duty.Slot, s)
+	}
+}
+
+// combineCommits retries rho of the pending DVs of a decided slot from every COMMIT of the decided round and value
+// seen so far.
+func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotState) {
+	leaf, err := c.leaf(slot)
+	if err != nil {
+		return
+	}
+
+	c.mu.Lock()
+
+	pending := pendingUnsafe(s)
+	bySource := make(map[int]map[core.PubKey][]byte)
+	committers := make(map[int]bool)
+	mergeCommits(s, s.round, s.valueHash, bySource, committers)
+	c.mu.Unlock()
+
+	formed := make(map[core.PubKey]Selection)
+	rejectedBy := make(map[core.PubKey]uint16)
+
+	for _, pubkey := range pending {
+		rho, set, rejected, err := c.combineRho(c.conf.Keys[pubkey].Key, leaf, pubkey, bySource)
+		rejectedBy[pubkey] = rejected
+
+		if err == nil {
+			formed[pubkey] = Selection{Rho: &rho, Decided: set}
+		}
+	}
+
+	c.mu.Lock()
+
+	for pubkey, rejected := range rejectedBy {
+		reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
+	}
+
+	for source := range committers {
+		s.committers[source] = true
+	}
+
+	var withRho []core.PubKey
+
+	for pubkey, f := range formed {
+		sel := s.selections[pubkey]
+		if sel.Rho != nil {
+			continue
+		}
+
+		sel.Rho, sel.Decided = f.Rho, f.Decided
+		sel.Quorums = c.preference(f.Decided, s.committers)
+		s.selections[pubkey] = sel
+		withRho = append(withRho, pubkey)
+
+		log.Debug(ctx, "PQ rho from a COMMIT outside the decision certificate", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))
+	}
+
+	if len(pendingUnsafe(s)) == 0 {
+		closeOnce(s.resolved)
+	}
+
+	c.mu.Unlock()
+
+	for _, pubkey := range withRho {
+		c.tryCombine(context.WithoutCancel(ctx), core.NewAttesterDuty(slot), pubkey)
+	}
 }
 
 // preference returns this node's quorums: the decided quorum first, then by members that committed (descending), then
