@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -326,4 +327,102 @@ func TestClientEventHandlerErrorPropagation(t *testing.T) {
 
 	err = client.start(ctx, eventHandler)
 	require.ErrorIs(t, err, parserErr, "expected error from event handler to be returned")
+}
+
+// silverEvents serves the event stream as Silver's beacon node does: a subscription naming any topic outside served
+// is refused whole with 400; an accepted one gets a head event. It records each request's topics.
+func silverEvents(t *testing.T, served ...string) (*httptest.Server, func() [][]string) {
+	t.Helper()
+
+	var (
+		mu   sync.Mutex
+		reqs [][]string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		topics := r.URL.Query()["topics"]
+
+		mu.Lock()
+
+		reqs = append(reqs, topics)
+		mu.Unlock()
+
+		for _, topic := range topics {
+			if !slices.Contains(served, topic) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":400,"message":"unknown topic"}`))
+
+				return
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: head\ndata: {\"slot\":\"1\"}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv, func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([][]string(nil), reqs...)
+	}
+}
+
+// TestClientDropsRefusedTopics: a beacon node refusing the whole subscription for unknown topics (Silver serves no
+// chain_reorg or block_gossip) gets one subscription of head and the optional topics it serves.
+func TestClientDropsRefusedTopics(t *testing.T) {
+	srv, reqs := silverEvents(t, sseHeadEvent, sseBlockEvent, "execution_payload_available")
+
+	cl, err := newClient(srv.URL, make(http.Header))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	heads := make(chan *event, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- cl.start(ctx, func(_ context.Context, e *event, _ string) error {
+			select {
+			case heads <- e:
+			default:
+			}
+
+			return nil
+		})
+	}()
+
+	select {
+	case e := <-heads:
+		require.Equal(t, sseHeadEvent, e.Event)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "no head event")
+	}
+
+	cancel()
+	require.NoError(t, <-done)
+
+	require.Equal(t, []string{sseHeadEvent, sseBlockEvent}, cl.topics)
+
+	got := reqs()
+	require.Equal(t, []string{sseHeadEvent, sseChainReorgEvent, sseBlockGossipEvent, sseBlockEvent}, got[0], "the full set first")
+	require.Equal(t, []string{sseHeadEvent, sseBlockEvent}, got[len(got)-1], "then the served ones in one stream")
+}
+
+// TestClientRequiresHead: a beacon node that refuses head is an error, not a silent stream without head events.
+func TestClientRequiresHead(t *testing.T) {
+	srv, _ := silverEvents(t, sseBlockEvent)
+
+	cl, err := newClient(srv.URL, make(http.Header))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err = cl.start(ctx, func(context.Context, *event, string) error { return nil })
+	require.ErrorContains(t, err, "head event topic")
 }

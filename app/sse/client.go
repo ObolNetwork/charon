@@ -36,12 +36,21 @@ type client struct {
 	retry      time.Duration
 	httpClient *http.Client
 	headers    http.Header
+	// topics are the subscribed event topics, head first; nil for a test client with a fixed path.
+	topics []string
 }
 
 var (
 	errStreamConn = errors.New("cannot connect to the stream")
-	defaultRetry  = time.Second
+	// errTopicsRefused is a 400 to the subscription: the beacon node doesn't serve one of the topics. Some (Silver)
+	// refuse the whole request for one unknown topic instead of ignoring it.
+	errTopicsRefused = errors.NewSentinel("beacon node refused the event topics")
+	defaultRetry     = time.Second
 )
+
+// optionalTopics are the topics charon subscribes to beside head, and does without if a beacon node doesn't serve
+// them: chain reorgs, and the block gossip and import times of the block metrics.
+var optionalTopics = []string{sseChainReorgEvent, sseBlockGossipEvent, sseBlockEvent}
 
 func newClient(addr string, header http.Header) (*client, error) {
 	prefixedAddr := addr
@@ -55,20 +64,101 @@ func newClient(addr string, header http.Header) (*client, error) {
 	}
 
 	u.Path = "/eth/v1/events"
-	q := u.Query()
-	q.Add("topics", sseHeadEvent)
-	q.Add("topics", sseChainReorgEvent)
-	q.Add("topics", sseBlockGossipEvent)
-	q.Add("topics", sseBlockEvent)
-	u.RawQuery = q.Encode()
 
-	return &client{
+	c := &client{
 		addr:       addr,
 		sseURL:     u,
 		retry:      defaultRetry,
 		httpClient: &http.Client{},
 		headers:    header,
-	}, nil
+	}
+	c.setTopics(append([]string{sseHeadEvent}, optionalTopics...))
+
+	return c, nil
+}
+
+// setTopics sets the subscribed topics and the stream URL's query.
+func (c *client) setTopics(topics []string) {
+	c.topics = topics
+
+	q := make(url.Values)
+	for _, topic := range topics {
+		q.Add("topics", topic)
+	}
+
+	c.sseURL.RawQuery = q.Encode()
+}
+
+// dropRefusedTopics subscribes to the optional topics that the beacon node accepts beside head, after it refused the
+// whole set: it asks for head with each optional topic and keeps those answered with 200. head is mandatory: a
+// beacon node that refuses head alone is an error. The reduced set holds until charon restarts.
+func (c *client) dropRefusedTopics(ctx context.Context) error {
+	ok, err := c.accepts(ctx, []string{sseHeadEvent})
+	if err != nil {
+		return err
+	} else if !ok {
+		return errors.Wrap(errTopicsRefused, "beacon node refuses the head event topic")
+	}
+
+	keep := []string{sseHeadEvent}
+
+	var dropped []string
+
+	for _, topic := range optionalTopics {
+		ok, err := c.accepts(ctx, []string{sseHeadEvent, topic})
+		if err != nil {
+			return err
+		}
+
+		if ok {
+			keep = append(keep, topic)
+		} else {
+			dropped = append(dropped, topic)
+		}
+	}
+
+	log.Warn(ctx, "Beacon node doesn't serve some event topics, subscribing without them", nil,
+		z.Any("dropped_topics", dropped), z.Str("addr", log.RedactURL(c.addr, true)))
+
+	c.setTopics(keep)
+
+	return nil
+}
+
+// accepts returns whether the beacon node answers a subscription to the topics with 200, closing it right away.
+func (c *client) accepts(ctx context.Context, topics []string) (bool, error) {
+	u := *c.sseURL
+
+	q := make(url.Values)
+	for _, topic := range topics {
+		q.Add("topics", topic)
+	}
+
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false, errors.Wrap(err, "create new request")
+	}
+
+	req.Header = c.headers.Clone()
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false, errStreamConn
+	}
+
+	_ = resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusBadRequest:
+		return false, nil
+	default:
+		return false, errors.New("invalid response status code", z.Int("status_code", resp.StatusCode))
+	}
 }
 
 func newClientForT(addr, path string) (*client, error) {
@@ -98,6 +188,8 @@ func newClientForT(addr, path string) (*client, error) {
 func (c *client) start(ctx context.Context, eventFn EventHandler) error {
 	backoff := func() {}
 	backoffSet := false
+	// The topics are narrowed once at most: a refusal of the narrowed set is an error, not another round of probes.
+	narrowed := false
 
 	for {
 		err := c.connect(ctx, eventFn)
@@ -112,6 +204,25 @@ func (c *client) start(ctx context.Context, eventFn EventHandler) error {
 		case ctx.Err() != nil:
 			// Exit function if context done.
 			return nil //nolint:nilerr
+		case errors.Is(err, errTopicsRefused) && len(c.topics) > 1 && !narrowed:
+			// Resubscribe with the topics the beacon node serves, head among them, or fail without head.
+			err := c.dropRefusedTopics(ctx)
+			if errors.Is(err, errStreamConn) {
+				// The beacon node went away while probing: probe again after the next refusal.
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(c.retry):
+				}
+
+				continue
+			} else if err != nil {
+				return errors.Wrap(err, "handle SSE payload", z.Str("url", log.RedactURL(c.sseURL.String(), false)))
+			}
+
+			narrowed = true
+
+			continue
 		default:
 			// If error is not stream-related error, do not attempt retries and return the error.
 			if !errors.Is(err, errStreamConn) {
@@ -174,6 +285,8 @@ func (c *client) connect(ctx context.Context, eventFn EventHandler) error {
 				}
 			}
 		}
+	case http.StatusBadRequest:
+		return errors.Wrap(errTopicsRefused, "subscribe", z.Int("status_code", resp.StatusCode))
 	default:
 		return errors.New("invalid response status code", z.Int("status_code", resp.StatusCode))
 	}

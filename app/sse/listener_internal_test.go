@@ -490,3 +490,45 @@ func TestBlockProcessingTimeCleanup(t *testing.T) {
 	_, found = l.blockGossipTimes[150]
 	require.False(t, found)
 }
+
+// TestListenerIzarHeadEvents: against a beacon node that refuses topics it doesn't serve (the Izar beaconmock, as
+// Silver), the listener still delivers head events, from a subscription narrowed to the topics the node serves.
+func TestListenerIzarHeadEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	const slotsPerEpoch = 8
+
+	genesis := time.Now().Truncate(time.Second).Add(-2 * slotsPerEpoch * time.Second)
+
+	bmock, err := beaconmock.New(ctx,
+		beaconmock.WithGenesisTime(genesis),
+		beaconmock.WithSlotDuration(time.Second),
+		beaconmock.WithSlotsPerEpoch(slotsPerEpoch),
+		beaconmock.WithPQOrbitAttesterDuties(beaconmock.PQOrbitSet{Core: []eth2p0.ValidatorIndex{1}}),
+		beaconmock.WithIzarHTTP(beaconmock.IzarHTTPConfig{
+			Validators: []beaconmock.IzarValidator{{Index: 1}},
+			HeadDelay:  50 * time.Millisecond,
+		}),
+	)
+	require.NoError(t, err)
+
+	l, err := StartListener(ctx, bmock, func() eth2wrap.ForkForkSchedule { return nil }, []string{bmock.Address()}, nil)
+	require.NoError(t, err)
+
+	heads := make(chan eth2p0.Slot, 8)
+
+	l.SubscribeHeadEvent(func(_ context.Context, slot eth2p0.Slot, _ eth2p0.Root, _ string) {
+		select {
+		case heads <- slot:
+		default:
+		}
+	})
+
+	select {
+	case slot := <-heads:
+		require.Positive(t, uint64(slot))
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "no head event from the Izar beacon node")
+	}
+}
