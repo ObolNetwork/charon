@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"maps"
@@ -329,46 +328,31 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anch
 		require.NoError(t, err)
 		require.Len(t, lock.Validators, pqValidators)
 
+		// charon's tree holds only public files; the VC's tree the share and its password.
+		require.NoError(t, pq.CheckNoSecrets(filepath.Join(dir, "pq")))
+
 		for v := range pqValidators {
-			vdir := filepath.Join(dir, "pq", fmt.Sprintf("validator_%d", v))
-			password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
+			name := fmt.Sprintf("validator_%d", v)
+			vcDir := filepath.Join(dir, pq.ValidatorKeysDirName, name)
+			charonDir := filepath.Join(dir, "pq", name)
+
+			password, err := os.ReadFile(filepath.Join(vcDir, "keystore.txt"))
 			require.NoError(t, err)
 
 			pin, err := lock.Validators[v].Pin()
 			require.NoError(t, err)
 
-			keystore := filepath.Join(vdir, "keystore.json")
 			resp[v] = append(resp[v], pqKeyFiles{
-				keystore: keystore,
+				keystore: filepath.Join(vcDir, "keystore.json"),
 				password: password,
-				cache:    filepath.Join(vdir, "cache.ssz"),
-				public:   pqPublicKeystore(t, keystore),
+				cache:    filepath.Join(charonDir, "cache.ssz"),
+				public:   filepath.Join(charonDir, pq.PublicKeystoreName),
 				pin:      pin,
 			})
 		}
 	}
 
 	return resp
-}
-
-// pqPublicKeystore writes the keystore without its crypto section next to it, all that charon's combiner gets.
-func pqPublicKeystore(t *testing.T, keystore string) string {
-	t.Helper()
-
-	b, err := os.ReadFile(keystore)
-	require.NoError(t, err)
-
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(b, &fields))
-	delete(fields, "crypto")
-
-	b, err = json.Marshal(fields)
-	require.NoError(t, err)
-
-	public := filepath.Join(filepath.Dir(keystore), "keystore-public.json")
-	require.NoError(t, os.WriteFile(public, b, 0o600))
-
-	return public
 }
 
 // pqValidator is a DV of the cluster.

@@ -990,7 +990,7 @@ func TestRunFakeEngineOneOffs(t *testing.T) {
 		require.NoError(t, err)
 
 		for i, dir := range dirs {
-			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+			vdir := filepath.Join(dir, ValidatorKeysDirName, fmt.Sprintf("validator_%d", v))
 
 			got, err := os.ReadFile(filepath.Join(vdir, OneOffRhoFile))
 			require.NoError(t, err)

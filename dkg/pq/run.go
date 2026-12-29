@@ -117,7 +117,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	defer unlock()
 
 	pqDir := filepath.Join(conf.DataDir, pqDirName)
-	if err := checkPQDir(pqDir); err != nil {
+	if err := checkOutputDirs(pqDir); err != nil {
 		return err
 	}
 
@@ -177,7 +177,8 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	// The unencrypted key shares live only in the staging dir, which is wiped when Run returns, on success, failure or
 	// interrupt, after the ceremonies are closed and before the report is written. The output tree under pqDir only
-	// receives encrypted keystores, public caches, passwords (as keystore.txt) and the lock.
+	// receives encrypted keystores, public caches, passwords (as keystore.txt) and the lock; once the lock is agreed,
+	// the keystores, passwords and one-off files move to the VC's tree in one rename (publishValidatorKeys).
 	staging, err := newStaging(ctx, conf.StagingDir, conf.DataDir)
 	if err != nil {
 		return fail(reasonConfig, err)
@@ -201,8 +202,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			log.Warn(ctx, "PQ DKG failed: the output dir holds only encrypted keystores, public caches and keystore "+
-				"passwords of finished ceremonies, and no lock; move it away before running again", nil, z.Str("pq_dir", pqDir))
+			log.Warn(ctx, "PQ DKG failed: nothing was published for the validator client; the pq dir holds only encrypted "+
+				"keystores, public caches and keystore passwords of finished ceremonies, and no agreed lock; move it away before "+
+				"running again", nil, z.Str("pq_dir", pqDir))
 		}
 	}()
 
@@ -364,6 +366,10 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	if err := writeOneOffSidecars(lock, pqDir, self); err != nil {
 		return fail(reasonOneOffs, err)
+	}
+
+	if err := publishValidatorKeys(pqDir, lock.LockHash, len(lock.Validators)); err != nil {
+		return fail(reasonExport, err)
 	}
 
 	if err := syncer.shutdown(ctx, lockWait); err != nil {

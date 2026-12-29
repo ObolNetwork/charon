@@ -47,7 +47,7 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 		var ks []string
 
 		for _, op := range ops {
-			files, err := filepath.Glob(filepath.Join(node(op), "pq", "validator_*", "keystore.json"))
+			files, err := filepath.Glob(filepath.Join(node(op), pq.ValidatorKeysDirName, "validator_*", "keystore.json"))
 			require.NoError(t, err)
 
 			ks = append(ks, files...)
@@ -70,15 +70,31 @@ func TestPQDealerOfflineExamplePQ(t *testing.T) {
 
 		require.FileExists(t, filepath.Join(node(i), "charon-enr-private-key"))
 
+		// charon's tree holds the public files only; the VC's tree the share, its password and the one-off files.
+		require.NoError(t, pq.CheckNoSecrets(filepath.Join(node(i), "pq")))
+
+		lockHash, err := os.ReadFile(filepath.Join(node(i), pq.ValidatorKeysDirName, pq.LockHashFile))
+		require.NoError(t, err)
+		require.Equal(t, lock.LockHash+"\n", string(lockHash))
+
 		for v := range 2 {
-			vdir := filepath.Join(node(i), "pq", "validator_"+strconv.Itoa(v))
-			for _, f := range []string{"keystore.json", "keystore.txt", "cache.ssz", pq.OneOffRhoFile, "deal.json"} {
+			name := "validator_" + strconv.Itoa(v)
+			for _, f := range []string{pq.PublicKeystoreName, "cache.ssz", "deal.json"} {
+				require.FileExists(t, filepath.Join(node(i), "pq", name, f))
+			}
+
+			vdir := filepath.Join(node(i), pq.ValidatorKeysDirName, name)
+			for _, f := range []string{"keystore.json", "keystore.txt", pq.OneOffRhoFile} {
 				require.FileExists(t, filepath.Join(vdir, f))
 			}
 
 			records := pq.OneOffRecords(vdir, i)
 			require.FileExists(t, filepath.Join(records, "leafguard-0"))
 			require.FileExists(t, filepath.Join(records, pq.OneOffSidecarFile))
+
+			public, err := os.ReadFile(filepath.Join(node(i), "pq", name, pq.PublicKeystoreName))
+			require.NoError(t, err)
+			require.NotContains(t, string(public), "crypto")
 		}
 	}
 
@@ -217,7 +233,7 @@ func TestPQDealerWithDepositPQ(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Contains(t, strings.ToLower(entries[0].WithdrawalCredentials), strings.TrimPrefix(dealerWithdrawalA, "0x"))
 
-	keystores, err := filepath.Glob(filepath.Join(dir, "node*", "pq", "validator_0", "keystore.json"))
+	keystores, err := filepath.Glob(filepath.Join(dir, "node*", pq.ValidatorKeysDirName, "validator_0", "keystore.json"))
 	require.NoError(t, err)
 
 	_, code, err = runCLI(t, "alpha", "pq", "deposit", "sign", "--enable-dormant-one-offs", "--offline", "--dealer", "--json",

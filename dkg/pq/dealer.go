@@ -44,9 +44,10 @@ type dealResult struct {
 }
 
 // Deal makes every validator key of def with a trusted dealer (tlxmss_deal) and writes, for each operator i, the same
-// tree as charon alpha pq dkg under nodeDirs[i]/pq: per validator a keystore (its password in keystore.txt), the public
-// cache, the provisioned one-off records (one_off_records/<i>), one_off_rho.json and tlxmss's deal.json; and a PQ lock
-// whose keys are of origin "dealer", signed by every operator key in nodeKeys, with the one-off sidecars bound to it.
+// trees as charon alpha pq dkg: under nodeDirs[i]/pq the PQ lock (keys of origin "dealer", signed by every operator key
+// in nodeKeys) and per validator the public keystore, the public cache and tlxmss's deal.json; under
+// nodeDirs[i]/pq-validator-keys per validator the keystore, its password in keystore.txt, the provisioned one-off
+// records (one_off_records/<i>, with sidecars bound to the lock) and one_off_rho.json (see publishValidatorKeys).
 //
 // A dealer sees every secret of every key and could sign alone for as long as it kept them; tlxmss zeroizes them once
 // the keystores are written. Use it for disposable keys, or where the dealer is trusted anyway. Every import path
@@ -103,7 +104,7 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 	}
 
 	for _, dir := range nodeDirs {
-		if err := checkPQDir(filepath.Join(dir, pqDirName)); err != nil {
+		if err := checkOutputDirs(filepath.Join(dir, pqDirName)); err != nil {
 			return Lock{}, err
 		}
 	}
@@ -147,6 +148,10 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		}
 
 		if err := writeOneOffSidecars(lock, pqDir, i); err != nil {
+			return Lock{}, err
+		}
+
+		if err := publishValidatorKeys(pqDir, lock.LockHash, len(lock.Validators)); err != nil {
 			return Lock{}, err
 		}
 	}

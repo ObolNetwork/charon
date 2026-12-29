@@ -1281,7 +1281,7 @@ func loadRegKeystore(path string, cfg *testRegistrationConfig) (regKeystore, [pq
 
 		out.Cache = cfg.CacheFile
 		if out.Cache == "" {
-			out.Cache = filepath.Join(filepath.Dir(path), "cache.ssz")
+			out.Cache = pq.CachePath(path)
 		}
 
 		out.Records = filepath.Join(cfg.RecordsDir, strconv.Itoa(ks.Index))

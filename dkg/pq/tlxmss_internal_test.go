@@ -83,7 +83,7 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	require.EqualValues(t, 100, val.AnchorEpoch)
 
 	// The keystore names its layout and nests its cache pin.
-	b, err := os.ReadFile(filepath.Join(dirs[0], pqDirName, "validator_0", keystoreName))
+	b, err := os.ReadFile(filepath.Join(dirs[0], ValidatorKeysDirName, "validator_0", keystoreName))
 	require.NoError(t, err)
 
 	var keystore struct {
@@ -135,7 +135,8 @@ func requireOneOffFiles(t *testing.T, dirs []string, lock Lock) {
 		)
 
 		for i, dir := range dirs {
-			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+			vdir := filepath.Join(dir, ValidatorKeysDirName, fmt.Sprintf("validator_%d", v))
+			cache := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v), cacheName)
 			records := OneOffRecords(vdir, i)
 
 			require.FileExists(t, filepath.Join(records, "leafguard-0"))
@@ -159,7 +160,7 @@ func requireOneOffFiles(t *testing.T, dirs []string, lock Lock) {
 			password, err := os.ReadFile(filepath.Join(vdir, passwordName))
 			require.NoError(t, err)
 
-			s, err := pqdv.OpenSigner(filepath.Join(vdir, keystoreName), password, filepath.Join(vdir, cacheName), records, pqdv.OpenResume, pin)
+			s, err := pqdv.OpenSigner(filepath.Join(vdir, keystoreName), password, cache, records, pqdv.OpenResume, pin)
 			require.NoError(t, err)
 
 			defer s.Close()
@@ -216,12 +217,13 @@ func requireKeysSign(t *testing.T, dirs []string, lock Lock, threshold int, quor
 		signers := make([]*signer, len(dirs))
 
 		for i, dir := range dirs {
-			vdir := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v))
+			vdir := filepath.Join(dir, ValidatorKeysDirName, fmt.Sprintf("validator_%d", v))
+			cache := filepath.Join(dir, pqDirName, fmt.Sprintf("validator_%d", v), cacheName)
 
 			password, err := os.ReadFile(filepath.Join(vdir, passwordName))
 			require.NoError(t, err)
 
-			s, err := openSigner(filepath.Join(vdir, keystoreName), password, filepath.Join(vdir, cacheName), filepath.Join(t.TempDir(), "records"), openProvision)
+			s, err := openSigner(filepath.Join(vdir, keystoreName), password, cache, filepath.Join(t.TempDir(), "records"), openProvision)
 			require.NoError(t, err)
 
 			defer s.Close()

@@ -143,7 +143,7 @@ func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) er
 		var keystores []string
 
 		for _, dir := range nodeDirs {
-			ks, err := filepath.Glob(filepath.Join(dir, "pq", "validator_*", "keystore.json"))
+			ks, err := filepath.Glob(filepath.Join(dir, pq.ValidatorKeysDirName, "validator_*", "keystore.json"))
 			if err != nil {
 				return errors.Wrap(err, "find keystores")
 			}
