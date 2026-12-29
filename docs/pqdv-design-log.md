@@ -179,3 +179,15 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - The keystore gets no layout fields for it (lead, 12-29).
     - `charon alpha test registration`'s bench keys keep anchor 0. They're throwaway keys that are timed, never
       signed with.
+25. **One operator's bad round-1 shares don't cost the COMMIT path.** A decision certificate holds exactly a quorum of
+    COMMITs, ⌈2n/3⌉, which is t at charon's thresholds. So it has only one complete signing quorum. When a VC sent bad
+    shares (Silver with the old tag), every duty that operator committed to fell back to round 0. The hook now gets
+    every COMMIT (`PQHook.ObserveCommit`), its own and its peers', in or outside the certificate. The component forms
+    rho from any complete quorum of the decided round and value, and retries pending DVs when a later COMMIT arrives.
+    - Shares are masked per quorum, so one share can't be checked on its own. After a failing quorum, the component
+      tries every complete quorum: at most 120 at charon's thresholds, at about 6 µs each. Operators that appear only
+      in failing quorums are logged and counted (`core_pqdv_round1_share_rejected_total{operator}`).
+    - A bad share can't choose rho. c_e is a hash of rho, so every quorum that combines gives the same value; a second
+      value would be a collision, and it's refused.
+    - Only the decided round and value count, and only the first COMMIT per source and round, since an honest node
+      commits once per round. Round 0 stays the fallback when no complete quorum combines, as with two bad operators.

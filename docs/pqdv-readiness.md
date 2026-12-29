@@ -104,6 +104,9 @@ Measured at 8 s slots (2026-12-29), with silver-vc on node 0 and the mock VC on 
   - Latency from slot start, p50/p95/max: decided 742 ms / 3.024 s / 3.026 s, combined 2.095 s / 3.124 s / 3.168 s.
 - **Round 0:** 52 duties fell back to it ("no complete quorum in the decided commits"). That's the restart's
   expected cost: node 0 lost silver-vc's round-1 shares for the rest of epoch 1.
+  - Before the fix in design log 25, Silver's old-tag shares sent every duty that node committed to into round 0, even
+    with three good shares present. The certificate holds exactly t COMMITs. charon now also uses the COMMITs outside
+    it and reports the failing operator.
 - **Found by the real VC, and fixed:**
   - the beaconmock's fork schedule disagreed with its spec, so charon signed Izar attestations under a pre-Gloas
     domain;
