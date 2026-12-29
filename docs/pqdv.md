@@ -21,7 +21,8 @@ What runs on this branch today:
 - **A real PQ validator client.** `silver-vc --distributed`, on our fork of Silver (an Izar client), attests through
   charon's validator API in the [readiness test](pqdv-readiness.md). charon and Silver compute the same signing roots.
 - **Faults.** In the same test, a node restarting mid-duty and a node offline for an epoch cost no attestation, and
-  no leaf is opened for two roots.
+  no leaf is opened for two roots. If one operator's VC sends bad round-1 shares, charon forms the randomness from the other operators'
+  COMMITs and reports that operator, so the duty stays on the fast path (design log 25).
 - **Around the duties:**
   - registration and deposit tooling for EIP-8483 and Izar;
   - the signer interface, proposed upstream as
