@@ -16,8 +16,8 @@ const (
 	// proofMax is the most bytes of a commitment proof: 32 branch nodes for the SSZ list limit 2^32 (TLXMSS_PROOF_MAX).
 	proofMax = proofFixed + 32*32
 
-	// ProofRefetchMax is the most refetches of a missing commitment proof a VC makes per (key, leaf): each re-posts the
-	// duty's round-0 entry alone, which charon answers with the proof whether or not it stores the share.
+	// ProofRefetchMax is the most refetches of a missing commitment proof a VC makes per (key, leaf): each posts the
+	// duty's entry again, identical, which charon answers with the proof whether or not it stores the shares.
 	ProofRefetchMax = 2
 )
 
@@ -71,8 +71,8 @@ type proofJSON struct {
 
 // SharesResult is the per-entry result of a distributed_validator_selections request, in request order: the entry's
 // validator and leaf as posted, and the leaf's commitment with its proof whenever the leaf is charon's agreed leaf for
-// the duty and in the key's ranges, whatever else happened to the entry (stored, a duplicate, a just-in-time round 0,
-// or a failure such as LATE). Otherwise both are null.
+// the duty and in the key's ranges, whatever else happened to the entry (stored, a duplicate, or a failure
+// such as LATE). Otherwise both are null.
 type SharesResult struct {
 	ValidatorIndex string     `json:"validator_index"`
 	LeafIndex      string     `json:"leaf_index"`

@@ -51,8 +51,8 @@ type Config struct {
 	Layout dvlayout.Layout
 	// SlotsPerEpoch of the network.
 	SlotsPerEpoch uint64
-	// Rounds overrides K per duty type (see DefaultRounds): the VC posts round-1 shares for rounds 0..K; COMMITs of
-	// rounds above K carry none.
+	// Rounds overrides K per duty type (see DefaultRounds): the VC posts round-1 shares for QBFT rounds 1..K; COMMITs
+	// of rounds above K carry none.
 	Rounds map[core.DutyType]int
 	// Keys are the DVs by root public key.
 	Keys map[core.PubKey]ValidatorKey
@@ -64,7 +64,9 @@ type Config struct {
 	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares. New refuses a config with
 	// neither CurrentSlot nor EarliestStart: the restart fence and barrier fail closed.
 	CurrentSlot func() uint64
-	// RhoWait bounds the wait of the selections header for rho after the decision.
+	// RhoWait bounds the wait of the selections header for rho after the decision: for COMMITs outside the decision
+	// certificate that complete a quorum (ObserveCommit). A DV still without rho after it gets no selection, and its
+	// duty is missed.
 	RhoWait time.Duration
 	// Deadline returns the usefulness deadline of a duty (DeadlineFunc): an attestation signed later misses the slot's
 	// aggregators. It is required: New refuses nil. Every time limit of a duty derives from it (see cutoff).
@@ -94,8 +96,8 @@ type Config struct {
 // later has no path on chain.
 const AttestationDeadline = 6600 * time.Millisecond
 
-// SignBudget is reserved before a duty's usefulness deadline for what follows the release of rho: the round-0
-// fallback, VC signing, the combine and gossip.
+// SignBudget is reserved before a duty's usefulness deadline for what follows the release of rho: VC signing, the
+// combine and gossip.
 const SignBudget = 600 * time.Millisecond
 
 // DeadlineFunc returns Config.Deadline from the slot timing: the slot start plus AttestationDeadline, scaled to the
@@ -109,9 +111,8 @@ func DeadlineFunc(genesis time.Time, slotDuration time.Duration) func(core.Duty)
 // The time limits of a duty, all from its absolute usefulness deadline D (Config.Deadline):
 //
 //   - The cutoff, D - SignBudget (6000 ms after the slot start for an attestation): the release of randomness ends.
-//     No share post is accepted, no round-1 share rides on a COMMIT, no round-0 share is served or fetched (the
-//     fetch's requests are bounded by it), a decision at or after it expires without a selection, and the selections
-//     header lists only DVs that already have rho.
+//     No share post is accepted, no round-1 share rides on a COMMIT, a decision at or after it expires without a
+//     selection, and the selections header lists only DVs that already have rho.
 //   - The deadline D (6600 ms): partials are accepted from the VC and the peers until it, and a combined signature is
 //     published only before it, never later.
 
@@ -159,8 +160,8 @@ type Signed struct {
 	Signature [SignatureSize]byte
 }
 
-// Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil if it did not
-// combine) and the quorums containing this node in preference order. The VC signs every listed quorum and submits
+// Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil while it hasn't formed;
+// Selections returns only selections with rho) and the quorums containing this node in preference order. The VC signs every listed quorum and submits
 // all of them at once, the overflow of the first partial in supplementary partials (see PartialCapacity).
 type Selection struct {
 	PubKey core.PubKey
@@ -172,8 +173,6 @@ type Selection struct {
 	Quorums []uint16
 	// Decided is the quorum whose shares gave rho, 0 if none.
 	Decided uint16
-	// Round0 is true when rho came from the post-decision (round-0) shares, not the decided COMMITs.
-	Round0 bool
 }
 
 type dutyKey struct {
@@ -188,18 +187,14 @@ type leafKey struct {
 
 // slotState is the signing state of the attester duty of a slot.
 type slotState struct {
-	// decided is set once this node holds the decision certificate (a quorum of COMMITs) of valueHash: from then on it
-	// may release its round-0 shares to a peer that decided the same value.
+	// decided is set once this node holds the decision certificate (a quorum of COMMITs) of valueHash.
 	decided   bool
 	valueHash [32]byte
 	round     int64
-	// resolved is closed once rho is formed for every selection, or the round-0 fetch gave up. It is separate from
-	// decided, so a node answers round-0 requests while it still waits for rho itself.
+	// resolved is closed once rho is formed for every selection. A selection still pending waits for COMMITs
+	// outside the certificate (ObserveCommit) until RhoWait expires; then it gets no selection.
 	resolved   chan struct{}
-	fetching   bool
 	committers map[int]bool
-	// round0 holds the peers' round-0 shares by source and DV.
-	round0 map[int]map[core.PubKey][]byte
 	// commits holds the round-1 shares of every COMMIT seen for the slot (ObserveCommit), by source, round and value,
 	// the first per source and round: an honest node commits once per round.
 	commits map[commitKey]map[core.PubKey][]byte
@@ -221,8 +216,6 @@ type Component struct {
 	broadcast func(ctx context.Context, duty core.Duty, set core.ParSignedDataSet) error
 	subs      []func(context.Context, Signed)
 
-	// fetchRound0 asks a peer (by 0-based operator index) for its round-0 shares; nil disables the fallback.
-	fetchRound0 func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error)
 	// bootSlot and bootTime are the wall clock when the component started: it never attaches round >= 1 shares to an
 	// instance that may have started before then, which may have run before a restart.
 	bootSlot   uint64
@@ -248,7 +241,7 @@ type Component struct {
 	proofOrder []leafKey
 
 	mu        sync.Mutex
-	shares    map[dutyKey][][]byte // Round r (0..K) at index r: 20 bytes per quorum of this node, nil if absent.
+	shares    map[dutyKey][][]byte // QBFT round r (1..K) at index r (index 0 unused): 20 bytes per quorum of this node.
 	leafSlots map[leafKey]uint64
 	slots     map[uint64]*slotState
 }
@@ -405,8 +398,8 @@ func (c *Component) rounds(typ core.DutyType) int {
 // round timer's lead (Config.EarliestStart), is not after the boot time plus restartMargin; without EarliestStart, its
 // slot is at most the boot slot plus the slots that timer.MaxLead and the margin span. Such an instance never gets
 // round >= 1 shares from this node, and the consensus never votes in it (Observer), so a restart cannot reopen a
-// decided instance with fresh randomness shares or a second vote; it may still observe the decision and, once it holds
-// the certificate, release and combine round 0.
+// decided instance with fresh randomness shares or a second vote; it may still observe the decision and combine rho
+// from the decided COMMITs.
 func (c *Component) restarted(duty core.Duty) bool {
 	if c.conf.EarliestStart != nil {
 		return !c.conf.EarliestStart(duty).After(c.bootTime.Add(restartMargin))
@@ -446,11 +439,6 @@ func (c *Component) Participating(_ context.Context, duty core.Duty) error {
 	return nil
 }
 
-// RegisterRound0 registers the function that fetches a peer's round-0 shares (see Round0Protocol).
-func (c *Component) RegisterRound0(fn func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error)) {
-	c.fetchRound0 = fn
-}
-
 // RegisterBroadcast registers the function that sends this node's partials to its peers (parsigex Broadcast).
 func (c *Component) RegisterBroadcast(fn func(ctx context.Context, duty core.Duty, set core.ParSignedDataSet) error) {
 	c.broadcast = fn
@@ -478,7 +466,6 @@ func (c *Component) slot(slot uint64) *slotState {
 		s = &slotState{
 			resolved:   make(chan struct{}),
 			committers: make(map[int]bool),
-			round0:     make(map[int]map[core.PubKey][]byte),
 			commits:    make(map[commitKey]map[core.PubKey][]byte),
 			rejected:   make(map[int]bool),
 			selections: make(map[core.PubKey]Selection),
@@ -498,10 +485,10 @@ type SharesEntry struct {
 	Duty           string `json:"duty"`
 	Slot           string `json:"slot"`
 	LeafIndex      string `json:"leaf_index"`
-	// RandomnessShares holds, for round r at index r (0 the post-decision round, 1..K the QBFT rounds), the 20-byte
-	// shares of every quorum that contains the operator, in ascending order of the quorum bitmask, under
-	// Round1Context(context, ATTESTATION, slot, r). A just-in-time entry after a selection without rho holds round 0
-	// only.
+	// RandomnessShares holds, for QBFT round r (1..K) at index r-1, the 20-byte shares of every quorum that contains
+	// the operator, in ascending order of the quorum bitmask, under Round1Context(context, ATTESTATION, slot, r). The
+	// round numbers in the contexts are those of the QBFT rounds, so a post-decision round can be added back as an
+	// extra round without renumbering.
 	RandomnessShares []string `json:"randomness_shares"`
 }
 
@@ -510,8 +497,9 @@ type SharesEntry struct {
 // the failed entries, which carries the same results as Data; the other entries are stored. A whole-request error
 // (a malformed body, too many entries) has no results.
 //
-// A VC refetches a missing proof by re-posting the duty's round-0 entry alone: the reply carries the proof whether or
-// not the share is stored (a DUPLICATE, LATE). Proofs come only in this reply, never in a header.
+// A VC refetches a missing proof by posting the duty's entry again, identical: the reply carries the proof whether or
+// not the shares are stored (a DUPLICATE, or LATE after the decision). Late shares are never taken. Proofs come only
+// in this reply, never in a header.
 func (c *Component) SubmitShares(_ context.Context, body []byte) ([]SharesResult, error) {
 	var entries []SharesEntry
 	if err := json.Unmarshal(body, &entries); err != nil {
@@ -653,24 +641,25 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	q1 := len(c.quorums[c.conf.Index])
 	k := c.rounds(core.DutyAttester)
 
-	if n := len(e.RandomnessShares); n != k+1 && n != 1 {
-		return codeBadShares, "expected " + strconv.Itoa(k+1) + " rounds (0.." + strconv.Itoa(k) + "), or round 0 alone"
+	if len(e.RandomnessShares) != k {
+		return codeBadShares, "expected " + strconv.Itoa(k) + " rounds (1.." + strconv.Itoa(k) + ")"
 	}
 
-	rounds := make([][]byte, 0, len(e.RandomnessShares))
+	// QBFT round r at index r; index 0 stays unused.
+	rounds := make([][]byte, k+1)
 
-	for _, s := range e.RandomnessShares {
+	for i, s := range e.RandomnessShares {
 		b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
 		if err != nil || len(b) != ShareSize*q1 {
 			return codeBadShares, "expected " + strconv.Itoa(ShareSize*q1) + " bytes per round"
 		}
 
-		rounds = append(rounds, b)
+		rounds[i+1] = b
 	}
 
-	// Round >= 1 shares of an instance that may have run before this node restarted are kept as round 0 only.
+	// Shares of an instance that may have run before this node restarted never ride on a COMMIT: nothing to store.
 	if c.fenced(core.NewAttesterDuty(slot)) {
-		rounds = rounds[:1]
+		return codeLate, "the duty's instance may have started before this node restarted"
 	}
 
 	c.mu.Lock()
@@ -680,17 +669,20 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	decided = decided && s.decided
 
 	if decided {
-		// After the decision only the decided DVs matter (their validated entries), and only round 0, while rho is
-		// missing.
+		// After the decision shares are never taken: an identical replay (a proof refetch) is a DUPLICATE, anything
+		// else is LATE.
 		if _, ok := s.roots[pubkey]; !ok {
 			return codeUnknownDuty, "validator not in the decided duty"
 		}
 
-		if sel, ok := s.selections[pubkey]; ok && sel.Rho != nil {
-			return codeLate, "duty already decided"
+		stored := c.shares[dutyKey{pubkey: pubkey, slot: slot}]
+		for r := 1; r <= k; r++ {
+			if r >= len(stored) || !bytes.Equal(stored[r], rounds[r]) {
+				return codeLate, "duty already decided"
+			}
 		}
 
-		rounds = rounds[:1]
+		return codeDuplicate, ""
 	}
 
 	// A leaf signs one duty: refuse shares of another slot at a leaf bound to a slot.
@@ -706,13 +698,12 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		// Per round: a round present in both must be identical.
 		added := false
 
-		for r := range rounds {
+		for r := 1; r < len(rounds); r++ {
 			switch {
 			case r < len(stored) && stored[r] != nil:
 				if !bytes.Equal(stored[r], rounds[r]) {
 					return codeConflict, "different shares stored"
 				}
-			case decided && r > 0:
 			default:
 				for len(stored) <= r {
 					stored = append(stored, nil)
@@ -733,21 +724,12 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		c.shares[dk] = rounds
 	}
 
-	if decided {
-		// A just-in-time round-0 post for a decided duty without rho: retry rho now.
-		if _, ok := s.selections[pubkey]; !ok {
-			s.selections[pubkey] = Selection{PubKey: pubkey, Index: c.conf.Keys[pubkey].Index, Leaf: want, Root: s.roots[pubkey], Quorums: c.preference(0, s.committers)}
-		}
-
-		c.startRound0Unsafe(slot, s)
-	}
-
 	return "", ""
 }
 
 // CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT of the
-// prepared value, only for the DVs whose entries the value holds and that validate (members). Round 0 never rides on
-// a COMMIT, nor does any round of an instance that may have run before a restart.
+// prepared value, only for the DVs whose entries the value holds and that validate (members). No round of an instance
+// that may have run before a restart rides on a COMMIT.
 func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) ||
 		c.pastCutoff(duty.Slot) {
@@ -837,9 +819,10 @@ func (c *Component) Observer(duty core.Duty) bool {
 }
 
 // Decided implements the consensus PQHook. It installs the decision atomically: the value hash, and for each DV
-// whose entry in the decided value validates (members), its signing root and leaf. Only those DVs get a selection,
-// round-0 service and partial acceptance. It combines each one's rho from the round-1 shares of the decided COMMITs,
-// and falls back to the peers' round-0 shares for the DVs whose rho does not form.
+// whose entry in the decided value validates (members), its signing root and leaf. Only those DVs get a selection and
+// partial acceptance. It combines each one's rho from the round-1 shares of the decided COMMITs, plus the other COMMITs
+// of the decided round and value seen so far; a DV whose rho does not form waits for later COMMITs (ObserveCommit)
+// until RhoWait, then gets no selection and misses the duty. There is no post-decision exchange (design log 27).
 func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
 	if duty.Type != core.DutyAttester {
 		return
@@ -848,7 +831,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	// The consensus cancels the instance context on the decision, before the hook runs.
 	ctx = context.WithoutCancel(ctx)
 
-	// A decision at or after the cutoff expires cleanly: no rho, no round-0 release, no partial.
+	// A decision at or after the cutoff expires cleanly: no rho, no partial.
 	if c.pastCutoff(duty.Slot) {
 		log.Warn(ctx, "PQ duty decided past its cutoff, expired without signing", nil, z.Any("duty", duty))
 		return
@@ -912,7 +895,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	for pubkey := range roots {
 		key := c.conf.Keys[pubkey]
 
-		// A DV with no shares here or in the commits does not attest in this slot (until a just-in-time round-0 post).
+		// A DV with no shares here or in the commits does not attest in this slot.
 		if _, ok := c.shares[dutyKey{pubkey: pubkey, slot: duty.Slot}]; !ok && !anyShares(bySource, pubkey) {
 			continue
 		}
@@ -923,7 +906,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		c.reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
 
 		if err != nil {
-			log.Debug(ctx, "No PQ rho from the decided commits, falling back to round 0", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
+			log.Debug(ctx, "No PQ rho from the decided commits, waiting for a later COMMIT", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
 		} else {
 			sel.Rho, sel.Decided = &rho, set
 		}
@@ -932,15 +915,10 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		s.selections[pubkey] = sel
 	}
 
-	// Round >= 1 shares are not needed after the decision. Round 0 stays until the slot is pruned, also once this node
-	// has rho: a peer that decided the same value may still need it.
-	for dk, rounds := range c.shares {
-		if dk.slot == duty.Slot && len(rounds) > 1 {
-			c.shares[dk] = rounds[:1]
-		}
+	// The shares stay until the slot is pruned, only to answer an identical replay (a proof refetch) as a DUPLICATE.
+	if len(pendingUnsafe(s)) == 0 {
+		closeOnce(s.resolved)
 	}
-
-	c.startRound0Unsafe(duty.Slot, s)
 
 	c.pruneUnsafe(duty.Slot)
 	c.mu.Unlock()
@@ -966,32 +944,6 @@ func pendingUnsafe(s *slotState) []core.PubKey {
 	return resp
 }
 
-// startRound0Unsafe resolves the DVs of a decided slot without rho from round-0 shares: its own (posted by its VC) and
-// its peers' (fetched while they hold a certificate for the same value). It closes resolved once every DV has rho or
-// the fetch gives up. The caller holds the lock.
-func (c *Component) startRound0Unsafe(slot uint64, s *slotState) {
-	if len(pendingUnsafe(s)) == 0 {
-		closeOnce(s.resolved)
-		return
-	}
-
-	// A DV became pending after the slot resolved (a just-in-time round-0 post after the decision): start a fresh wait
-	// generation, so the selections wait for its rho and the fetch does not end on the closed one.
-	if isClosed(s.resolved) {
-		s.resolved = make(chan struct{})
-	}
-
-	if s.fetching {
-		// A just-in-time round-0 post of this node's VC: combine with the peers' shares held so far.
-		go c.combineRound0(context.Background(), slot, s)
-		return
-	}
-
-	s.fetching = true
-
-	go c.fetchRound0Loop(slot, s)
-}
-
 func closeOnce(ch chan struct{}) {
 	if !isClosed(ch) {
 		close(ch)
@@ -1007,256 +959,8 @@ func isClosed(ch chan struct{}) bool {
 	}
 }
 
-// round0Retry is the pause before a peer is asked again for round-0 shares it did not have (not decided yet, or no
-// shares of its VC yet).
-const round0Retry = 100 * time.Millisecond
-
-// fetchRound0Loop resolves the pending DVs of a decided slot from round-0 shares until every one has rho or the
-// duty's cutoff passes. It asks every peer concurrently and combines on each response, so it ends at the first valid
-// quorum without waiting for a slow or silent peer, whose request is then cancelled. It never holds the lock while
-// fetching or combining.
-func (c *Component) fetchRound0Loop(slot uint64, s *slotState) {
-	ctx, cancel := context.WithDeadline(context.Background(), c.cutoff(core.NewAttesterDuty(slot)))
-
-	// The wait generation this fetch serves; a DV that becomes pending after it closes starts a new one.
-	c.mu.Lock()
-	resolved := s.resolved
-	c.mu.Unlock()
-
-	var wg sync.WaitGroup
-
-	defer func() {
-		cancel()
-		wg.Wait()
-
-		c.mu.Lock()
-		defer c.mu.Unlock()
-
-		s.fetching = false
-		closeOnce(resolved)
-
-		// A newer generation opened while this fetch was ending: serve it.
-		if s.resolved != resolved && !isClosed(s.resolved) && ctx.Err() != context.DeadlineExceeded {
-			s.fetching = true
-
-			go c.fetchRound0Loop(slot, s)
-		}
-	}()
-
-	if c.combineRound0(ctx, slot, s) {
-		return
-	}
-
-	if c.fetchRound0 != nil {
-		for peer := range c.conf.Operators {
-			if peer != c.conf.Index {
-				wg.Go(func() { c.pollRound0(ctx, slot, s, peer, resolved) })
-			}
-		}
-	}
-
-	select {
-	case <-resolved:
-	case <-ctx.Done():
-		c.mu.Lock()
-		pending := len(pendingUnsafe(s))
-		c.mu.Unlock()
-
-		log.Warn(ctx, "No PQ rho from round 0 before the duty's cutoff", nil, z.U64("slot", slot), z.Int("pending", pending))
-	}
-}
-
-// pollRound0 asks a peer for the round-0 shares of the pending DVs it has not given yet, combining after each answer,
-// until none is pending, the slot resolves or the cutoff passes.
-func (c *Component) pollRound0(ctx context.Context, slot uint64, s *slotState, peer int, resolved chan struct{}) {
-	duty := core.NewAttesterDuty(slot)
-
-	for {
-		c.mu.Lock()
-
-		pending := pendingUnsafe(s)
-		req := &pbv1.QBFTPQRound0Request{Duty: &pbv1.Duty{Slot: slot, Type: int32(duty.Type)}, ValueHash: bytes.Clone(s.valueHash[:])}
-
-		for _, pubkey := range pending {
-			if _, ok := s.round0[peer][pubkey]; !ok {
-				req.Pubkeys = append(req.Pubkeys, []byte(pubkey))
-			}
-		}
-
-		c.mu.Unlock()
-
-		if len(pending) == 0 {
-			return
-		}
-
-		if len(req.GetPubkeys()) > 0 {
-			resp, err := c.fetchRound0(ctx, peer, req)
-			if err == nil && resp.GetDecided() {
-				c.storeRound0(s, peer, resp.GetShares())
-
-				if c.combineRound0(ctx, slot, s) {
-					return
-				}
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-resolved:
-			return
-		case <-time.After(round0Retry):
-		}
-	}
-}
-
-// storeRound0 stores a peer's round-0 shares of the DVs that are still pending.
-func (c *Component) storeRound0(s *slotState, peer int, entries []*pbv1.QBFTPQRound1) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if s.round0[peer] == nil {
-		s.round0[peer] = make(map[core.PubKey][]byte)
-	}
-
-	for _, e := range entries {
-		pubkey := core.PubKey(e.GetPubkey())
-		if _, ok := s.selections[pubkey]; !ok || len(e.GetShares()) == 0 || len(e.GetShares()) > maxQuorumShares {
-			continue
-		}
-
-		s.round0[peer][pubkey] = bytes.Clone(e.GetShares())
-	}
-}
-
-// maxQuorumShares bounds the round-0 share bytes of one DV from a peer: 20 bytes for each of at most 128 quorums.
+// maxQuorumShares bounds the round-1 share bytes of one DV in one COMMIT: 20 bytes for each of at most 128 quorums.
 const maxQuorumShares = ShareSize * 128
-
-// combineRound0 tries to form rho of the pending DVs from the round-0 shares held; true once none is pending.
-func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState) bool {
-	c.mu.Lock()
-
-	pending := pendingUnsafe(s)
-	bySource := make(map[int]map[core.PubKey][]byte)
-
-	for peer, m := range s.round0 {
-		bySource[peer] = make(map[core.PubKey][]byte)
-		for pubkey, b := range m {
-			bySource[peer][pubkey] = b
-		}
-	}
-
-	own := make(map[core.PubKey][]byte)
-
-	for _, pubkey := range pending {
-		if rounds := c.shares[dutyKey{pubkey: pubkey, slot: slot}]; len(rounds) > 0 && rounds[0] != nil {
-			own[pubkey] = rounds[0]
-		}
-	}
-
-	bySource[c.conf.Index] = own
-	c.mu.Unlock()
-
-	if len(pending) == 0 {
-		return true
-	}
-
-	leaf, err := c.leaf(slot)
-	if err != nil {
-		return false
-	}
-
-	formed := make(map[core.PubKey]Selection)
-
-	rejectedBy := make(map[core.PubKey]uint16)
-
-	for _, pubkey := range pending {
-		rho, set, rejected, err := c.combineRho(c.conf.Keys[pubkey].Key, leaf, pubkey, bySource)
-		rejectedBy[pubkey] = rejected
-
-		if err != nil {
-			continue
-		}
-
-		formed[pubkey] = Selection{Rho: &rho, Decided: set}
-	}
-
-	c.mu.Lock()
-
-	for pubkey, rejected := range rejectedBy {
-		c.reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
-	}
-
-	var withRho []core.PubKey
-
-	for pubkey, f := range formed {
-		sel := s.selections[pubkey]
-		if sel.Rho != nil {
-			continue
-		}
-
-		sel.Rho, sel.Decided, sel.Round0 = f.Rho, f.Decided, true
-		sel.Quorums = c.preference(f.Decided, s.committers)
-		s.selections[pubkey] = sel
-		withRho = append(withRho, pubkey)
-
-		log.Debug(ctx, "PQ rho from round 0", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))
-	}
-
-	done := len(pendingUnsafe(s)) == 0
-	if done {
-		closeOnce(s.resolved)
-	}
-
-	c.mu.Unlock()
-
-	// Peers' partials may have arrived before rho: the decision-time combine saw them and returned without rho.
-	for _, pubkey := range withRho {
-		c.tryCombine(context.WithoutCancel(ctx), core.NewAttesterDuty(slot), pubkey)
-	}
-
-	return done
-}
-
-// HandleRound0 answers a peer's round-0 request (peer is its 0-based operator index): this node's VC round-0 shares
-// of the requested DVs, only if this node holds the decision certificate of the duty for the same value hash, and only
-// for the DVs whose entries it validated in that decision. It never answers on the requester's word: an undecided
-// instance, or one decided for another value, gets decided=false.
-func (c *Component) HandleRound0(_ context.Context, peer int, req *pbv1.QBFTPQRound0Request) *pbv1.QBFTPQRound0Response {
-	resp := &pbv1.QBFTPQRound0Response{}
-
-	if peer < 0 || peer >= c.conf.Operators || peer == c.conf.Index || req.GetDuty() == nil ||
-		core.DutyType(req.GetDuty().GetType()) != core.DutyAttester || len(req.GetPubkeys()) > len(c.conf.Keys) {
-		return resp
-	}
-
-	slot := req.GetDuty().GetSlot()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	s, ok := c.slots[slot]
-	if !ok || !s.decided || !bytes.Equal(s.valueHash[:], req.GetValueHash()) || c.pastCutoff(slot) {
-		return resp
-	}
-
-	resp.Decided = true
-
-	for _, pk := range req.GetPubkeys() {
-		pubkey := core.PubKey(pk)
-
-		// Only for a DV whose entry this node validated in its own decision.
-		if _, ok := s.roots[pubkey]; !ok {
-			continue
-		}
-
-		if rounds := c.shares[dutyKey{pubkey: pubkey, slot: slot}]; len(rounds) > 0 && rounds[0] != nil {
-			resp.Shares = append(resp.Shares, &pbv1.QBFTPQRound1{Pubkey: bytes.Clone(pk), Shares: bytes.Clone(rounds[0])})
-		}
-	}
-
-	return resp
-}
 
 // pruneUnsafe drops the state of slots more than two epochs before slot; the caller holds the lock.
 func (c *Component) pruneUnsafe(slot uint64) {
@@ -1415,7 +1119,7 @@ type commitKey struct {
 
 // ObserveCommit stores the round-1 shares of a COMMIT of the duty (qbft.PQHook), the first per source and round, for
 // the DVs of this cluster. Once the slot is decided, a COMMIT of the decided round and value retries rho for the DVs
-// still without it, so a quorum without a failing operator forms rho on the COMMIT path rather than in round 0.
+// still without it, so a quorum without a failing operator forms rho before RhoWait ends.
 func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {
 	if duty.Type != core.DutyAttester || source < 0 || int(source) >= c.conf.Operators || round < 1 ||
 		round > int64(c.rounds(duty.Type)) || c.pastCutoff(duty.Slot) {
@@ -1552,7 +1256,7 @@ func (c *Component) preference(decided uint16, committers map[int]bool) []uint16
 type selectionJSON struct {
 	ValidatorIndex string   `json:"validator_index"`
 	Leaf           string   `json:"leaf_index"`
-	Rho            *string  `json:"rho"`
+	Rho            string   `json:"rho"`
 	Quorums        []string `json:"quorums"`
 }
 
@@ -1597,11 +1301,7 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p
 		e := selectionJSON{
 			ValidatorIndex: strconv.FormatUint(uint64(sel.Index), 10),
 			Leaf:           strconv.FormatUint(uint64(sel.Leaf), 10),
-		}
-
-		if sel.Rho != nil {
-			rho := "0x" + hex.EncodeToString(sel.Rho[:])
-			e.Rho = &rho
+			Rho:            "0x" + hex.EncodeToString(sel.Rho[:]),
 		}
 
 		for _, q := range sel.Quorums {
@@ -1638,9 +1338,9 @@ func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.
 	return resp
 }
 
-// Selections returns the selections of the DVs of a slot, sorted by validator index. It waits up to RhoWait, and not
-// past the cutoff, for rho of every DV (from the COMMITs or round 0); after that it returns the decided selections as
-// they are, some without rho before the cutoff, only those with rho after it, or none if the duty has not decided.
+// Selections returns the selections with rho of the DVs of a slot, sorted by validator index. It waits up to RhoWait,
+// and not past the cutoff, for rho of every DV (from the decided COMMITs or later ones of the decided round and value);
+// a DV still without rho then gets no selection, and its duty is missed. None if the duty has not decided.
 func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, error) {
 	c.mu.Lock()
 	resolved := c.slot(slot).resolved
@@ -1656,8 +1356,6 @@ func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, e
 		return nil, ctx.Err()
 	}
 
-	expired := c.pastCutoff(slot)
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -1669,8 +1367,7 @@ func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, e
 	var resp []Selection
 
 	for _, sel := range s.selections {
-		// Past the cutoff, a DV without rho has no selection: its rho is no longer released.
-		if expired && sel.Rho == nil {
+		if sel.Rho == nil {
 			continue
 		}
 

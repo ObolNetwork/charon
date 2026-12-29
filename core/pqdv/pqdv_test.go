@@ -286,8 +286,7 @@ type testCluster struct {
 
 	sniffMu      sync.Mutex
 	shareCommits map[int64]int                    // COMMITs with round-1 shares, by QBFT round.
-	violations   []string                         // Round-1 shares seen outside a COMMIT, or round-0 shares on a COMMIT.
-	round0       map[string]bool                  // The round-0 share blobs the VCs posted: never on a COMMIT.
+	violations   []string                         // Round-1 shares seen outside a COMMIT.
 	instances    []*pbv1.SniffedConsensusInstance // Every sniffed instance, in the order they ended.
 }
 
@@ -307,12 +306,6 @@ func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
 			tc.violations = append(tc.violations, qbftcore.MsgType(m.GetType()).String())
 		} else if !nested {
 			tc.shareCommits[m.GetRound()]++
-		}
-
-		for _, e := range m.GetPqRound1() {
-			if tc.round0[string(e.GetShares())] {
-				tc.violations = append(tc.violations, "round-0 shares on a COMMIT")
-			}
 		}
 	}
 
@@ -349,7 +342,6 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 		layout: layout,
 
 		shareCommits: make(map[int64]int),
-		round0:       make(map[string]bool),
 		deadline:     time.Now().Add(time.Hour),
 	}
 
@@ -475,7 +467,6 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 		n.consensus.RegisterPQHook(n.comp)
 	}
 
-	pqdv.RegisterRound0P2P(tc.hosts[i], tc.peerIDs, n.comp)
 	n.consensus.Subscribe(n.db.Store)
 	n.consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
 		n.mu.Lock()
@@ -636,8 +627,8 @@ func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
 		LeafIndex:      strconv.FormatUint(uint64(leaf), 10),
 	}
 
-	// Round 0 (post-decision) at index 0, then QBFT rounds 1..K.
-	for r := 0; r <= maxRound; r++ {
+	// QBFT rounds 1..K, round r at index r-1.
+	for r := 1; r <= maxRound; r++ {
 		ctx := pqdv.Round1Context(vc.cluster.xmss, pqdv.DutyAttestation, slot, uint32(r))
 
 		var b []byte
@@ -650,12 +641,6 @@ func (vc *mockVC) shares(slot uint64) pqdv.SharesEntry {
 		}
 
 		entry.RandomnessShares = append(entry.RandomnessShares, "0x"+hex.EncodeToString(b))
-
-		if r == 0 {
-			vc.cluster.sniffMu.Lock()
-			vc.cluster.round0[string(b)] = true
-			vc.cluster.sniffMu.Unlock()
-		}
 	}
 
 	return entry
@@ -709,7 +694,7 @@ func (vc *mockVC) postShares(entries ...pqdv.SharesEntry) (int, string) {
 }
 
 // round2 returns the round-2 output of a quorum at leaf. Without a verified commitment it refetches the proof by
-// re-posting the duty's round-0 entry alone, at most pqdv.ProofRefetchMax times per leaf.
+// posting the duty's entry again, identical, at most pqdv.ProofRefetchMax times per leaf.
 func (vc *mockVC) round2(slot uint64, leaf uint32, root [32]byte, set uint16, rho [pqdv.ShareSize]byte) ([]byte, error) {
 	for {
 		// Round2Shares checks rho against c_e and records (leaf, root) before computing.
@@ -727,10 +712,9 @@ func (vc *mockVC) round2(slot uint64, leaf uint32, root [32]byte, set uint16, rh
 			return nil, err
 		}
 
-		// After the decision charon stores nothing (LATE, a 400), but the result still carries the proof.
-		entry := vc.shares(slot)
-		entry.RandomnessShares = entry.RandomnessShares[:1]
-		status, body := vc.postShares(entry)
+		// After the decision charon stores nothing: an identical replay is a DUPLICATE, anything else LATE (a 400), and
+		// the result carries the proof either way.
+		status, body := vc.postShares(vc.shares(slot))
 		require.Contains(vc.t, []int{http.StatusOK, http.StatusBadRequest}, status, body)
 	}
 }
@@ -765,6 +749,17 @@ type headerSelection struct {
 func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.AttestationData, headerSelection) {
 	vc.t.Helper()
 
+	data, sel, ok := vc.attestationDataOpt(ctx, slot)
+	require.True(vc.t, ok, "no selection")
+
+	return data, sel
+}
+
+// attestationDataOpt fetches the duty data of a slot and the selection of the validator, false if the header has none
+// (no rho: the duty is missed, and the VC signs nothing).
+func (vc *mockVC) attestationDataOpt(ctx context.Context, slot uint64) (eth2p0.AttestationData, headerSelection, bool) {
+	vc.t.Helper()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("%s/eth/v1/validator/attestation_data?slot=%d&committee_index=0", vc.url, slot), nil)
 	require.NoError(vc.t, err)
@@ -790,10 +785,15 @@ func (vc *mockVC) attestationData(ctx context.Context, slot uint64) (eth2p0.Atte
 	require.NoError(vc.t, json.Unmarshal([]byte(resp.Header.Get(pqdv.HeaderSelections)), &header))
 
 	sels := header.Selections
+	if len(sels) == 0 {
+		return body.Data, headerSelection{}, false
+	}
+
 	require.Len(vc.t, sels, 1)
 	require.Equal(vc.t, strconv.Itoa(valIdx), sels[0].ValidatorIndex)
+	require.NotNil(vc.t, sels[0].Rho, "a listed selection always has rho")
 
-	return body.Data, sels[0]
+	return body.Data, sels[0], true
 }
 
 // selectionHeader returns the raw Eth-DV-Selections header of the attestation_data of a slot.
@@ -928,7 +928,10 @@ func (vc *mockVC) submit(data eth2p0.AttestationData, sig []byte) (int, string) 
 func (vc *mockVC) attest(ctx context.Context, slot uint64) {
 	vc.t.Helper()
 
-	data, sel := vc.attestationData(ctx, slot)
+	data, sel, ok := vc.attestationDataOpt(ctx, slot)
+	if !ok {
+		return // No selection: the duty is missed, nothing is signed.
+	}
 
 	sigs, err := vc.partials(ctx, data, sel)
 	require.NoError(vc.t, err)
@@ -944,10 +947,17 @@ func (vc *mockVC) attest(ctx context.Context, slot uint64) {
 func (tc *testCluster) requireSigned(t *testing.T, slot uint64) pqdv.Signed {
 	t.Helper()
 
+	return tc.requireSignedExcept(t, slot, -1)
+}
+
+// requireSignedExcept is requireSigned without node skip (-1 for none).
+func (tc *testCluster) requireSignedExcept(t *testing.T, slot uint64, skip int) pqdv.Signed {
+	t.Helper()
+
 	var first *pqdv.Signed
 
 	for _, n := range tc.nodes {
-		if n == nil {
+		if n == nil || n.idx == skip {
 			continue
 		}
 
@@ -1013,6 +1023,13 @@ func (tc *testCluster) requireDecidedRound(t *testing.T, n *node, slot uint64, r
 func (tc *testCluster) runSlots(t *testing.T, ctx context.Context, slots []uint64) {
 	t.Helper()
 
+	tc.runSlotsExcept(t, ctx, slots, -1)
+}
+
+// runSlotsExcept is runSlots, waiting for the signature at every node but skip (-1 for none).
+func (tc *testCluster) runSlotsExcept(t *testing.T, ctx context.Context, slots []uint64, skip int) {
+	t.Helper()
+
 	for _, slot := range slots {
 		// The VC posts in the epoch before the duty.
 		tc.currentSlot.Store(slot - slotsPerEpoch)
@@ -1044,7 +1061,7 @@ func (tc *testCluster) runSlots(t *testing.T, ctx context.Context, slots []uint6
 
 		wg.Wait()
 
-		tc.requireSigned(t, slot)
+		tc.requireSignedExcept(t, slot, skip)
 	}
 }
 
@@ -1080,7 +1097,7 @@ func TestAttesterHappyPath(t *testing.T) {
 	wrongLeaf.LeafIndex = "7"
 
 	short := vc.shares(5*slotsPerEpoch + 2)
-	short.RandomnessShares = short.RandomnessShares[:2] // Neither K+1 rounds nor round 0 alone.
+	short.RandomnessShares = short.RandomnessShares[:2] // Not K rounds.
 
 	tc.currentSlot.Store(4 * slotsPerEpoch)
 
@@ -1101,7 +1118,7 @@ func TestAttesterHappyPath(t *testing.T) {
 		LeafIndex:      strconv.FormatUint(uint64(dvlayout.AttestationBase+lifetime), 10),
 	}
 
-	for range maxRound + 1 {
+	for range maxRound {
 		outside.RandomnessShares = append(outside.RandomnessShares, "0x"+strings.Repeat("00", 3*pqdv.ShareSize))
 	}
 
@@ -1117,7 +1134,8 @@ func TestAttesterHappyPath(t *testing.T) {
 }
 
 // TestProofWithheld covers the VCs' commitment proofs (they never open the cache): one VC loses the proofs of its
-// epoch-ahead post, so its round 2 waits for a refetch (round 0 alone, a duplicate answered with the proof) and then
+// epoch-ahead post, so its round 2 waits for a refetch (the identical entry again, a duplicate answered with the proof)
+// and then
 // signs; a VC whose proofs stay withheld stops after pqdv.ProofRefetchMax refetches and opens nothing, while the other
 // three sign. A proof the VC did not ask for is refused; the selections header carries no proof.
 func TestProofWithheld(t *testing.T) {
@@ -1187,13 +1205,11 @@ func TestProofWithheld(t *testing.T) {
 	require.Equal(t, pqdv.ProofRefetchMax+1, stuck.refetches[leaf], "two refetches, then it gives up")
 	stuck.mu.Unlock()
 
-	// The stuck VC opened nothing: its leaf is still free for the decided root once a proof arrives.
+	// The stuck VC opened nothing: its leaf is still free for the decided root once a proof arrives. Its identical
+	// replay after the decision is a DUPLICATE with the proof; nothing late is stored.
 	stuck.withhold.Store(false)
-	entry := stuck.shares(slot)
-	entry.RandomnessShares = entry.RandomnessShares[:1]
-	status, body := stuck.postShares(entry)
-	require.Equal(t, http.StatusBadRequest, status, body)
-	require.Contains(t, body, "LATE")
+	status, body := stuck.postShares(stuck.shares(slot))
+	require.Equal(t, http.StatusOK, status, body)
 	require.Contains(t, body, `"proof":{"rows_root":"0x`)
 
 	_, err = stuck.partials(ctx, data, hsel)
@@ -1447,7 +1463,7 @@ func (h byzantineHook) CommitShares(ctx context.Context, duty core.Duty, round i
 }
 
 // ObserveCommit drops every COMMIT for the victim, whose view is only its certificate, so it has no honest quorum and
-// signs via round 0. TestRhoFromCommitsOutsideCertificate covers the COMMIT seen outside the certificate.
+// no rho. TestRhoFromCommitsOutsideCertificate covers the COMMIT seen outside the certificate.
 func (h byzantineHook) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {
 	if h.victim {
 		return
@@ -1479,9 +1495,10 @@ func (h byzantineHook) Decided(ctx context.Context, duty core.Duty, valueHash [3
 	h.Component.Decided(ctx, duty, valueHash, value, round, commits)
 }
 
-// TestAttesterByzantineCommitShare covers a node that sends bad round-1 shares on its COMMITs: every node still signs,
-// from a quorum of honest COMMITs or from round 0. A victim that sees only three COMMITs, the bad one among them,
-// has no honest quorum in its view and signs via round 0.
+// TestAttesterByzantineCommitShare covers a node that sends bad round-1 shares on its COMMITs: the duty is still
+// signed from a quorum of honest COMMITs. A victim that sees only three COMMITs, the bad one among them, and no
+// later COMMIT has no honest quorum in its view: it gets no selection, its VC signs nothing and opens no leaf, and
+// the other three sign without it (design log 27).
 func TestAttesterByzantineCommitShare(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1502,21 +1519,35 @@ func TestAttesterByzantineCommitShare(t *testing.T) {
 		}
 	})
 
-	tc.runSlots(t, ctx, []uint64{slot})
+	tc.runSlotsExcept(t, ctx, []uint64{slot}, victim)
 
-	signed := tc.requireSigned(t, slot)
+	signed := tc.requireSignedExcept(t, slot, victim)
 	require.NotZero(t, signed.Signature)
 
-	// The victim's rho came from round 0; it never came from a quorum with the bad node's COMMIT shares.
-	sel := tc.selection(t, tc.nodes[victim], slot)
-	require.True(t, sel.Round0, "the victim signs via round 0")
+	// The victim has no rho and no selection.
+	sels, err := tc.nodes[victim].comp.Selections(ctx, slot)
+	require.NoError(t, err)
+	require.Empty(t, sels)
+
+	var rho [pqdv.ShareSize]byte
 
 	for _, n := range tc.nodes {
-		sel := tc.selection(t, n, slot)
-		if !sel.Round0 {
-			require.Zero(t, sel.Decided>>bad&1, "node %d: rho from the COMMITs excludes the bad node", n.idx)
+		if n.idx == victim {
+			continue
 		}
+
+		sel := tc.selection(t, n, slot)
+		require.Zero(t, sel.Decided>>bad&1, "node %d: rho from the COMMITs excludes the bad node", n.idx)
+		rho = *sel.Rho
 	}
+
+	// The victim's VC never ran round 2: its leaf is still unused, so it would sign even another root there.
+	leaf, err := tc.layout.AttestationLeaf(slot / slotsPerEpoch)
+	require.NoError(t, err)
+
+	quorum := pqdv.Quorums(operators, threshold, victim)[0]
+	_, err = tc.nodes[victim].vc.signer.Round2Shares(leaf, pqdv.PadRoot([32]byte{0xee}), pqdv.Members(quorum), rho)
+	require.NoError(t, err, "the victim's leaf was unused")
 
 	tc.requireSharesOnlyOnCommits(t, 1)
 }
@@ -1605,8 +1636,8 @@ func fromPeer(inst *pbv1.SniffedConsensusInstance, peerIdx int) []qbftcore.MsgTy
 // restarts (a new process: new component, consensus and boot time) within the duty. The restart's clock is an epoch
 // earlier, so the clock-derived fence does not cover the duty: only the participation mark the crashed process synced
 // before its first message does. The restarted node sends no message of the instance; as an observer it learns the
-// decision from the other three, which decide with or without its pre-crash COMMIT, and it serves round 0 for the
-// decided value. Every node signs.
+// decision from the other three, which decide with or without its pre-crash COMMIT, and forms rho from their COMMITs.
+// Every node signs.
 func TestAttesterRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1748,9 +1779,11 @@ func testAttesterRestart(t *testing.T, commit bool) {
 
 	require.True(t, nx.comp.Observer(duty))
 
-	// The VC posts its shares again: the restarted node keeps only round 0, never a COMMIT share.
+	// The VC posts its shares again: the restarted node refuses them as LATE (its instance may predate the restart), and
+	// attaches none to a COMMIT.
 	status, body := nx.vc.postShares(nx.vc.shares(slot))
-	require.Equal(t, http.StatusOK, status, body)
+	require.Equal(t, http.StatusBadRequest, status, body)
+	require.Contains(t, body, "LATE")
 
 	value, err := core.UnsignedDataSetToProto(data)
 	require.NoError(t, err)
@@ -1774,18 +1807,12 @@ func testAttesterRestart(t *testing.T, commit bool) {
 		tc.requireDecidedRound(t, n, slot, 1)
 	}
 
-	// The observer holds the certificate of the decided value: it serves its round-0 shares for it.
-	var hash [32]byte
+	// The observer decided the value too.
 	select {
-	case hash = <-decided:
+	case <-decided:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the restarted node did not decide")
 	}
-
-	req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(tc.pubkey)}}
-	resp := nx.comp.HandleRound0(ctx, (x+1)%operators, req)
-	require.True(t, resp.GetDecided())
-	require.Len(t, resp.GetShares(), 1)
 
 	// Every instance has ended: the node voted only before the crash, never after.
 	require.Eventually(t, func() bool {

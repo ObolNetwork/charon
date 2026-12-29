@@ -37,7 +37,7 @@ type PQHook interface {
 	CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error)
 	// Decided is called with the decided value and its hash and round and the round-1 shares of the decided COMMITs
 	// (of that round and value) by peer index. It is called only with a decision certificate (a quorum of COMMITs), so
-	// the hook may release post-decision (round-0) material for exactly this value, and only for its entries. It runs
+	// the hook may release decision-bound material (rho) for exactly this value, and only for its entries. It runs
 	// before the subscribers (dutydb) see the value.
 	Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1)
 	// ObserveCommit is called with the round-1 shares of every signature-verified COMMIT of the duty, this node's own

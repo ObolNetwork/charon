@@ -4,15 +4,15 @@
 // for the attester duty only. The validator client holds the key share; charon gates the release of its round-1
 // randomness shares and combines.
 //
-//   - The VC posts its PRAWNS round-1 shares for upcoming attestations (per leaf, per QBFT round 0..K, per quorum
-//     containing it) to POST /eth/v1/validator/distributed_validator_selections. charon keeps them in memory. Round 0
-//     is the post-decision context; rounds 1..K are QBFT rounds.
+//   - The VC posts its PRAWNS round-1 shares for upcoming attestations (per leaf, per QBFT round 1..K, per quorum
+//     containing it) to POST /eth/v1/validator/distributed_validator_selections. charon keeps them in memory.
 //   - charon attaches the round-r shares (1 <= r <= K) only to its QBFT COMMIT of round r (core/consensus/qbft
-//     PQHook), under the COMMIT's signature. On the decision it combines rho from the decided COMMITs of one quorum and
-//     checks it against the commitment c_e of the public cache.
-//   - If rho does not form from the COMMITs (a round above K, missing or bad shares), charon fetches its peers' round-0
-//     shares over a request/response protocol (Round0Protocol). A node releases its round-0 share only while it holds
-//     the decision certificate (a quorum of COMMITs) for the same value as the requester; see HandleRound0.
+//     PQHook), under the COMMIT's signature. On the decision it combines rho from the COMMITs of the decided round and
+//     value (the certificate's and any other seen) of one quorum, and checks it against the commitment c_e of the
+//     public cache.
+//   - If rho does not form (a round above K, missing or bad shares), charon waits for later COMMITs of the decided
+//     round and value until RhoWait; a DV still without rho gets no selection and misses the duty. There is no
+//     post-decision exchange (design log 27); it can come back as an extra round.
 //   - The attestation_data response gets the Eth-DV-Selections header: per validator of the slot, its leaf, rho and
 //     quorums.
 //   - The VC submits its round-2 outputs through the normal attestation submit endpoint, in the signature field,
@@ -148,20 +148,19 @@ const (
 	dutyAttestationJS = "ATTESTATION"
 )
 
-// K per duty: the VC posts round-1 shares for QBFT rounds 0..K, where round 0 is the post-decision context and rounds
-// 1..K ride on COMMITs. A COMMIT of a round above K carries no shares, and rho then comes from round 0 (fetched from
-// peers after the decision). K trades share bytes against the latency of that fallback; it is not the duty's
-// usefulness deadline, which charon enforces on its own (an attestation signed after the slot's last aggregation
-// cutoff, 6.6 s at 12 s slots, has no late path in the PQ validator guide). The defaults follow charon's round timers
-// (core/consensus/timer) and leave time inside that deadline for the round-0 fallback, round 2, the combine and
-// gossip:
+// K per duty: the VC posts round-1 shares for QBFT rounds 1..K, which ride on COMMITs. A COMMIT of a round above K
+// carries no shares, so a decision above K has no rho and the duty is missed. K trades share bytes against the rounds
+// that can still sign; it is not the duty's usefulness deadline, which charon enforces on its own (an attestation
+// signed after the slot's last aggregation cutoff, 6.6 s at 12 s slots, has no late path in the PQ validator guide).
+// The defaults follow charon's round timers (core/consensus/timer) and leave time inside that deadline for round 2,
+// the combine and gossip:
 //
 //   - Attester: the Gloas eager_ahead_split timer (timer.eagerAheadSplitTimer: 3 s intervals, 3 attempts, anchored
 //     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
-//     past the 6.6 s deadline. K = 3 covers every round that can still decide in time; a later decision uses round 0.
-//     It costs 4 × C(n−1, t−1) × 20 B per attestation: 240 B at 3-of-4.
+//     past the 6.6 s deadline. K = 3 covers every round that can still decide in time.
+//     It costs 3 × C(n−1, t−1) × 20 B per attestation: 180 B at 3-of-4.
 //   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
-//     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round, round 0 for the slow path.
+//     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round; PTC will need its own timing before it signs.
 //   - Proposer: the Gloas proposer timer (eager double linear, timer.gloasProposerRound = 1.5 s rounds from the slot
 //     start) ends rounds at 1.5, 3.0, 4.5 s. Round r starts at (r−1) × 1.5 s, and only rounds that start before the
 //     4 s block deadline can decide in time: (r−1) × 1.5 < 4 gives r ≤ 3, so K = 3.
@@ -173,7 +172,7 @@ const (
 	DefaultPayloadAttestationRounds = 1
 	DefaultProposerRounds           = 3
 	defaultOtherRounds              = 1
-	// maxRounds bounds a configured K: 11 rounds of 128 quorums of 20 B are 28,160 B per DV, under the QBFT share
+	// maxRounds bounds a configured K: 10 rounds of 128 quorums of 20 B are 25,600 B per DV, under the QBFT share
 	// limit.
 	maxRounds = 10
 )

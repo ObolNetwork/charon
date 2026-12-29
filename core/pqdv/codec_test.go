@@ -141,8 +141,9 @@ func TestPQPartialJSON(t *testing.T) {
 	require.Error(t, pqdv.VerifyPeerPartial(got))
 }
 
-// TestRound1ContextRounds checks that the post-decision round 0 has a context of its own, distinct from every QBFT round
-// 1..K, so a round-0 share never combines with COMMIT shares of any round.
+// TestRound1ContextRounds checks that every round number has a context of its own: the QBFT rounds 1..K, and round 0,
+// kept free for a post-decision round should one come back (design log 27), so shares of one round never combine with
+// another's.
 func TestRound1ContextRounds(t *testing.T) {
 	seen := make(map[[32]byte]uint32)
 

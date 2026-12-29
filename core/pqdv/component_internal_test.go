@@ -214,8 +214,8 @@ func entryFor(vIdx eth2p0.ValidatorIndex, slot uint64, rounds ...[]byte) []byte 
 }
 
 // TestSharesResults: every entry gets a result in request order, with the leaf's commitment and proof whenever its leaf
-// is the agreed leaf and in the key's ranges: a stored, a duplicate, a malformed, a late and a refetched (round 0
-// alone) entry all get it, in a 200 or a 400 body; a wrong leaf, an unknown validator and a leaf out of range get null.
+// is the agreed leaf and in the key's ranges: a stored, a duplicate, a malformed, a late and a refetched (the same
+// entry again) entry all get it, in a 200 or a 400 body; a wrong leaf, an unknown validator and a leaf out of range get null.
 // Proofs are cached by (key, leaf).
 func TestSharesResults(t *testing.T) {
 	c := newTestComponent(t, 0, 0)
@@ -226,10 +226,10 @@ func TestSharesResults(t *testing.T) {
 
 	var batch []SharesEntry
 	for _, b := range [][]byte{
-		entry(slot, r, r, r),
-		entry(slot, r, r, r), // A duplicate.
-		entry(slot, r, r),    // Bad shares, at the agreed leaf.
-		entryFor(testVal+5, slot, r, r, r),
+		entry(slot, r, r),
+		entry(slot, r, r), // A duplicate.
+		entry(slot, r),    // Bad shares, at the agreed leaf.
+		entryFor(testVal+5, slot, r, r),
 	} {
 		var es []SharesEntry
 		require.NoError(t, json.Unmarshal(b, &es))
@@ -279,8 +279,8 @@ func TestSharesResults(t *testing.T) {
 
 	require.Equal(t, calls+2, proofCalls.Load(), "one proof computed, cached for the batch (plus the reference)")
 
-	// A refetch: round 0 alone of a stored duty is a duplicate, a 200 with the proof.
-	results, err = c.SubmitShares(ctx, entry(slot, r))
+	// A refetch: the same entry again is a duplicate, a 200 with the proof.
+	results, err = c.SubmitShares(ctx, entry(slot, r, r))
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	p, has, err := results[0].CommitmentProof()
@@ -290,7 +290,7 @@ func TestSharesResults(t *testing.T) {
 
 	// Past the duty's cutoff: LATE, and still the proof.
 	c.conf.Deadline = func(core.Duty) time.Time { return time.Now().Add(-time.Hour) }
-	_, err = c.SubmitShares(ctx, entry(slot, r))
+	_, err = c.SubmitShares(ctx, entry(slot, r, r))
 	require.ErrorAs(t, err, &rerr)
 	require.Contains(t, rerr.Failures[0].Message, codeLate)
 	_, has, err = rerr.Data.([]SharesResult)[0].CommitmentProof()
@@ -300,7 +300,7 @@ func TestSharesResults(t *testing.T) {
 	// A leaf the key does not cover: no proof.
 	far := uint64(101 * 16)
 	c = newTestComponent(t, 0, far)
-	_, err = c.SubmitShares(ctx, entry(far+1, r, r, r))
+	_, err = c.SubmitShares(ctx, entry(far+1, r, r))
 	require.ErrorAs(t, err, &rerr)
 	require.Contains(t, rerr.Failures[0].Message, codeLeafRange)
 	require.Nil(t, rerr.Data.([]SharesResult)[0].Proof)
@@ -329,7 +329,7 @@ func TestProofCacheBound(t *testing.T) {
 	}
 
 	r := make([]byte, 3*ShareSize)
-	_, err := c.SubmitShares(t.Context(), entry(20, r, r, r))
+	_, err := c.SubmitShares(t.Context(), entry(20, r, r))
 	require.NoError(t, err)
 	require.Len(t, c.proofs, maxProofs)
 	require.Len(t, c.proofOrder, maxProofs)
@@ -353,18 +353,19 @@ func TestDefaultRounds(t *testing.T) {
 	require.Equal(t, 1, DefaultRounds(core.DutyAggregator))
 }
 
-// TestRound0NeverOnCommit checks the share layout: index 0 is round 0, never attached to a COMMIT; rounds 1..K are;
-// a round-0-only entry is accepted; another length is refused.
-func TestRound0NeverOnCommit(t *testing.T) {
+// TestShareRounds checks the share layout: the entry holds QBFT rounds 1..K, round r at index r-1, each attached only
+// to a COMMIT of its round; no round 0 and nothing above K is attached; another length is refused.
+func TestShareRounds(t *testing.T) {
 	c := newTestComponent(t, 0, 0)
 	ctx := t.Context()
 	slot := uint64(20)
-	r0, r1, r2 := make([]byte, 3*ShareSize), make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)
-	r0[0], r1[0], r2[0] = 0, 1, 2
+	r1, r2 := make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)
+	r1[0], r2[0] = 1, 2
 
-	require.Error(t, submitErr(c, ctx, entry(slot, r0, r1)))
-	require.NoError(t, submitErr(c, ctx, entry(slot, r0, r1, r2)))
-	require.NoError(t, submitErr(c, ctx, entry(slot, r0))) // A duplicate round 0.
+	require.Error(t, submitErr(c, ctx, entry(slot, r1)))
+	require.Error(t, submitErr(c, ctx, entry(slot, r1, r2, r2)))
+	require.NoError(t, submitErr(c, ctx, entry(slot, r1, r2)))
+	require.NoError(t, submitErr(c, ctx, entry(slot, r1, r2))) // A duplicate.
 
 	for round, want := range map[int64][]byte{0: nil, 1: r1, 2: r2, 3: nil} {
 		resp, err := c.CommitShares(ctx, core.NewAttesterDuty(slot), round, testValue(t, slot, testPubkey))
@@ -411,7 +412,13 @@ func TestRestartedInstance(t *testing.T) {
 			}
 
 			r := make([]byte, 3*ShareSize)
-			require.NoError(t, submitErr(c, t.Context(), entry(tc.slot, r, r, r)))
+
+			err := submitErr(c, t.Context(), entry(tc.slot, r, r))
+			if tc.fenced {
+				require.ErrorContains(t, err, codeLate)
+			} else {
+				require.NoError(t, err)
+			}
 
 			resp, err := c.CommitShares(t.Context(), core.NewAttesterDuty(tc.slot), 1, testValue(t, tc.slot, testPubkey))
 			require.NoError(t, err)
@@ -538,9 +545,9 @@ func TestParticipationFence(t *testing.T) {
 
 	require.False(t, second.Observer(core.Duty{Slot: 20, Type: core.DutyProposer}), "BLS duties keep today's behaviour")
 
-	// Round >= 1 shares of a fenced slot are kept as round 0 only, never attached to a COMMIT.
+	// Shares of a fenced slot are refused as LATE, never attached to a COMMIT.
 	r := make([]byte, 3*ShareSize)
-	require.NoError(t, submitErr(second, ctx, entry(20, r, r, r)))
+	require.ErrorContains(t, submitErr(second, ctx, entry(20, r, r)), codeLate)
 
 	shares, err := second.CommitShares(ctx, core.NewAttesterDuty(20), 1, testValue(t, 20, testPubkey))
 	require.NoError(t, err)
@@ -601,9 +608,10 @@ func TestParticipationFenceFailsClosed(t *testing.T) {
 	require.Error(t, c.Participating(t.Context(), core.NewAttesterDuty(20)), "still unrecorded")
 }
 
-// TestRound0Fallback decides without COMMIT shares: rho forms from round 0, the node's own and the peers' that hold a
-// certificate for the same value. A peer answers nothing before its decision or for another value.
-func TestRound0Fallback(t *testing.T) {
+// TestNoRhoMissesDuty covers a decision whose COMMITs give no complete quorum (a round above K carries no shares):
+// once RhoWait passes the DV has no selection, the header lists nothing and a partial is refused, so the duty is
+// missed with nothing released. A decision in a round with a quorum of COMMIT shares forms rho at once.
+func TestNoRhoMissesDuty(t *testing.T) {
 	ctx := t.Context()
 	slot := uint64(20)
 	rho := [ShareSize]byte{9}
@@ -615,50 +623,42 @@ func TestRound0Fallback(t *testing.T) {
 	var nodes []*Component
 	for i := range testN {
 		c := newTestComponent(t, i, 0)
-		require.NoError(t, submitErr(c, ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		c.conf.RhoWait = 50 * time.Millisecond
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[i], make([]byte, 3*ShareSize))))
 		nodes = append(nodes, c)
 	}
 
-	for i, c := range nodes {
-		c.RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
-			return nodes[peer].HandleRound0(ctx, i, req), nil
-		})
-	}
-
-	req := &pbv1.QBFTPQRound0Request{Duty: &pbv1.Duty{Slot: slot, Type: int32(core.DutyAttester)}, ValueHash: hash[:], Pubkeys: [][]byte{[]byte(testPubkey)}}
-
-	// Undecided: no answer.
-	require.False(t, nodes[1].HandleRound0(ctx, 0, req).GetDecided())
-
-	// Nodes 1 and 2 decide the value; node 3 decides another one (a faulty view).
-	nodes[1].Decided(ctx, duty, hash, value, 5, nil)
-	nodes[2].Decided(ctx, duty, hash, value, 5, nil)
-	nodes[3].Decided(ctx, duty, [32]byte{2}, value, 5, nil)
-
-	resp := nodes[1].HandleRound0(ctx, 0, req)
-	require.True(t, resp.GetDecided())
-	require.Len(t, resp.GetShares(), 1)
-	require.Equal(t, shares[1], resp.GetShares()[0].GetShares())
-	require.False(t, nodes[3].HandleRound0(ctx, 0, req).GetDecided(), "another value")
-
-	other := &pbv1.QBFTPQRound0Request{Duty: req.GetDuty(), ValueHash: []byte{3}, Pubkeys: req.GetPubkeys()}
-	require.False(t, nodes[1].HandleRound0(ctx, 0, other).GetDecided(), "another value requested")
-
-	// Node 0 decides (round 5 > K: no COMMIT shares) and forms rho from its own round 0 and nodes 1 and 2.
+	// Node 0 decides in round 5 > K: no COMMIT shares, no rho.
 	nodes[0].Decided(ctx, duty, hash, value, 5, nil)
 
 	sels, err := nodes[0].Selections(ctx, slot)
 	require.NoError(t, err)
+	require.Empty(t, sels)
+
+	header, err := nodes[0].SelectionHeader(ctx, slot, eth2p0.AttestationData{Slot: eth2p0.Slot(slot), Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 1}})
+	require.NoError(t, err)
+	require.Contains(t, header, `"selections":[]`)
+
+	code, _ := nodes[0].submitAttestation(ctx, submittedAttestation{
+		AttesterIndex: strconv.Itoa(testVal),
+		Data:          &eth2p0.AttestationData{Slot: eth2p0.Slot(slot), Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 1}},
+		Signature:     "0x" + hex.EncodeToString(testPartial(t, 0)),
+	})
+	require.Equal(t, codeNoSelection, code)
+
+	// Node 1 decides in round 1 with the COMMIT shares of nodes 0, 1 and 2: rho at once.
+	nodes[1].Decided(ctx, duty, hash, value, 1, map[int64][]*pbv1.QBFTPQRound1{
+		0: {{Pubkey: []byte(testPubkey), Shares: shares[0]}},
+		1: {{Pubkey: []byte(testPubkey), Shares: shares[1]}},
+		2: {{Pubkey: []byte(testPubkey), Shares: shares[2]}},
+	})
+
+	sels, err = nodes[1].Selections(ctx, slot)
+	require.NoError(t, err)
 	require.Len(t, sels, 1)
-	require.NotNil(t, sels[0].Rho)
 	require.Equal(t, rho, *sels[0].Rho)
-	require.True(t, sels[0].Round0)
 	require.Equal(t, uint16(0b0111), sels[0].Decided)
 	require.Equal(t, uint16(0b0111), sels[0].Quorums[0])
-
-	// After the decision, a round >= 1 post is late for a DV with rho.
-	err = submitErr(nodes[0], ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
-	require.ErrorContains(t, err, "some entries failed")
 }
 
 // TestSupplementaryPartials checks the partial store keyed by (sender, quorum) for a decided (leaf, root): a partial
@@ -699,8 +699,8 @@ func TestSupplementaryPartials(t *testing.T) {
 
 // TestDecidedMembership covers two different duty views: node 0 prepares a value with entries for two DVs, the others
 // a value with the first only, and the cluster decides the latter. Randomness leaves a node only for a DV whose entry
-// is in the value: round-1 shares on a COMMIT for the prepared value's entries, round 0 and the selections for the
-// decided value's entries that the node validated itself. The DV missing from the decided value gets nothing released.
+// is in the value: round-1 shares on a COMMIT for the prepared value's entries, and the selections for the decided
+// value's entries that the node validated itself. The DV missing from the decided value gets nothing released.
 func TestDecidedMembership(t *testing.T) {
 	ctx := t.Context()
 	slot := uint64(20)
@@ -716,8 +716,8 @@ func TestDecidedMembership(t *testing.T) {
 
 	for i := range testN {
 		c := newTestComponentKeys(t, i, 0, testPubkey, testOther)
-		require.NoError(t, submitErr(c, ctx, entryFor(testVal, slot, shares[i], r1, r1)))
-		require.NoError(t, submitErr(c, ctx, entryFor(testVal+1, slot, shares[i], r1, r1)))
+		require.NoError(t, submitErr(c, ctx, entryFor(testVal, slot, shares[i], r1)))
+		require.NoError(t, submitErr(c, ctx, entryFor(testVal+1, slot, shares[i], r1)))
 		nodes = append(nodes, c)
 	}
 
@@ -752,27 +752,17 @@ func TestDecidedMembership(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, resp)
 
-	for i, c := range nodes {
-		c.RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
-			return nodes[peer].HandleRound0(ctx, i, req), nil
-		})
-	}
-
-	// The decided value is the one without the second DV; a round above K, so rho comes from round 0. Node 0's COMMIT
+	// The decided value is the one without the second DV, decided in round 1 by nodes 0, 1 and 2. Node 0's COMMIT
 	// view even carries shares of the second DV: they are ignored.
-	for i := 1; i < testN; i++ {
-		nodes[i].Decided(ctx, duty, hash, onlyFirst, 5, nil)
+	commits := map[int64][]*pbv1.QBFTPQRound1{
+		0: {{Pubkey: []byte(testPubkey), Shares: shares[0]}, {Pubkey: []byte(testOther), Shares: shares[0]}},
+		1: {{Pubkey: []byte(testPubkey), Shares: shares[1]}},
+		2: {{Pubkey: []byte(testPubkey), Shares: shares[2]}},
 	}
 
-	nodes[0].Decided(ctx, duty, hash, onlyFirst, 5, map[int64][]*pbv1.QBFTPQRound1{
-		0: {{Pubkey: []byte(testOther), Shares: shares[0]}},
-	})
-
-	// The round-0 responder answers only for the DV of its own validated decision.
-	req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(testPubkey), []byte(testOther)}}
-	answer := nodes[1].HandleRound0(ctx, 0, req)
-	require.True(t, answer.GetDecided())
-	require.Equal(t, []core.PubKey{testPubkey}, pubkeys(answer.GetShares()))
+	for _, c := range nodes {
+		c.Decided(ctx, duty, hash, onlyFirst, 1, commits)
+	}
 
 	// The selection gate serves the first DV only.
 	sels, err := nodes[0].Selections(ctx, slot)
@@ -781,9 +771,9 @@ func TestDecidedMembership(t *testing.T) {
 	require.Equal(t, testPubkey, sels[0].PubKey)
 	require.NotNil(t, sels[0].Rho)
 
-	// A just-in-time post for the missing DV does not open a selection.
-	err = submitErr(nodes[0], ctx, entryFor(testVal+1, slot, shares[0]))
-	require.ErrorContains(t, err, "some entries failed")
+	// A post for the missing DV after the decision does not open a selection.
+	err = submitErr(nodes[0], ctx, entryFor(testVal+1, slot, shares[0], r1))
+	require.ErrorContains(t, err, codeUnknownDuty)
 
 	nodes[0].mu.Lock()
 	_, ok := nodes[0].slots[slot].selections[testOther]
@@ -814,97 +804,6 @@ func testPartial(t *testing.T, op int) []byte {
 	return b
 }
 
-// TestRound0SilentPeer covers a silent and a slow round-0 peer: the node forms rho from its own round-0 shares and the
-// two prompt peers', without waiting for the third, and cancels its request. The cutoff is an hour away and nothing
-// else bounds the request. The prompt peers answer only once the late peer has been asked: the node asks each peer
-// from its own goroutine and asks none once rho is formed, so without that the late peer may never be asked.
-func TestRound0SilentPeer(t *testing.T) {
-	for _, silent := range []bool{true, false} {
-		t.Run(map[bool]string{true: "silent", false: "slow"}[silent], func(t *testing.T) {
-			testRound0SilentPeer(t, silent)
-		})
-	}
-}
-
-func testRound0SilentPeer(t *testing.T, silent bool) {
-	t.Helper()
-
-	ctx := t.Context()
-	slot := uint64(20)
-	duty := core.NewAttesterDuty(slot)
-	hash := [32]byte{1}
-	value := testValue(t, slot, testPubkey)
-	shares := testShares([ShareSize]byte{9})
-
-	var nodes []*Component
-
-	for i := range testN {
-		c := newTestComponent(t, i, 0)
-		require.NoError(t, submitErr(c, ctx, entry(slot, shares[i], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
-		nodes = append(nodes, c)
-	}
-
-	const late = 3
-
-	var (
-		cancelled = make(chan struct{})
-		asked     = make(chan struct{})
-		askedOnce sync.Once
-	)
-
-	nodes[0].RegisterRound0(func(ctx context.Context, peer int, req *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
-		if peer != late {
-			select {
-			case <-asked:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-
-			return nodes[peer].HandleRound0(ctx, 0, req), nil
-		}
-
-		askedOnce.Do(func() { close(asked) })
-
-		if silent {
-			<-ctx.Done()
-			close(cancelled)
-
-			return nil, ctx.Err()
-		}
-
-		// Slow: it answers after the per-request timeout of the p2p protocol (2 s), unless cancelled.
-		select {
-		case <-ctx.Done():
-			close(cancelled)
-			return nil, ctx.Err()
-		case <-time.After(3 * time.Second):
-		}
-
-		return nodes[peer].HandleRound0(ctx, 0, req), nil
-	})
-
-	for i := 1; i < testN; i++ {
-		nodes[i].Decided(ctx, duty, hash, value, 5, nil)
-	}
-
-	t0 := time.Now()
-
-	nodes[0].Decided(ctx, duty, hash, value, 5, nil)
-
-	sels, err := nodes[0].Selections(ctx, slot)
-	require.NoError(t, err)
-	require.Len(t, sels, 1)
-	require.NotNil(t, sels[0].Rho)
-	require.Equal(t, uint16(0b0111), sels[0].Decided, "from node 0 and the prompt peers 1 and 2")
-	require.Less(t, time.Since(t0), 500*time.Millisecond)
-
-	select {
-	case <-cancelled:
-	case <-time.After(time.Second):
-		t.Fatal("the silent peer's request was not cancelled")
-	}
-}
-
 // testClock is a settable wall clock.
 type testClock struct {
 	mu  sync.Mutex
@@ -926,8 +825,7 @@ func (c *testClock) Set(now time.Time) {
 }
 
 // TestDutyCutoff covers the absolute duty limits: at the cutoff (deadline - SignBudget) share posts are refused,
-// COMMITs carry no shares, round 0 is neither served nor fetched, and a decision expires without a selection; a
-// selection without rho is no longer listed. At the deadline partials are refused, and a signature combined late is
+// COMMITs carry no shares, and a decision expires without a selection; a selection without rho is never listed. At the deadline partials are refused, and a signature combined late is
 // not published.
 func TestDutyCutoff(t *testing.T) {
 	ctx := t.Context()
@@ -953,23 +851,16 @@ func TestDutyCutoff(t *testing.T) {
 	t.Run("stale requests at the cutoff", func(t *testing.T) {
 		clock := &testClock{now: cutoff.Add(-time.Millisecond)}
 		c := newNode(0, clock)
-		peer := newNode(1, clock)
 
-		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
-		require.NoError(t, submitErr(peer, ctx, entry(slot, shares[1], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize))))
 
 		resp, err := c.CommitShares(ctx, duty, 1, value)
 		require.NoError(t, err)
 		require.Len(t, resp, 1, "before the cutoff")
 
-		peer.Decided(ctx, duty, hash, value, 5, nil)
-
-		req := &pbv1.QBFTPQRound0Request{Duty: core.DutyToProto(duty), ValueHash: hash[:], Pubkeys: [][]byte{[]byte(testPubkey)}}
-		require.True(t, peer.HandleRound0(ctx, 0, req).GetDecided(), "before the cutoff")
-
 		clock.Set(cutoff)
 
-		err = submitErr(c, ctx, entry(slot+1, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize)))
+		err = submitErr(c, ctx, entry(slot+1, shares[0], make([]byte, 3*ShareSize)))
 		require.ErrorContains(t, err, "some entries failed")
 
 		var rerr RequestError
@@ -980,23 +871,20 @@ func TestDutyCutoff(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, resp)
 
-		require.False(t, peer.HandleRound0(ctx, 0, req).GetDecided())
-
-		// A decision at the cutoff expires: no selection, no round-0 service.
+		// A decision at the cutoff expires: no selection.
 		c.Decided(ctx, duty, hash, value, 1, nil)
 
 		sels, err := c.Selections(ctx, slot)
 		require.NoError(t, err)
 		require.Empty(t, sels)
-		require.False(t, c.HandleRound0(ctx, 1, req).GetDecided())
 	})
 
 	t.Run("no rho at the cutoff", func(t *testing.T) {
 		clock := &testClock{now: cutoff.Add(-time.Second)}
 		c := newNode(0, clock)
-		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))))
+		require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize))))
 
-		// No peer answers: rho stays missing.
+		// No COMMIT shares: rho stays missing.
 		c.Decided(ctx, duty, hash, value, 5, nil)
 
 		c.mu.Lock()
@@ -1008,7 +896,7 @@ func TestDutyCutoff(t *testing.T) {
 
 		sels, err := c.Selections(ctx, slot)
 		require.NoError(t, err)
-		require.Empty(t, sels, "a selection without rho is not listed past the cutoff")
+		require.Empty(t, sels, "a selection without rho is not listed")
 	})
 
 	t.Run("partials and publication at the deadline", func(t *testing.T) {
@@ -1094,7 +982,7 @@ func TestWireSizes(t *testing.T) {
 	sel := selectionJSON{
 		ValidatorIndex: "1234567",
 		Leaf:           strconv.FormatUint(uint64(dvlayout.AttestationBase+246_543), 10),
-		Rho:            &rho,
+		Rho:            rho,
 		Quorums:        []string{"7", "11", "13"},
 	}
 
@@ -1108,12 +996,13 @@ func TestWireSizes(t *testing.T) {
 	require.Equal(t, 62, fit(8192))
 
 	quorums := len(Quorums(testN, testT, 0))
-	shares := make([]string, DefaultAttesterRounds+1)
+	shares := make([]string, DefaultAttesterRounds)
+
 	for r := range shares {
 		shares[r] = "0x" + strings.Repeat("00", ShareSize*quorums)
 	}
 
-	require.Equal(t, 240, ShareSize*quorums*(DefaultAttesterRounds+1))
+	require.Equal(t, 180, ShareSize*quorums*DefaultAttesterRounds)
 
 	b, err = json.Marshal(SharesEntry{
 		ValidatorIndex:   "1234567",
@@ -1123,87 +1012,78 @@ func TestWireSizes(t *testing.T) {
 		RandomnessShares: shares,
 	})
 	require.NoError(t, err)
-	require.Len(t, b, 614)
+	require.Len(t, b, 489)
 	require.Less(t, 8192*(len(b)+1), 16<<20, "the body limit of core/validatorapi")
 }
 
-// TestRound0LocalShareAfterDecision covers the first local round-0 share of a DV arriving after a decision that had no
-// local or COMMIT shares for it: the slot had resolved with no selection, and the just-in-time post must open a fresh
-// wait, so the fetch asks the peers and a refetch of the selections waits for rho. The control posts before the
-// decision.
-func TestRound0LocalShareAfterDecision(t *testing.T) {
-	for _, after := range []bool{true, false} {
-		t.Run(map[bool]string{true: "after decision", false: "before decision"}[after], func(t *testing.T) {
-			ctx, slot := t.Context(), uint64(20)
-			c := newTestComponent(t, 0, 0)
-			shares := testShares([ShareSize]byte{9})
+// TestSharesAfterDecision covers posts after the decision: shares are never taken then. An identical replay of a
+// stored entry (a proof refetch) is a DUPLICATE with the proof; other shares, or a first post for a DV without shares,
+// are LATE, still with the proof, and open no selection.
+func TestSharesAfterDecision(t *testing.T) {
+	ctx, slot := t.Context(), uint64(20)
+	c := newTestComponentKeys(t, 0, 0, testPubkey, testOther)
+	c.conf.RhoWait = 50 * time.Millisecond
+	shares := testShares([ShareSize]byte{9})
+	zero := make([]byte, 3*ShareSize)
 
-			c.RegisterRound0(func(ctx context.Context, peer int, _ *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(5 * time.Millisecond):
-					return &pbv1.QBFTPQRound0Response{Decided: true, Shares: []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[peer]}}}, nil
-				}
-			})
+	require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], zero)))
+	c.Decided(ctx, core.NewAttesterDuty(slot), [32]byte{1}, testValue(t, slot, testPubkey, testOther), 1, map[int64][]*pbv1.QBFTPQRound1{
+		0: {{Pubkey: []byte(testPubkey), Shares: shares[0]}},
+		1: {{Pubkey: []byte(testPubkey), Shares: shares[1]}},
+		2: {{Pubkey: []byte(testPubkey), Shares: shares[2]}},
+	})
 
-			decide := func() {
-				c.Decided(ctx, core.NewAttesterDuty(slot), [32]byte{1}, testValue(t, slot, testPubkey), 5, nil)
-			}
+	proofOf := func(res SharesResult) bool {
+		_, has, err := res.CommitmentProof()
+		require.NoError(t, err)
 
-			if after {
-				decide()
-
-				sels, err := c.Selections(ctx, slot)
-				require.NoError(t, err)
-				require.Empty(t, sels, "no shares anywhere: no selection")
-			}
-
-			// The just-in-time round 0 gets the leaf's proof in its result, before or after the decision.
-			results, err := c.SubmitShares(ctx, entry(slot, shares[0]))
-			require.NoError(t, err)
-			require.Len(t, results, 1)
-			_, hasProof, err := results[0].CommitmentProof()
-			require.NoError(t, err)
-			require.True(t, hasProof)
-
-			if !after {
-				decide()
-			}
-
-			sels, err := c.Selections(ctx, slot)
-			require.NoError(t, err)
-			require.Len(t, sels, 1)
-			require.NotNil(t, sels[0].Rho, "the late round-0 shares resolve")
-			require.Equal(t, [ShareSize]byte{9}, *sels[0].Rho)
-		})
+		return has
 	}
+
+	// The identical replay: a DUPLICATE, a 200 with the proof.
+	results, err := c.SubmitShares(ctx, entry(slot, shares[0], zero))
+	require.NoError(t, err)
+	require.True(t, proofOf(results[0]))
+
+	// Other shares for the same duty: LATE, with the proof.
+	_, err = c.SubmitShares(ctx, entry(slot, zero, zero))
+
+	var rerr RequestError
+	require.ErrorAs(t, err, &rerr)
+	require.Contains(t, rerr.Failures[0].Message, codeLate)
+	require.True(t, proofOf(rerr.Data.([]SharesResult)[0]))
+
+	// A first post for the decided DV that had no shares anywhere: LATE, and no selection.
+	_, err = c.SubmitShares(ctx, entryFor(testVal+1, slot, shares[0], zero))
+	require.ErrorAs(t, err, &rerr)
+	require.Contains(t, rerr.Failures[0].Message, codeLate)
+
+	sels, err := c.Selections(ctx, slot)
+	require.NoError(t, err)
+	require.Len(t, sels, 1)
+	require.Equal(t, testPubkey, sels[0].PubKey)
 }
 
 // TestCombineWhenRhoArrives covers a quorum of partials that is complete before rho: the decision-time combine sees
-// every partial and returns without rho, so the round-0 rho must trigger the combine itself.
+// every partial and returns without rho, so rho formed from a later COMMIT must trigger the combine itself.
 func TestCombineWhenRhoArrives(t *testing.T) {
 	ctx, slot := t.Context(), uint64(20)
 	duty := core.NewAttesterDuty(slot)
 	c := newTestComponent(t, 0, 0)
 	shares := testShares([ShareSize]byte{9})
 
-	release := make(chan struct{})
-
-	c.RegisterRound0(func(ctx context.Context, peer int, _ *pbv1.QBFTPQRound0Request) (*pbv1.QBFTPQRound0Response, error) {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-release:
-			return &pbv1.QBFTPQRound0Response{Decided: true, Shares: []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[peer]}}}, nil
-		}
-	})
+	hash := [32]byte{1}
 
 	signed := make(chan Signed, 1)
 	c.Subscribe(func(_ context.Context, s Signed) { signed <- s })
 
-	require.NoError(t, submitErr(c, ctx, entry(slot, shares[0])))
-	c.Decided(ctx, duty, [32]byte{1}, testValue(t, slot, testPubkey), 5, nil)
+	require.NoError(t, submitErr(c, ctx, entry(slot, shares[0], make([]byte, 3*ShareSize))))
+
+	// Decided in round 1 with the COMMIT shares of nodes 0 and 1 only: no complete quorum yet.
+	c.Decided(ctx, duty, hash, testValue(t, slot, testPubkey), 1, map[int64][]*pbv1.QBFTPQRound1{
+		0: {{Pubkey: []byte(testPubkey), Shares: shares[0]}},
+		1: {{Pubkey: []byte(testPubkey), Shares: shares[1]}},
+	})
 
 	// Three peers' partials of quorum {1, 2, 3} before rho.
 	for op := 1; op <= 3; op++ {
@@ -1220,7 +1100,8 @@ func TestCombineWhenRhoArrives(t *testing.T) {
 	default:
 	}
 
-	close(release)
+	// Node 2's COMMIT of the decided round and value arrives: rho forms, and the held partials combine.
+	c.ObserveCommit(ctx, duty, 2, 1, hash, []*pbv1.QBFTPQRound1{{Pubkey: []byte(testPubkey), Shares: shares[2]}})
 
 	select {
 	case s := <-signed:
@@ -1365,8 +1246,14 @@ func TestParticipationFenceRecover(t *testing.T) {
 }
 
 // submitErr submits a selections body and returns only its error.
+// submitErr posts shares and returns the error, with the first failure's code and message in it.
 func submitErr(c *Component, ctx context.Context, body []byte) error {
 	_, err := c.SubmitShares(ctx, body)
+
+	var rerr RequestError
+	if errors.As(err, &rerr) && len(rerr.Failures) > 0 {
+		return errors.Wrap(err, rerr.Failures[0].Message)
+	}
 
 	return err
 }
