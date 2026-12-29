@@ -73,7 +73,7 @@ type izarHTTP struct {
 // WithIzarHTTP serves the Izar routes of the registry on the mock's HTTP server:
 //   - POST /eth/v1/beacon/states/{state_id}/validators;
 //   - POST /eth/v1/validator/duties/attester/{epoch}, from the attesting set of WithPQOrbitAttesterDuties (required);
-//   - GET /eth/v2/validator/duties/proposer/{epoch} and POST /eth/v1/validator/duties/ptc/{epoch}, deterministic;
+//   - GET /eth/v{1,2}/validator/duties/proposer/{epoch} and POST /eth/v1/validator/duties/ptc/{epoch}, deterministic;
 //   - POST /eth/v2/beacon/pool/attestations, recorded (IzarAttestations) and not verified.
 //
 // The event stream then frames events as Silver does ("event:" before "data:", flushed), serves the topics head, block
@@ -113,6 +113,7 @@ func (h *izarHTTP) handlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"/eth/v1/beacon/states/{state_id}/validators": h.handleValidators,
 		"/eth/v1/validator/duties/attester/{epoch}":   h.handleAttesterDuties,
+		"/eth/v1/validator/duties/proposer/{epoch}":   h.handleProposerDutiesV1,
 		"/eth/v2/validator/duties/proposer/{epoch}":   h.handleProposerDuties,
 		"/eth/v1/validator/duties/ptc/{epoch}":        h.handlePTCDuties,
 		"/eth/v2/beacon/pool/attestations":            h.handleSubmitAttestations,
@@ -374,6 +375,18 @@ func (h *izarHTTP) handleAttesterDuties(w http.ResponseWriter, r *http.Request) 
 // handleProposerDuties serves a proposer for every slot of the epoch but the chain's slot 0, drawn from the registry
 // by a per-slot hash. The v2 route's dependent root is the attester duties' one.
 func (h *izarHTTP) handleProposerDuties(w http.ResponseWriter, r *http.Request) {
+	h.proposerDuties(w, r, 1)
+}
+
+// handleProposerDutiesV1 serves the same proposers as the v2 route, with the v1 dependent root: the block root of the
+// last slot before the epoch, as Silver's v1 route has it.
+func (h *izarHTTP) handleProposerDutiesV1(w http.ResponseWriter, r *http.Request) {
+	h.proposerDuties(w, r, 0)
+}
+
+// proposerDuties serves the proposer duties of the requested epoch, with the dependent root of the last slot before
+// epoch - back.
+func (h *izarHTTP) proposerDuties(w http.ResponseWriter, r *http.Request, back uint64) {
 	epoch, _, ok := requestedEpoch(w, r, false)
 	if !ok {
 		return
@@ -385,7 +398,7 @@ func (h *izarHTTP) handleProposerDuties(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	resp := izarDuties{DependentRoot: hexStr(attesterDependentRoot(epoch, slotsPerEpoch)), Data: []izarDuty{}}
+	resp := izarDuties{DependentRoot: hexStr(dependentRootAt(epoch, back, slotsPerEpoch)), Data: []izarDuty{}}
 
 	for slot := epoch * slotsPerEpoch; slot < (epoch+1)*slotsPerEpoch && len(h.conf.Validators) > 0; slot++ {
 		if slot == 0 {
