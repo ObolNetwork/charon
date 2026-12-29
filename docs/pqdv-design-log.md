@@ -136,3 +136,21 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - Peer authentication stays secp256k1. A post-quantum peer identity is later work: an ENR's 300 bytes can't hold
       an ML-DSA key.
     - Before a cluster mixes with Pluto, check that rust-libp2p's rustls negotiates X25519MLKEM768.
+20. **PQ routes on the normal validator API listener.** The dedicated loopback or unix-socket listener, and its 403
+    for other addresses, are gone (lead, 12-27). The rule is the BLS one: the validator API reaches only its VC.
+    - Selections and randomness aren't scoped per caller, so whoever reaches the API gets every validator's. That's
+      the same exposure as the BLS API's duty data.
+    - The separate listener didn't fit containers: compose and Kurtosis put the VC in another container.
+    - Every response stays `Cache-Control: no-store`.
+    - This reverses the outcome of the second review's P2-7; the fourth pass should look at it.
+21. **charon answers the VC's validator lookups and duties for PQ keys** (lead, 12-27, Q3/Q6).
+    - **Why intercept:** the BLS handlers can't carry 40-byte keys. Intercepting also means charon and its VC see one
+      set of duties, and charon serves only duties it can run as a DV.
+    - **What's served:**
+      - only the cluster's validators: ids of other validators never reach the beacon node, and their entries are
+        dropped;
+      - the beacon node's entries as it wrote them, so the VC parses what its beacon node would have sent;
+      - no proposer or PTC duty, with the beacon node's dependent root kept, since charon doesn't run those as PQ DV
+        duties yet. A VC would otherwise try to sign a block with its share. This isn't the final shape.
+    - A `PQDutySource` behind the routes asks the beacon node on every call for now. The PQ scheduler will answer from
+      its own view instead.

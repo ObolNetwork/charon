@@ -31,9 +31,9 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   on the wall clock.
 - **Validator clients.** Each operator has a mock PQ VC (`validatormock.RunPQAttester`) holding its tlxmss shares of
   all 32 keys, opened without the cache (commitments come by proof). The VC:
-  - looks up its validators' indices by 40-byte key and fetches its duties at the beaconmock's Izar routes
-    (`beaconmock.WithIzarHTTP`, through `eth2util/pqapi`), keeping a duty only if its key and index both match, as
-    Silver's VC does;
+  - looks up its validators' indices by 40-byte key and fetches its duties at its node's Izar routes, through
+    `eth2util/pqapi`. charon's PQ router answers them from the beaconmock's Izar routes (`beaconmock.WithIzarHTTP`)
+    for the cluster's validators only. The VC keeps a duty only if its key and index both match, as Silver's VC does;
   - posts next epoch's round-1 shares for rounds 0..3 at slot 20;
   - verifies the commitment proofs of the reply;
   - at 2500 bps, fetches `attestation_data`, checks the `Eth-DV-Selections` signing root and posts round 0 just in
@@ -133,8 +133,8 @@ At 8 s slots, without `-race`, on one 12-core host (2026-12-21), over epochs 2 a
   - charon's scheduler, which keys duties by BLS pubkey;
   - the head-event stream (a timed `HandleHeadEvent`);
   - the deadliner (a mock that never expires, so instances end only on decision or shutdown);
-  - the VC reads duties at the beaconmock's Izar routes, not through charon, since charon's duty endpoints don't map PQ
-    keys.
+  - charon's PQ duty source asks the beaconmock on each VC call (`validatorapi.NewPQBeaconDuties`), not a scheduler's
+    view.
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
   epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs
   or round 0. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two
@@ -159,10 +159,10 @@ The same scenario on [kurtosis-charon](https://github.com/ObolNetwork/kurtosis-c
    (`0x00×8 ‖ key`, the VRF root in the signature field), with the front-running guards of
    [pqdv.md](pqdv.md#consensus-specs-v173).
 3. **Charon.** `vc_type: charon` with `charon_node_count: 4` and a PQ image. `charon run` would take the cache and
-   public keystores, which isn't wired yet, plus the PQ validator API on a loopback or unix-socket listener shared with the VC container, and a
+   public keystores, which isn't wired yet, the PQ routes on the normal validator API listener as for BLS, and a
    persistent volume for `pq-fence.json`.
 4. **VC.** A PQ-capable VC per node, with its keystore share and leaf-record directory on a persistent volume. Until a
-   client team ships one, the mock VC of this test can run as a small binary against charon's PQ listener.
+   client team ships one, the mock VC of this test can run as a small binary against charon's validator API.
 5. **Faults.** A `kurtosis service stop` or `start` of one charon node in the middle of an epoch, then a stop of another
    for an epoch, from a script next to the args-file.
 6. **Checks.** Prometheus remote-write is already wired. Add assertions on:

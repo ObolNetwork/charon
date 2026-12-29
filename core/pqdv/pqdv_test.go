@@ -1102,7 +1102,7 @@ func TestAttesterHappyPath(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, `"index":0,"message":"LEAF_OUT_OF_RANGE`)
 
-	// A BLS attestation body on the PQ listener is refused, not passed to the BLS submit handler.
+	// A BLS attestation body on the PQ router is refused, not passed to the BLS submit handler.
 	blsData := tc.attestationData(slots[0], byte(slots[0]))[tc.pubkey].(core.AttestationData).Data
 	status, body = vc.submit(blsData, bytes.Repeat([]byte{0xab}, 96))
 	require.Equal(t, http.StatusBadRequest, status)

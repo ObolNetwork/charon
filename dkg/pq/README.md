@@ -184,11 +184,10 @@ The signing path of the keys (attester duty only, experimental) is `core/pqdv`: 
 
 Deployment requirements of the signing path:
 
-- **One VC per dedicated local listener.** The PQ validator API (`validatorapi.WithPQ`) does not scope selections or
-  randomness per caller. Serve it on a loopback address or a unix socket that only the one PQ VC can reach, separate
-  from any BLS VC's listener. The router refuses requests that did not arrive on a loopback or unix listener, marks
-  every response `Cache-Control: no-store`, and refuses SSZ, unknown media types and non-PQ attestations instead of
-  passing them to the BLS handler. A shared or LAN deployment needs authenticated per-caller scoping first.
+- **The validator API reaches only its VC.** The PQ routes (`validatorapi.WithPQ`) ride the normal validator API
+  listener, and don't scope selections or randomness per caller: any client that reaches the validator API gets every
+  validator's. As for BLS, don't expose it beyond the VC. The router marks every response `Cache-Control: no-store`,
+  and refuses SSZ, unknown media types and non-PQ attestations instead of passing them to the BLS handler.
 - **A participation fence file** (`pqdv.Config.FencePath`) in the node's own data directory. charon syncs the slot of
   each PQ duty to it before its first consensus message in the duty; after a restart it only observes duties up to
   the recorded slot. A node that restarts after its peers decided and stopped misses that duty.

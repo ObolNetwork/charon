@@ -92,7 +92,7 @@ func pqSubmitShares(h PQHandler) handlerFunc {
 	}
 }
 
-// pqAttestationData returns the attestation_data handler of the PQ listener: the body is the duty data as without PQ,
+// pqAttestationData returns the attestation_data handler of the PQ router: the body is the duty data as without PQ,
 // and the Eth-DV-Selections header is derived from that same body. It lists only the validators whose decided signing
 // root is the root of this body, so a VC never gets a selection for data it was not served: another committee's data
 // may differ in its head (the duty DB keeps one per committee), and opening a validator's leaf for another root would
@@ -125,7 +125,7 @@ func pqAttestationData(h PQHandler, p eth2client.AttestationDataProvider) handle
 	}
 }
 
-// pqSubmitAttestations handles every submitted attestation of the PQ listener: JSON PQ partials only. There is no
+// pqSubmitAttestations handles every submitted attestation of the PQ router: JSON PQ partials only. There is no
 // fallback to the BLS submit handler; an unsupported media type is refused with 415, and a malformed body or an entry
 // that is not a PQ partial with 400.
 func pqSubmitAttestations(h PQHandler) handlerFunc {
