@@ -37,7 +37,7 @@ What runs on this branch today:
   - about 9 ms for charon to combine (median; 37 ms at p95);
   - 28 µs to verify.
   - Measured on a desktop 6-core CPU.
-- **Bandwidth:** a partial is 2,264 B, against 96 B for BLS. That's about 2.2 KB to each peer per duty.
+- **Bandwidth:** a partial is 2,264 B, against 96 B for BLS. A duty sends one or two partials to each peer, a few KB.
 - **The work is bounded.** Izar caps the attesting set at 8,192 validators an epoch, so the whole network makes about
   256 attestations a slot, and a node signs for each of its validators at most once an epoch.
 - **At 12 s slots and 140 ms RTT** (derived): 140 ms is the slow tail of Obol's mainnet clusters; most large ones
