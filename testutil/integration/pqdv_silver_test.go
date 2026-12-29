@@ -233,7 +233,6 @@ func (s *pqSilver) start(t *testing.T, i int) {
 		"--beacon-node", "http://"+s.addrs[i],
 		"--distributed",
 		"--dv-keys", keysDir,
-		"--dv-proof-only",
 		"--dv-attester-rounds", strconv.Itoa(pqRounds),
 		"--data-dir", s.dataDir[i],
 		"--init-leaf-records",
@@ -245,8 +244,19 @@ func (s *pqSilver) start(t *testing.T, i int) {
 	done := make(chan struct{})
 
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
 		_ = logFile.Close()
+
+		// A silver-vc that exits before the test ends leaves its node without a VC: fail loudly rather than let
+		// the scenario run on the other nodes' VCs.
+		if ctx.Err() == nil {
+			tail, _ := os.ReadFile(s.logs[i])
+			if len(tail) > 2048 {
+				tail = tail[len(tail)-2048:]
+			}
+
+			t.Errorf("silver-vc of node %d exited early: %v\n%s", i, err, tail)
+		}
 
 		unlinkShmem(dataHome)
 		close(done)

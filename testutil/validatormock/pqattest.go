@@ -53,7 +53,7 @@ type PQAttesterConfig struct {
 	Layout      dvlayout.Layout
 	Operators   int
 	Threshold   int
-	// Rounds is K of attester duties: the VC posts shares for rounds 0..K.
+	// Rounds is K of attester duties: the VC posts shares for QBFT rounds 1..K.
 	Rounds        int
 	Genesis       time.Time
 	SlotDuration  time.Duration

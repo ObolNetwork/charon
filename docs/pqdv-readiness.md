@@ -85,8 +85,9 @@ What changes in this mode:
   silver-vc maps about 40 MiB of `/dev/shm` for its spine, under its own `XDG_DATA_HOME` (two clients sharing one
   would share queues). A container with the default 64 MiB `/dev/shm` fits one; a host with more runs all four
   (`-pq-silver-nodes=4`).
-- **The keys** are each node's PQ ceremony output (`--dv-keys <node>/pq`), opened without the cache
-  (`--dv-proof-only`), with leaf records created on first start (`--init-leaf-records`).
+- **The keys** are each node's published VC tree (`--dv-keys <node>/pq-validator-keys`), opened without the cache
+  (silver-vc is proof-only), with leaf records created on first start (`--init-leaf-records`). A silver-vc that
+  exits early fails the test.
 - **Each node keeps one validator API address** across its restart, since a VC's beacon node URL is fixed.
 - **Checks before the scenario:**
   - the attestation signing root that charon computes equals the one Silver computes for the same data, with
