@@ -139,7 +139,7 @@ func writePublicKeystore(path, out string) error {
 		return errors.Wrap(err, "marshal public keystore")
 	}
 
-	if err := os.WriteFile(out, b, 0o444); err != nil {
+	if err := os.WriteFile(out, b, 0o600); err != nil {
 		return errors.Wrap(err, "write public keystore")
 	}
 
@@ -163,7 +163,7 @@ func syncDir(dir string) error {
 // CheckNoSecrets fails if charon's pq dir holds a share keystore or its password, as a pq dir of a failed ceremony
 // does, or one a VC tree was copied into. charon reads only public files there.
 func CheckNoSecrets(pqDir string) error {
-	return filepath.WalkDir(pqDir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(pqDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) && path == pqDir {
 				return nil
@@ -183,4 +183,9 @@ func CheckNoSecrets(pqDir string) error {
 
 		return nil
 	})
+	if err != nil {
+		return errors.Wrap(err, "check pq dir")
+	}
+
+	return nil
 }

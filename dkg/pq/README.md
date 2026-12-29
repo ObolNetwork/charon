@@ -119,7 +119,8 @@ with a quantum computer during the handshake could impersonate a peer. Post-quan
 The unencrypted key shares, VRF seeds and MPC keys live only in a staging directory, `--pq-staging-dir` (default
 `/dev/shm`), refused inside the data dir; a run uses its own `charon-pq-dkg-*` subdirectory, mode 0700, and warns if it
 is not on tmpfs. tlxmss writes each ceremony's share to `<staging>/validator_<i>/share` and the keystore and cache to
-`<data-dir>/pq/validator_<i>`. After each export, `tlxmss_dkg_cleanup_staging` wipes the share; when the run ends,
+`<data-dir>/pq/validator_<i>` (the keystore moves to `pq-validator-keys/` once the lock is agreed, see
+[Output trees](#output-trees)). After each export, `tlxmss_dkg_cleanup_staging` wipes the share; when the run ends,
 successful or not, the run's staging dir is overwritten and removed. Both outcomes are logged and reported
 (`staging`, `staging_wiped`). If tlxmss cannot erase the MPC keys (`TLXMSS_ERASURE`) the key is exported only from
 RAM-backed staging, else abandoned (`erasure`). The ceremony is not resumable: there is no private state that outlives
@@ -140,7 +141,7 @@ whether the link has the hybrid key exchange; a link without it is a no-go.
 ## One-off files
 
 A key of a layout (`gasper-v0` or `orbit-v0`) leaves the files of tlxmss's trusted dealer in
-`<data-dir>/pq/validator_<i>`, so a fresh key's first one-off (the EIP-8483 proof of possession at leaf 0, or the
+`<data-dir>/pq-validator-keys/validator_<i>`, so a fresh key's first one-off (the EIP-8483 proof of possession at leaf 0, or the
 dormant EIP-8394 deposit binding at leaf 1) needs no override and only round 2:
 
 - `one_off_records/<operator>/`: the share's leaf records, provisioned once the ceremonies are over (one record per
@@ -162,11 +163,32 @@ the origin to tlxmss, which refuses a dealer's keystore under a ceremony's pin a
 ## Trusted dealer
 
 `Deal` (`dealer.go`, used by `charon create cluster --pq --dealer`) makes each validator key alone with tlxmss
-`tlxmss_deal` and writes, for every operator, the tree of this command under `<node>/pq`: keystores with random
-passwords (`keystore.txt`), the caches, `one_off_records/<operator>` (tlxmss provisions the records, charon moves them
-under the operator index), `one_off_rho.json`, tlxmss's public manifest `deal.json`, and a lock whose keys are of
-origin `dealer`, signed by every operator key (`NewDealerLock`), with the one-off sidecars. The dealer sees every
+`tlxmss_deal` and writes, for every operator, the trees of this command (see [Output trees](#output-trees)): keystores
+with random passwords (`keystore.txt`), the caches, `one_off_records/<operator>` (tlxmss provisions the records, charon
+moves them under the operator index), `one_off_rho.json`, tlxmss's public manifest `deal.json`, and a lock whose keys are
+of origin `dealer`, signed by every operator key (`NewDealerLock`), with the one-off sidecars. The dealer sees every
 secret: use it for disposable keys. `ReadLock(…, ImportDealer)` and `--dealer` take its lock, nothing else does.
+
+## Output trees
+
+The command writes two sibling trees in the data directory, so the validator client's secrets never enter charon's
+container (mount each only where it's needed):
+
+| Tree | Contents | Read by |
+|---|---|---|
+| `<data-dir>/pq/` | `cluster-lock.json`; per `validator_<i>/`: `keystore-public.json` (the keystore without its `crypto`), `cache.ssz`, and for a dealer `deal.json` | charon |
+| `<data-dir>/pq-validator-keys/` | `lock_hash` (a deployment identifier to compare with the operator's configuration); per `validator_<i>/`: `keystore.json`, `keystore.txt` (when generated), `one_off_records/<operator>/`, `one_off_rho.json` | the validator client, and the cold one-off tooling |
+
+- **Published only after agreement.** While the ceremonies run, everything is written under `pq/`. Once every
+  operator signed the same lock, the secret files move into `.pq-validator-keys.staging/`, which becomes
+  `pq-validator-keys/` in one rename (`publishValidatorKeys`). A failed ceremony leaves no `pq-validator-keys/`, so a VC
+  that loads every keystore in that directory can't activate the keys of an unsuccessful ceremony.
+- **charon refuses secrets in its tree.** `CheckNoSecrets` fails if `pq/` holds a `keystore.json`, `keystore.txt` or a
+  leaf record, as after a failed ceremony; `charon run` calls it once it runs PQ duties.
+- **Why a sibling, not `validator_keys/pq/`:** `validator_keys/` is mounted into BLS validator clients today, and
+  nesting the PQ shares there would expose them to a BLS VC's container. A sibling mounts on its own.
+- **Tools.** `charon alpha pq deposit` and `charon create registration` find the keystores and `one_off_rho.json` in
+  `pq-validator-keys/` next to the lock's `pq/`, and a keystore's cache next to it or in `pq/` (`pq.CachePath`).
 
 ## Files
 
