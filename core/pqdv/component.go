@@ -43,6 +43,9 @@ type Config struct {
 	Threshold int
 	// Index is the 0-based operator index of this node (share index - 1).
 	Index int
+	// PeerNames are the operators' peer names (p2p.Peer.Name) by 0-based operator index, for metrics and logs. An
+	// operator without one is named by its index.
+	PeerNames []string
 	// Layout is the cluster's leaf layout: gasper-v0, or orbit-v0 of either role (epoch-indexed attestations, signed
 	// only in the epochs a validator is selected). The counted orbit attestation class is not signed here.
 	Layout dvlayout.Layout
@@ -917,7 +920,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		sel := Selection{PubKey: pubkey, Index: key.Index, Leaf: leaf, Root: roots[pubkey]}
 
 		rho, set, rejected, err := c.combineRho(key.Key, leaf, pubkey, bySource)
-		reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
+		c.reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
 
 		if err != nil {
 			log.Debug(ctx, "No PQ rho from the decided commits, falling back to round 0", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
@@ -1181,7 +1184,7 @@ func (c *Component) combineRound0(ctx context.Context, slot uint64, s *slotState
 	c.mu.Lock()
 
 	for pubkey, rejected := range rejectedBy {
-		reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
+		c.reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
 	}
 
 	var withRho []core.PubKey
@@ -1365,17 +1368,26 @@ func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySourc
 
 // reportRejectedUnsafe logs and counts, once per slot, each operator in rejected (a bitmask) whose round-1 shares
 // failed their commitment. The caller holds the lock.
-func reportRejectedUnsafe(ctx context.Context, s *slotState, slot uint64, pubkey core.PubKey, rejected uint16) {
+func (c *Component) reportRejectedUnsafe(ctx context.Context, s *slotState, slot uint64, pubkey core.PubKey, rejected uint16) {
 	for _, op := range Members(rejected) {
 		if s.rejected[op] {
 			continue
 		}
 
 		s.rejected[op] = true
-		round1Rejected.WithLabelValues(strconv.Itoa(op)).Inc()
+		round1Rejected.WithLabelValues(c.peerName(op)).Inc()
 		log.Warn(ctx, "PQ round-1 shares of an operator failed their commitment, rho formed without them", nil,
-			z.Int("operator", op), z.U64("slot", slot), z.Any("pubkey", pubkey))
+			z.Str("peer", c.peerName(op)), z.U64("slot", slot), z.Any("pubkey", pubkey))
 	}
+}
+
+// peerName returns the peer name of an operator (0-based index), or its index if it has none.
+func (c *Component) peerName(op int) string {
+	if op < len(c.conf.PeerNames) && c.conf.PeerNames[op] != "" {
+		return c.conf.PeerNames[op]
+	}
+
+	return strconv.Itoa(op)
 }
 
 // mergeCommits adds to bySource the observed COMMITs of the decided round and value whose sources it lacks, and marks
@@ -1477,7 +1489,7 @@ func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotStat
 	c.mu.Lock()
 
 	for pubkey, rejected := range rejectedBy {
-		reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
+		c.reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
 	}
 
 	for source := range committers {

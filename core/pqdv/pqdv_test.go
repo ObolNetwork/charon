@@ -540,10 +540,16 @@ func (tc *testCluster) config(i int, combiner pqdv.Key, fencePath string) pqdv.C
 		mode = pqdv.FenceResume
 	}
 
+	names := make([]string, 0, len(tc.peers))
+	for _, p := range tc.peers {
+		names = append(names, p.Name)
+	}
+
 	return pqdv.Config{
 		Operators:     operators,
 		Threshold:     threshold,
 		Index:         i,
+		PeerNames:     names,
 		Layout:        tc.layout,
 		SlotsPerEpoch: slotsPerEpoch,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},

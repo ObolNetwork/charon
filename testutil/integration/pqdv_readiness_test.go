@@ -744,10 +744,16 @@ func (h *pqHarness) start(t *testing.T, i int) {
 
 	forks := func() eth2wrap.ForkForkSchedule { return h.forks }
 
+	names := make([]string, 0, len(h.peers))
+	for _, p := range h.peers {
+		names = append(names, p.Name)
+	}
+
 	n.comp, err = pqdv.New(pqdv.Config{
 		Operators:     pqOperators,
 		Threshold:     pqThreshold,
 		Index:         i,
+		PeerNames:     names,
 		Layout:        h.layout,
 		SlotsPerEpoch: pqSlotsPerEpoch,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: pqRounds},

@@ -28,8 +28,12 @@ func corrupt(blob []byte, at int) []byte {
 	return resp
 }
 
-func rejectedCount(op string) float64 {
-	return promtestutil.ToFloat64(round1Rejected.WithLabelValues(op))
+// testPeerNames are the test components' peer names, by operator index.
+var testPeerNames = []string{"peer-0", "peer-1", "peer-2", "peer-3"}
+
+// rejectedCount returns the rejected-share count of an operator (0-based index), labelled by its peer name.
+func rejectedCount(op int) float64 {
+	return promtestutil.ToFloat64(round1Rejected.WithLabelValues(testPeerNames[op]))
 }
 
 // TestRhoFromCommitsOutsideCertificate covers an operator whose COMMIT shares fail their commitment. The decision
@@ -50,8 +54,8 @@ func TestRhoFromCommitsOutsideCertificate(t *testing.T) {
 	c := newTestComponent(t, 1, 0)
 	require.NoError(t, submitErr(c, ctx, entry(slot, shares[1], shares[1], shares[1])))
 
-	before := rejectedCount("0")
-	honestBefore := rejectedCount("1") + rejectedCount("2") + rejectedCount("3")
+	before := rejectedCount(0)
+	honestBefore := rejectedCount(1) + rejectedCount(2) + rejectedCount(3)
 
 	certificate := map[int64][]*pbv1.QBFTPQRound1{
 		bad: commitEntries(corrupt(shares[bad], 0)),
@@ -89,8 +93,8 @@ func TestRhoFromCommitsOutsideCertificate(t *testing.T) {
 	require.Equal(t, rho, *sels[0].Rho)
 	require.False(t, sels[0].Round0, "rho from the COMMITs, not round 0")
 	require.Equal(t, uint16(0b1110), sels[0].Decided)
-	require.InDelta(t, before+1, rejectedCount("0"), 0, "the bad operator is reported once")
-	require.InDelta(t, honestBefore, rejectedCount("1")+rejectedCount("2")+rejectedCount("3"), 0, "no honest operator is reported")
+	require.InDelta(t, before+1, rejectedCount(0), 0, "the bad operator is reported once")
+	require.InDelta(t, honestBefore, rejectedCount(1)+rejectedCount(2)+rejectedCount(3), 0, "no honest operator is reported")
 
 	// Seen before the decision, the same COMMIT is merged into the certificate.
 	c = newTestComponent(t, 1, 0)
@@ -116,7 +120,7 @@ func TestRhoNoValidQuorum(t *testing.T) {
 	hash := [32]byte{1}
 	duty := core.NewAttesterDuty(slot)
 
-	before := rejectedCount("0") + rejectedCount("3")
+	before := rejectedCount(0) + rejectedCount(3)
 
 	c := newTestComponent(t, 1, 0)
 	require.NoError(t, submitErr(c, ctx, entry(slot, shares[1], shares[1], shares[1])))
@@ -131,5 +135,14 @@ func TestRhoNoValidQuorum(t *testing.T) {
 	sel := c.slots[slot].selections[testPubkey]
 	c.mu.Unlock()
 	require.Nil(t, sel.Rho, "no complete quorum combines: round 0 decides")
-	require.InDelta(t, before, rejectedCount("0")+rejectedCount("3"), 0)
+	require.InDelta(t, before, rejectedCount(0)+rejectedCount(3), 0)
+}
+
+// TestPeerName names an operator by its peer name, or by its index without one.
+func TestPeerName(t *testing.T) {
+	c := &Component{conf: Config{PeerNames: []string{"peer-0", ""}}}
+
+	require.Equal(t, "peer-0", c.peerName(0))
+	require.Equal(t, "1", c.peerName(1), "an empty name")
+	require.Equal(t, "2", c.peerName(2), "no name")
 }

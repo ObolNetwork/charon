@@ -149,6 +149,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		Operators:     testN,
 		Threshold:     testT,
 		Index:         idx,
+		PeerNames:     testPeerNames,
 		Layout:        layout,
 		SlotsPerEpoch: 16,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: testK},

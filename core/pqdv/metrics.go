@@ -8,11 +8,11 @@ import (
 	"github.com/obolnetwork/charon/app/promauto"
 )
 
-// round1Rejected counts, by 0-based operator index, the slots in which an operator's round-1 shares failed their
-// commitment while a quorum without it formed rho.
+// round1Rejected counts, by peer, the slots in which an operator's round-1 shares failed their commitment while a
+// quorum without it formed rho.
 var round1Rejected = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "core",
 	Subsystem: "pqdv",
 	Name:      "round1_share_rejected_total",
-	Help:      "Total count of slots in which an operator's PQ round-1 shares failed their commitment while rho formed without them, by operator index",
-}, []string{"operator"})
+	Help:      "Total count of slots in which a peer's PQ round-1 shares failed their commitment while rho formed without them",
+}, []string{"peer"})

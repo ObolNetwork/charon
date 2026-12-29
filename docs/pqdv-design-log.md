@@ -186,7 +186,7 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     rho from any complete quorum of the decided round and value, and retries pending DVs when a later COMMIT arrives.
     - Shares are masked per quorum, so one share can't be checked on its own. After a failing quorum, the component
       tries every complete quorum: at most 120 at charon's thresholds, at about 6 µs each. Operators that appear only
-      in failing quorums are logged and counted (`core_pqdv_round1_share_rejected_total{operator}`).
+      in failing quorums are logged and counted (`core_pqdv_round1_share_rejected_total{peer}`, by peer name).
     - A bad share can't choose rho. c_e is a hash of rho, so every quorum that combines gives the same value; a second
       value would be a collision, and it's refused.
     - Only the decided round and value count, and only the first COMMIT per source and round, since an honest node
