@@ -433,6 +433,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 	forks, err := eth2wrap.FetchForkConfig(ctx, bmock)
 	require.NoError(t, err)
 	require.True(t, forks.Active(eth2wrap.Gloas, 0))
+	require.Equal(t, "izar", forks.ConsensusVersion(pqAnchorEpoch))
 
 	slotOffset, err := core.NewSlotOffsetFunc(ctx, bmock, func() eth2wrap.ForkForkSchedule { return forks })
 	require.NoError(t, err)
@@ -1013,6 +1014,7 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 
 				h.vcPosts = append(h.vcPosts, p)
 			},
+			ConsensusVersion: func(epoch uint64) string { return h.forks.ConsensusVersion(eth2p0.Epoch(epoch)) },
 		})
 	})
 }

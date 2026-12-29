@@ -70,6 +70,9 @@ type PQAttesterConfig struct {
 	Report func(PQReport)
 	// Post receives the outcome of every round-1 post.
 	Post func(PQPost)
+	// ConsensusVersion returns the fork name of an epoch for Eth-Consensus-Version on submits ("izar" in Izar,
+	// eth2wrap.ForkForkSchedule.ConsensusVersion), as an Izar VC sends it; nil sends none, which charon accepts.
+	ConsensusVersion func(epoch uint64) string
 }
 
 // PQReport is the outcome of one attestation duty of a PQ VC. The offsets are from the slot start.
@@ -637,9 +640,11 @@ func (vc *pqVC) do(ctx context.Context, method, path string, body []byte) (int, 
 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
-		// An Izar VC (consensus-specs v1.7.3) would send "izar"; charon's eth2 client has no Izar version yet, and the
-		// PQ attestation body is gloas's SingleAttestation with a leanXMSS signature in Izar too.
-		req.Header.Set("Eth-Consensus-Version", "gloas")
+
+		if vc.conf.ConsensusVersion != nil {
+			epoch := uint64(time.Since(vc.conf.Genesis)/vc.conf.SlotDuration) / vc.conf.SlotsPerEpoch
+			req.Header.Set("Eth-Consensus-Version", vc.conf.ConsensusVersion(epoch))
+		}
 	}
 
 	resp, err := http.DefaultClient.Do(req)
