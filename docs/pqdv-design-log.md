@@ -128,3 +128,11 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       narrows the race, it doesn't close it.
     - **sys-asm constants follow the devnet pin** (38c6ece0, orb-devnet-1), not sys-asm#64, which is held for
       hegota-devnet-2.
+19. **Hybrid p2p everywhere, no flag.** Every host, including run, DKG, relay and tests, uses TLS 1.3 with
+    X25519MLKEM768 only: no Noise, no QUIC and no classical fallback. `p2p.Config.MainlineSecurity` turns this off,
+    but only for tests that need a classical peer, and no command sets it.
+    - Released peers and relays already negotiate the group through Go's TLS defaults. The BLS DKG test, which runs
+      over relays, and the simnet duties tests pass with hybrid hosts.
+    - Peer authentication stays secp256k1. A post-quantum peer identity is later work: an ENR's 300 bytes can't hold
+      an ML-DSA key.
+    - Before a cluster mixes with Pluto, check that rust-libp2p's rustls negotiates X25519MLKEM768.

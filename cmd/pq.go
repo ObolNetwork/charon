@@ -42,7 +42,7 @@ func newPQDKGCmd(runFunc func(context.Context, pq.Config) error) *cobra.Command 
 of an existing cluster definition or cluster lock. The BLS key material is not used or changed. It writes a keystore
 and a public cache per validator and a v2.0.0 (experimental) PQ cluster lock under <data-dir>/pq. All other operators
 must run this command at the same time with the same --pq-* flags. The ceremony runs only over libp2p connections with
-the hybrid post-quantum key exchange X25519MLKEM768, whatever --p2p-hybrid-pq says; peer authentication stays secp256k1.
+the hybrid post-quantum key exchange X25519MLKEM768, as every charon host does; peer authentication stays secp256k1.
 The unencrypted key shares are staged under --pq-staging-dir (tmpfs by default), never in the output.`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {

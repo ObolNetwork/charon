@@ -386,7 +386,6 @@ func testSimnet(t *testing.T, args simnetArgs, expect *simnetExpect) {
 				TCPAddrs: []string{testutil.AvailableAddr(t).String()},
 				Relays:   []string{relayAddr},
 				// The flag default on this branch: X25519MLKEM768-only TLS for all cluster traffic, with a mainline relay.
-				HybridPQ: true,
 			},
 			BuilderAPI:              args.BuilderAPI,
 			ProposerConfigSeed:      proposerconfig.Seed{BuilderURLs: args.BuilderURLs},

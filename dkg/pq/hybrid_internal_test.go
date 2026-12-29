@@ -23,7 +23,7 @@ func newTestNode(t *testing.T, hybrid bool) host.Host {
 	key, err := k1.GeneratePrivateKey()
 	require.NoError(t, err)
 
-	cfg := p2p.Config{TCPAddrs: []string{testutil.AvailableAddr(t).String()}, HybridPQ: hybrid}
+	cfg := p2p.Config{TCPAddrs: []string{testutil.AvailableAddr(t).String()}, MainlineSecurity: !hybrid}
 
 	h, err := p2p.NewNode(t.Context(), cfg, key, p2p.NewOpenGater(), false, p2p.NodeTypeTCP, nil)
 	testutil.SkipIfBindErr(t, err)

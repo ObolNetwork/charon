@@ -21,7 +21,8 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 )
 
-// Hybrid post-quantum transport security (Config.HybridPQ, the --p2p-hybrid-pq flag).
+// Hybrid post-quantum transport security, the security of every charon host (Config.MainlineSecurity, tests only,
+// turns it off).
 //
 // A hybrid host has a single security transport: libp2p TLS 1.3 under its standard ID /tls/1.0.0 and wire format
 // (certificate extension, ALPN muxer negotiation), with the key exchange limited to the hybrid group X25519MLKEM768.
@@ -62,7 +63,8 @@ func markHybrid(h host.Host) error {
 	return nil
 }
 
-// IsHybridHost returns whether the host was built with only the hybrid security transport (Config.HybridPQ).
+// IsHybridHost returns whether the host was built with only the hybrid security transport: every host but one built
+// with Config.MainlineSecurity.
 func IsHybridHost(h host.Host) bool {
 	v, err := h.Peerstore().Get(h.ID(), hybridMarker)
 	if err != nil {
@@ -92,7 +94,7 @@ func ConnSecurity(c network.Conn) string {
 // before sending or reading material that needs post-quantum confidentiality.
 func RequireHybrid(h host.Host, s network.Stream) error {
 	if !IsHybridHost(h) {
-		return errors.New("libp2p host without hybrid post-quantum security (--p2p-hybrid-pq=false), refusing stream",
+		return errors.New("libp2p host without hybrid post-quantum security (mainline test config), refusing stream",
 			z.Str("security", ConnSecurity(s.Conn())))
 	}
 

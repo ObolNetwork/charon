@@ -24,10 +24,10 @@ type Config struct {
 	UDPAddrs []string
 	// DisableReuseport disables port reuse for libp2p.
 	DisableReuseport bool
-	// HybridPQ limits the host to TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768: no Noise, no
-	// classical groups, no QUIC. Authentication stays secp256k1. False restores the mainline libp2p security (TLS and
-	// Noise, any group). See hybrid.go.
-	HybridPQ bool
+	// MainlineSecurity builds the host with the mainline libp2p security (TLS and Noise, any key exchange group, QUIC
+	// allowed) in place of the hybrid post-quantum transport. Tests only: no command or flag sets it, so every charon
+	// host is hybrid (TLS 1.3 with X25519MLKEM768, no Noise, no QUIC; authentication stays secp256k1). See hybrid.go.
+	MainlineSecurity bool
 }
 
 // ParseTCPAddrs returns the configured tcp addresses as typed net tcp addresses.

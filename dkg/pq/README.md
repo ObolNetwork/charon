@@ -99,8 +99,8 @@ The ceremony follows charon's DKG conventions:
 
 ## Transport security
 
-The ceremony's confidentiality needs post-quantum key exchange. Its libp2p host is always a hybrid host (`p2p`
-`Config.HybridPQ`, whatever `--p2p-hybrid-pq` says): TLS 1.3 under `/tls/1.0.0` with X25519MLKEM768 as the only
+The ceremony's confidentiality needs post-quantum key exchange. Its libp2p host is a hybrid host, as every charon host
+is, even under a test config with `p2p` `Config.MainlineSecurity`: TLS 1.3 under `/tls/1.0.0` with X25519MLKEM768 as the only
 group, no Noise, no QUIC, also for relay circuits, which the host upgrades with the same transport. A peer that cannot
 negotiate the group does not connect. Each frame stream, in both directions, passes `p2p.RequireHybrid` before any
 frame; a stream that fails it fails the run. The report and `alpha pq test` give the result per peer (`security`,

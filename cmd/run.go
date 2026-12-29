@@ -231,8 +231,6 @@ func bindP2PFlags(cmd *cobra.Command, config *p2p.Config, defaultRelays ...strin
 
 // bindP2PRelaysFlag binds only the relays flag, for relay-only commands, the defaults if none given.
 func bindP2PRelaysFlag(cmd *cobra.Command, config *p2p.Config, defaultRelays ...string) {
-	cmd.Flags().BoolVar(&config.HybridPQ, "p2p-hybrid-pq", true, "Require the hybrid post-quantum key exchange X25519MLKEM768 on all libp2p connections: TLS 1.3 only, no Noise, no QUIC; peers and relays without it cannot connect. Peer authentication stays secp256k1. Set false for mainline-compatible libp2p security.")
-
 	if len(defaultRelays) == 0 {
 		cmd.Flags().StringSliceVar(&config.Relays, "p2p-relays", []string{"https://0.relay.obol.tech", "https://1.relay.obol.tech", "https://2.relay.obol.dev"}, "Comma-separated list of libp2p relay URLs or multiaddrs.")
 	} else {

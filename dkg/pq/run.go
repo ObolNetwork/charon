@@ -897,10 +897,10 @@ func setupP2P(ctx context.Context, key *k1.PrivateKey, conf Config, peers []p2p.
 		return nil, nil, err
 	}
 
-	// The ceremony needs post-quantum confidentiality whatever --p2p-hybrid-pq says: its host is always hybrid, and the
-	// transport checks each frame stream with p2p.RequireHybrid.
+	// The ceremony needs post-quantum confidentiality: its host is always hybrid, even under a test config asking for
+	// mainline security, and the transport checks each frame stream with p2p.RequireHybrid.
 	p2pConf := conf.P2P
-	p2pConf.HybridPQ = true
+	p2pConf.MainlineSecurity = false
 
 	p2pNode, err := p2p.NewNode(ctx, p2pConf, key, connGater, false, p2p.NodeTypeTCP, nil)
 	if err != nil {

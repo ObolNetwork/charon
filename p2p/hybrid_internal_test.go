@@ -108,7 +108,7 @@ func TestHybridTLSRefusesClassical(t *testing.T) {
 func newTestNode(t *testing.T, hybrid bool, opts ...libp2p.Option) host.Host {
 	t.Helper()
 
-	cfg := Config{TCPAddrs: []string{testutil.AvailableAddr(t).String()}, HybridPQ: hybrid}
+	cfg := Config{TCPAddrs: []string{testutil.AvailableAddr(t).String()}, MainlineSecurity: !hybrid}
 
 	key, err := k1.GeneratePrivateKey()
 	require.NoError(t, err)
