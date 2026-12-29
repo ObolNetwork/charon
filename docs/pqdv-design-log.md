@@ -263,3 +263,32 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     **Where it lives:** tlxmss `Pin::from_keystore` (468f179); Silver `distributed-mode-devnet1` (1f6c60ae); ERC step 2
     of signer-only Loading (babeab6a); distributed-validator-specs #17 "Keys and the Cluster Lock" (38b425d). An external
     review is asked to challenge it.
+27. **No post-decision round 0 on devnets: rho comes from COMMITs, or the duty is missed.** The priorities are safety,
+    performance and simplicity over completing every duty, and round 0 bought only liveness.
+    - **Why:** since entry 25, rho also forms from COMMITs outside the decision certificate. An external review
+      estimated 0 of 48 cluster duties lost without the fallback in the restart and offline readiness trace. What
+      round 0 still covered (a restarted node's lost shares, a late node, a bad share with no extra COMMIT, a decision
+      above K) is rare enough to give up.
+    - **What goes:** a peer protocol, the round-0 share slot, the VC's just-in-time post and retry, and a code path
+      in charon and every VC. COMMITs shrink from 240 B to 180 B of shares per 3-of-4 attestation at K = 3.
+    - **What stays:** every check on the decision, round, value, membership, proof and cutoff; rho from the
+      decided round's COMMITs, the certificate's and any seen later (ObserveCommit), until `RhoWait`. A DV still
+      without rho then gets no selection: its VC signs nothing and opens no leaf.
+    - **Given up:** the one-fault completion target (flow spec §3). With one faulty operator and an unlucky view, a
+      node can miss a duty.
+    - **Proof refetch:** a VC posts the same entry again, byte for byte; shares are deterministic, so it's a
+      DUPLICATE answered with the proof. After the decision no share is ever taken.
+    - **To add it back:** the round-1 contexts keep their QBFT round numbers and the share array is rounds 1..K, so
+      a post-decision round is an extra round, not a renumbering.
+28. **The validator client's files are published only after the lock is agreed, in their own tree.** Keystore
+    pinning (entry 26) holds only if a VC activates approved shares, and the ceremony exports each keystore before the
+    final lock agreement.
+    - **charon's tree:** `pq/`, with the lock, each validator's public keystore (now written by the ceremony) and its
+      cache. **The VC's tree:** `pq-validator-keys/`, a sibling, with the encrypted shares, their passwords, the
+      one-off records and `one_off_rho.json`, plus the lock hash as a deployment identifier.
+    - **Atomic:** the VC's tree appears in one rename after the lock is signed by every operator and written. A
+      failed ceremony leaves no `pq-validator-keys/`, so a VC that loads every keystore in that directory can't pick
+      up an unagreed key. Its leftovers stay in `pq/`, which charon refuses to run with (`CheckNoSecrets`).
+    - **Separate mounts:** the VC's secrets never enter charon's container, and charon's cache stays out of the VC's.
+      A sibling rather than `validator_keys/pq/`, which BLS VCs mount today.
+    - **Formats are v0:** no reader for the old single tree.

@@ -34,10 +34,10 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   - looks up its validators' indices by 40-byte key and fetches its duties at its node's Izar routes, through
     `eth2util/pqapi`. charon's PQ router answers them from the beaconmock's Izar routes (`beaconmock.WithIzarHTTP`)
     for the cluster's validators only. The VC keeps a duty only if its key and index both match, as Silver's VC does;
-  - posts next epoch's round-1 shares for rounds 0..3 at slot 20;
+  - posts next epoch's round-1 shares for QBFT rounds 1..3 at slot 20;
   - verifies the commitment proofs of the reply;
-  - at 2500 bps, fetches `attestation_data`, checks the `Eth-DV-Selections` signing root and posts round 0 just in
-    time if rho is missing;
+  - at 2500 bps, fetches `attestation_data` and checks the `Eth-DV-Selections` signing root; a validator without a
+    selection (no rho after charon's wait) misses the duty, and nothing is signed or posted for it;
   - runs round 2 for every listed quorum and submits `PQ_PARTIAL_V1` partials.
 - **Scenario.**
   1. The tail of the anchor epoch warms up.
@@ -109,8 +109,8 @@ What changes in this mode:
   - Silver signs when the block arrives, not at the attestation due time, so most slots combine about 0.1 s after the
     decision. The tail is the 6 slots led by the offline node, which decide in round 2.
   - The VC-side columns come only from the mock VC, so this run has none.
-- **Round 0:** 59 fallbacks, against 52 in the one-node control. Both come from the restarted node losing its
-  round-1 shares for the rest of the epoch.
+- **Round 0** (before it was dropped, design log 27): 59 fallbacks, against 52 in the one-node control. Both come
+  from the restarted node losing its round-1 shares for the rest of the epoch.
 - **Silver's logs** have no errors. Their warnings match the injected faults: event streams dropped at the restart and
   while node 2 was offline.
 - A control on the same host with Silver on node 0 only gave combined 2.119 s / 3.243 s / 3.337 s.
@@ -120,8 +120,8 @@ in the development container:
 - **Result:** passed. 48 attestations expected over epochs 1 and 2, all combined and verified in time.
   - Node 0, the Silver node, was the one restarted, in slot 37. Node 2 was offline in epoch 2.
   - Latency from slot start, p50/p95/max: decided 742 ms / 3.024 s / 3.026 s, combined 2.095 s / 3.124 s / 3.168 s.
-- **Round 0:** 52 duties fell back to it ("no complete quorum in the decided commits"). That's the restart's
-  expected cost: node 0 lost silver-vc's round-1 shares for the rest of epoch 1.
+- **Round 0** (before it was dropped, design log 27): 52 duties fell back to it ("no complete quorum in the decided
+  commits"). That's the restart's expected cost: node 0 lost silver-vc's round-1 shares for the rest of epoch 1.
   - Before the fix in design log 25, Silver's old-tag shares sent every duty that node committed to into round 0, even
     with three good shares present. The certificate holds exactly t COMMITs. charon now also uses the COMMITs outside
     it and reports the failing operator.
@@ -220,8 +220,8 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
   - charon's PQ duty source asks the beaconmock on each VC call (`validatorapi.NewPQBeaconDuties`), not a scheduler's
     view.
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
-  epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs
-  or round 0. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two
+  epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs,
+  or the duty is missed at nodes whose COMMITs hold no complete quorum. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two
   epochs. A VC could re-post the current and next epoch when its charon's process changes.
 - **Not covered:** proposals, PTC, sync committees, the fork-boundary just-in-time round 1, latency between nodes, and
   a VC restart.

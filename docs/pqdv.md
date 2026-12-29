@@ -123,7 +123,7 @@ on ethresear.ch.
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
 | Readiness test: 32-slot epochs on the wall clock with gloas timing, a restart and an offline node ([readiness](pqdv-readiness.md)) | works, in process, with mock VCs or real `silver-vc --distributed` clients (`-pq-silver-vc`): all four nodes on Silver passed on a 6-core host (12-29), and at 12 s slots with mock VCs |
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
-| Randomness released only for validators in the decided value; a post-decision round 0 as a fallback | works |
+| Randomness released only for validators in the decided value; rho from the decided round's COMMITs (also those outside the certificate), else no selection and the duty is missed: no post-decision round 0 (design log 27) | works |
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
 | One-off files at key generation: each share's one-off records provisioned (`one_off_records/<operator>/`), the round 1 of every one-off leaf precomputed among the first t operators (`one_off_rho.json`, tlxmss's dealer format), and a sidecar binding the records to the lock and its chain (`charon-one-off.json`) | works |
@@ -238,7 +238,8 @@ this order:
    and refuses a ceremony's lock with it.
 
    The one-off files: the key ceremony leaves the same ones as tlxmss's trusted dealer. After the
-   ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/`, the
+   ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/` (in the
+   VC's `pq-validator-keys/` tree once the lock is agreed), the
    first t operators broadcast their round-1 parts of every one-off leaf (a fixed quorum, under a context of the
    definition, key and leaf), and every operator combines and writes `validator_N/one_off_rho.json` through tlxmss,
    which checks each ρ against its commitment. Once the lock is signed, a sidecar `charon-one-off.json` binds the
@@ -308,11 +309,12 @@ followed:
 ## VC interface (draft)
 
 - `POST /eth/v1/validator/distributed_validator_selections`: the VC posts randomness shares for next epoch's duties:
-  20 B per quorum containing the operator, for each QBFT round 0..K. At 3-of-4 with K = 3 that is 20 × 4 × 3 = 240 B
-  per attestation, 614 B of JSON per entry. The reply (200, or 400 next to the failures) has `data`, one result per
+  20 B per quorum containing the operator, for each QBFT round 1..K (round r at index r-1; the round-1 contexts keep
+  their round numbers). At 3-of-4 with K = 3 that is 20 × 3 × 3 = 180 B per attestation, 489 B of JSON per entry. The reply (200, or 400 next to the failures) has `data`, one result per
   entry in request order with the leaf's commitment `c_e` and its SSZ proof against the cache's `hash_tree_root`,
   which every node signs in the lock (`cache_root`). It is filled whenever the leaf is the agreed one and in the key's
-  ranges, including duplicates, late entries and a refetch (the duty's round-0 entry posted alone), and is 532 B per
+  ranges, including duplicates, late entries and a refetch (the same entry posted again, identical: a duplicate, never a
+  late share stored), and is 532 B per
   entry for an eight-week key, 660 B for three years. The VC opens its keystore without the cache, verifies each proof
   before round 2, and refetches a missing one at most twice per (key, leaf). Proofs never travel in headers.
 - An `Eth-DV-Selections` response header on duty data, such as `attestation_data`, carries the leaf, ρ (20 B) and the
@@ -342,7 +344,7 @@ in `slashing_protection`) and the DV profile in
 | Path | What |
 |---|---|
 | `dkg/pq/` | the key ceremony, lock output and preflight ([README](../dkg/pq/README.md)) |
-| `core/pqdv/` | the signing component: shares, ρ, round-0 fallback, partials, combining, fences |
+| `core/pqdv/` | the signing component: shares, ρ, partials, combining, fences |
 | `core/consensus/qbft/` | randomness shares on COMMIT, observer mode after restart |
 | `core/consensus/timer/` | round-timer lead times used by the restart fence |
 | `core/validatorapi/` | the selections endpoint, header and PQ submit routing |
@@ -353,8 +355,8 @@ in `slashing_protection`) and the DV profile in
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual. Build tlxmss from the branch that matches `dkg/pq/tlxmss.h`: `dry-run-on-stack` (tlxmss #7, `main`
-plus the dry run that `charon alpha test registration --groups keygen` uses) until it merges.
+behaves as usual. Build tlxmss from `main` (edc54be or later, which has the dry run that `charon alpha test registration
+--groups keygen` uses); its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`.
 
 ```sh
 export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release
