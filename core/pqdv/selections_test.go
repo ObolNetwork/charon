@@ -28,6 +28,7 @@ import (
 	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/core/validatorapi"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
+	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/testutil/beaconmock"
 )
 
@@ -172,7 +173,8 @@ func TestSelectionsFollowResponseRoot(t *testing.T) {
 			require.NoError(t, err)
 			vapi.RegisterAwaitAttestation(db.AwaitAttestation)
 
-			router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(comp))
+			router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(comp,
+				validatorapi.NewPQBeaconDuties(pqapi.New(bmock.Address(), 5*time.Second, nil), nil)))
 			require.NoError(t, err)
 
 			server := httptest.NewServer(router)

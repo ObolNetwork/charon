@@ -12,12 +12,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/eth2util/pqapi"
 )
 
 // fakePQ is a PQ handler that records the submitted attestations.
@@ -45,9 +47,15 @@ func (f *fakePQ) SubmitAttestations(_ context.Context, body []byte) error {
 	return nil
 }
 
-// TestPQCarrier covers the PQ listener: every response is no-store (an empty 200, a 400, a 415 and a proxied
-// response), submitted attestations never reach the BLS handler, unsupported media types are refused, and a request
-// on a non-local listener is refused. A router without WithPQ is unchanged.
+// noDuties is a duty source for tests that don't call the duty routes: its beacon node is unreachable.
+func noDuties() PQDutySource {
+	return NewPQBeaconDuties(pqapi.New("http://127.0.0.1:1", time.Second, nil), nil)
+}
+
+// TestPQCarrier covers the PQ routes: every response is no-store (an empty 200, a 400, a 415 and a proxied response),
+// submitted attestations never reach the BLS handler, unsupported media types are refused, and a request is served
+// whatever listener it arrived on (decision Q4: the PQ routes ride the normal validator API). A router without
+// WithPQ is unchanged, and WithPQ without a duty source is refused.
 func TestPQCarrier(t *testing.T) {
 	handler := testHandler{
 		ProxyFunc: func(context.Context, *http.Request) (*http.Response, error) {
@@ -57,7 +65,7 @@ func TestPQCarrier(t *testing.T) {
 
 	pq := new(fakePQ)
 
-	router, err := NewRouter(handler, false, WithPQ(pq))
+	router, err := NewRouter(handler, false, WithPQ(pq, noDuties()))
 	require.NoError(t, err)
 
 	server := httptest.NewServer(router)
@@ -108,35 +116,29 @@ func TestPQCarrier(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 
-	// A request that did not arrive on a local listener is refused.
+	// Any listener is served: a LAN address, a wildcard, none recorded, loopback and a unix socket.
 	for _, addr := range []net.Addr{
 		&net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 3600},
 		&net.TCPAddr{IP: net.IPv4zero, Port: 3600},
 		nil,
+		&net.TCPAddr{IP: net.IPv6loopback, Port: 3600},
+		&net.UnixAddr{Name: "/run/charon/vapi.sock", Net: "unix"},
 	} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))
 		if addr != nil {
 			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, addr))
 		}
 
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusForbidden, rec.Code, "%v", addr)
-		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-	}
-
-	for _, addr := range []net.Addr{
-		&net.TCPAddr{IP: net.IPv6loopback, Port: 3600},
-		&net.UnixAddr{Name: "/run/charon/pq.sock", Net: "unix"},
-	} {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))
-		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, addr))
 		req.Header.Set("Content-Type", "application/json")
 
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, "%v", addr)
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	}
+
+	_, err = NewRouter(handler, false, WithPQ(pq, nil))
+	require.ErrorContains(t, err, "without a duty source")
 
 	// Without WithPQ: no no-store, and the BLS submit handler gets the attestations. (The PQ router has no BLS submit
 	// function: a call would have failed above.)
@@ -186,7 +188,7 @@ func (r *resultsPQ) SubmitShares(context.Context, []byte) ([]pqdv.SharesResult, 
 // failures of a 400, and never in a header.
 func TestPQSelectionsResults(t *testing.T) {
 	for _, fail := range []bool{false, true} {
-		router, err := NewRouter(testHandler{}, false, WithPQ(&resultsPQ{fail: fail}))
+		router, err := NewRouter(testHandler{}, false, WithPQ(&resultsPQ{fail: fail}, noDuties()))
 		require.NoError(t, err)
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/eth/v1/validator/distributed_validator_selections", strings.NewReader("[]"))

@@ -795,7 +795,15 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	require.NoError(t, err)
 	vapi.RegisterAwaitAttestation(db.AwaitAttestation)
 
-	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp))
+	// The VC's validator lookups and duties come from charon: the cluster's validators only, no proposer or PTC duty.
+	xmssKeys := make([]pqapi.XMSSPubKey, 0, len(h.vals))
+	for _, v := range h.vals {
+		xmssKeys = append(xmssKeys, v.xmss)
+	}
+
+	duties := validatorapi.NewPQBeaconDuties(pqapi.New(h.bmock.Address(), 5*time.Second, nil), xmssKeys)
+
+	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp, duties))
 	require.NoError(t, err)
 
 	n.server = httptest.NewServer(router)
@@ -904,18 +912,20 @@ func (h *pqHarness) stop(i int) {
 
 // startVC starts operator i's mock PQ VC with its shares of every key: fresh leaf records, no cache (commitments by
 // proof), pointed at the node's validator API across restarts. It looks up its validators' indices and duties at the
-// beacon node's Izar routes, as a PQ VC does (with 40-byte keys), and checks each duty's key and index.
+// node's Izar routes (charon's PQ router, which asks the beacon node and keeps the cluster's validators), as a PQ VC
+// does with 40-byte keys, and checks each duty's key and index.
 func (h *pqHarness) startVC(t *testing.T, i int) {
 	t.Helper()
 
-	bn := pqapi.New(h.bmock.Address(), 5*time.Second, nil)
+	// The node's current address: a restarted node has a new one.
+	charon := func() pqapi.Client { return pqapi.New(h.urls[i].Load().(string), 5*time.Second, nil) }
 
 	xmssKeys := make([]pqapi.XMSSPubKey, 0, len(h.vals))
 	for _, v := range h.vals {
 		xmssKeys = append(xmssKeys, v.xmss)
 	}
 
-	resolved, err := bn.Validators(h.ctx, "head", xmssKeys)
+	resolved, err := charon().Validators(h.ctx, "head", xmssKeys)
 	require.NoError(t, err)
 	require.Len(t, resolved, len(h.vals))
 
@@ -954,7 +964,7 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 					idxs = append(idxs, uint64(idx))
 				}
 
-				resp, err := bn.AttesterDuties(ctx, uint64(epoch), idxs)
+				resp, err := charon().AttesterDuties(ctx, uint64(epoch), idxs)
 				if err != nil {
 					return nil, err
 				}

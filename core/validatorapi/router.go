@@ -418,12 +418,28 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 	}
 
 	if o.pq != nil {
+		if o.pqDuties == nil {
+			return nil, errors.New("pq router without a duty source")
+		}
+
 		for i, e := range endpoints {
 			switch e.Name {
 			case "attestation_data":
 				endpoints[i].Handler = pqAttestationData(o.pq, h)
 			case "submit_attestations_v2":
 				endpoints[i].Handler = pqSubmitAttestations(o.pq)
+			case "get_validators":
+				endpoints[i].Handler = pqGetValidators(o.pqDuties)
+			case "get_validator":
+				endpoints[i].Handler = pqGetValidator(o.pqDuties)
+			case "attester_duties":
+				endpoints[i].Handler = pqAttesterDuties(o.pqDuties)
+			case "proposer_duties":
+				endpoints[i].Handler = pqProposerDuties(o.pqDuties, true)
+			case "proposer_duties_v2":
+				endpoints[i].Handler = pqProposerDuties(o.pqDuties, false)
+			case "ptc_duties":
+				endpoints[i].Handler = pqPTCDuties(o.pqDuties)
 			default:
 			}
 		}
@@ -461,9 +477,9 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 	r.PathPrefix("/").Handler(proxy(h))
 
 	if o.pq != nil {
-		// The PQ listener: local only, no caching (see WithPQ). The catch-all proxy route matches every request, so
-		// this covers every response.
-		r.Use(pqListener)
+		// No caching of PQ responses (see WithPQ). The catch-all proxy route matches every request, so this covers
+		// every response.
+		r.Use(pqNoStore)
 	}
 
 	return r, nil

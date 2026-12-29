@@ -4,7 +4,6 @@ package validatorapi
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/url"
 
@@ -12,7 +11,6 @@ import (
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 
 	"github.com/obolnetwork/charon/app/errors"
-	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/core/pqdv"
 )
 
@@ -37,22 +35,26 @@ type PQHandler interface {
 type RouterOption func(*routerOptions)
 
 type routerOptions struct {
-	pq PQHandler
+	pq       PQHandler
+	pqDuties PQDutySource
 }
 
-// WithPQ enables the post-quantum DV endpoints and extensions: the distributed_validator_selections endpoint, the
-// Eth-DV-Selections header of attestation_data, and PQ partial signatures in submitted attestations.
+// WithPQ enables the post-quantum DV endpoints and extensions on the validator API:
+//   - the distributed_validator_selections endpoint;
+//   - the Eth-DV-Selections header of attestation_data;
+//   - PQ partial signatures in submitted attestations (every v2 submit goes to the PQ path);
+//   - validator lookups and duties answered for the cluster's PQ validators from duties, with 40-byte keys that the
+//     BLS handlers can't carry: only cluster validators, attester duties as the source has them, and no proposer or
+//     PTC duty, since charon doesn't run those as PQ DV duties yet (decision Q3).
 //
-// Deployment scope: a router with WithPQ serves exactly one PQ validator client on a dedicated local listener (a
-// loopback address or a unix socket that only the VC can reach), never a shared or LAN-facing one, and never the
-// listener of BLS validator clients. The selections and the randomness they carry are not scoped per caller: any client
-// that reaches the listener gets every validator's. The router enforces what it can see: it refuses requests that did
-// not arrive on a loopback or unix listener, sends Cache-Control: no-store on every response, and routes every
-// submitted attestation to the PQ path. One VC per listener remains an operator requirement; a shared deployment needs
-// authenticated per-caller scoping first.
-func WithPQ(h PQHandler) RouterOption {
+// Deployment scope: the PQ routes ride the normal validator API listener, as the VC reaches charon for BLS (decision
+// Q4, 12-27). The selections and the randomness they carry are not scoped per caller: any client that reaches the
+// validator API gets every validator's, which is why the validator API must not be exposed beyond its VC, as for BLS.
+// Every response carries Cache-Control: no-store, so no proxy or client caches selections or partial results.
+func WithPQ(h PQHandler, duties PQDutySource) RouterOption {
 	return func(o *routerOptions) {
 		o.pq = h
+		o.pqDuties = duties
 	}
 }
 
@@ -140,39 +142,11 @@ func pqSubmitAttestations(h PQHandler) handlerFunc {
 	}
 }
 
-// pqListener is the middleware of a router with WithPQ: it refuses a request that did not arrive on a local listener
-// (loopback or unix socket), and marks every response Cache-Control: no-store, so no proxy or client caches the
-// selections or partial results.
-func pqListener(next http.Handler) http.Handler {
+// pqNoStore is the middleware of a router with WithPQ: it marks every response Cache-Control: no-store, so no proxy or
+// client caches the selections or partial results.
+func pqNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-
-		if !localListener(r) {
-			writeError(log.WithTopic(r.Context(), "vapi"), w, "pq_listener", apiError{
-				StatusCode: http.StatusForbidden,
-				Message:    "the pq validator api serves only a dedicated local listener",
-			})
-
-			return
-		}
-
 		next.ServeHTTP(w, r)
 	})
-}
-
-// localListener returns true if the request arrived on a unix socket or a loopback address.
-func localListener(r *http.Request) bool {
-	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	if !ok {
-		return false
-	}
-
-	switch a := addr.(type) {
-	case *net.UnixAddr:
-		return true
-	case *net.TCPAddr:
-		return a.IP.IsLoopback()
-	default:
-		return false
-	}
 }
