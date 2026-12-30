@@ -21,6 +21,8 @@ import (
 // a small first deposit and wait for its finality, and never deposit to a key the CL knows with another execution
 // address (IzarDepositState).
 const (
+	// GweiPerETH converts whole ETH to gwei.
+	GweiPerETH = 1_000_000_000
 	// IzarDepositPubkeySize is the size of a deposit's pubkey field.
 	IzarDepositPubkeySize = 48
 	// IzarDepositSignatureSize is the size of a deposit's signature field.

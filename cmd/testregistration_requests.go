@@ -47,9 +47,6 @@ const (
 const (
 	regKindRegistration  = "registration"
 	regKindConsolidation = "consolidation"
-	// regKindDeposit is the deposit binding of a new validator under EIP-8394 as ethereum/EIPs#12968 revises it
-	// (provisional): one signature serves the deposit and the preregistration calls.
-	regKindDeposit = "deposit"
 )
 
 type testRegistrationConfig struct {
@@ -69,6 +66,7 @@ type testRegistrationConfig struct {
 	PQLockFile   string
 	// Dealer expects the PQ lock's keys to be a trusted dealer's.
 	Dealer        bool
+	Testnet       eth2util.Network
 	ValidatorIdxs []int
 	// ValidatorIdx is the validator of one request, from ValidatorIdxs.
 	ValidatorIdx int
@@ -151,13 +149,8 @@ type regRequest struct {
 	HasWithdrawal  bool
 	Credentials    [pqreg.CredentialsSize]byte
 
-	// The EIP-8394 deposit: the contract (part of the signed message), the unsigned amount in gwei, and the calls that
-	// the one signature serves besides the deposit (Calldata).
-	Contract            [20]byte
-	HasContract         bool
-	AmountGwei          uint64
-	PreregisterCalldata []byte
-	FinalizeCalldata    []byte
+	// AmountGwei is the amount of an Izar deposit.
+	AmountGwei uint64
 
 	ChainID     *big.Int
 	NetworkName string
@@ -168,7 +161,6 @@ type regRequest struct {
 	HasMessage  bool
 	Calldata    []byte
 	FileEntry   *regEntry
-	DepositFile *depositEntry
 	Keystores   []regKeystore
 	// LockIdx is the validator's index in the locks; BeaconIdx its index on the beacon chain, known once the beacon
 	// node returned the validator.
@@ -182,9 +174,6 @@ type regRequest struct {
 	beaconVal   beaconValidator
 	beaconFound bool
 	beaconErr   error
-	keyWord     [32]byte // The key's EIP-8394 registry word.
-	keyErr      error
-	keyRead     bool
 	msgErr      error
 	signErr     error
 	cdErr       error
@@ -217,29 +206,6 @@ type regEntry struct {
 	CharonVersion         string `json:"charon_version,omitempty"`
 }
 
-// depositEntry is an entry of charon's deposits/deposit_data-<timestamp>.json, in the style of ethstaker-deposit-cli's
-// deposit_data file: an EIP-8394 deposit binding (provisional, EIPs#12968) with the calls it serves. Amounts and the
-// sweep threshold are in gwei, as in the record. deposit_message_root is the digest that the key signs and that a
-// preregistration stores.
-type depositEntry struct {
-	Pubkey                string `json:"pubkey"`
-	VRFMaterial           string `json:"vrf_material"`
-	WithdrawalCredentials string `json:"withdrawal_credentials"`
-	SweepThreshold        uint64 `json:"sweep_threshold"`
-	Amount                uint64 `json:"amount"`
-	Signature             string `json:"signature"`
-	DepositMessageRoot    string `json:"deposit_message_root"`
-	DepositContract       string `json:"deposit_contract"`
-	ChainID               uint64 `json:"chain_id"`
-	NetworkName           string `json:"network_name"`
-	LeanXMSSFormat        string `json:"leanxmss_format"`
-	Calldata              string `json:"calldata"`
-	PreregisterCalldata   string `json:"preregister_calldata"`
-	FinalizeCalldata      string `json:"finalize_calldata"`
-	DepositCLIVersion     string `json:"deposit_cli_version,omitempty"`
-	CharonVersion         string `json:"charon_version,omitempty"`
-}
-
 func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistrationConfig) (testCategoryResult, error)) *cobra.Command {
 	var config testRegistrationConfig
 
@@ -257,18 +223,15 @@ func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistr
 
 Registration: check the execution layer request that binds a post-quantum (leanXMSS) key to a validator, before anyone sends it:
 the EIP-8483 migration registration of an existing validator (ethereum/sys-asm#62, with its proof of possession at
-leaf 0), an EIP-8483 consolidation into an already registered validator, the unsigned Izar deposit of a new
-validator (consensus-specs v1.7.3: the key as 0x00×8 ‖ key, the VRF root in the signature field), or the signed
-deposit binding of a new validator under EIP-8394 as ethereum/EIPs#12968 revises it (provisional, and dormant: no
-consensus consumer yet). One deposit binding serves the deposit, preregister and finalize calls, which are all
-checked. An Izar deposit binds nothing before it lands, so the checks fail a key that the beacon node already knows,
+leaf 0), an EIP-8483 consolidation into an already registered validator, or the unsigned Izar deposit of a new
+validator (consensus-specs v1.7.3: the key as 0x00×8 ‖ key, the VRF root in the signature field). An Izar deposit binds nothing before it lands, so the checks fail a key that the beacon node already knows,
 or has pending, with another execution address (never deposit to a key you didn't fund), and warn while the key's
 first deposit is not finalized; send deposits privately, not to the public mempool.
 It builds the calldata from the key and the withdrawal address, verifies the signature with tlxmss (pq build tag),
-simulates the call on an execution node, reads the EIP-8394 key registry, reads the beacon node for an existing
+simulates the call on an execution node, reads the beacon node for an existing
 registration or validator. It never sends a transaction. With --sign-pop and at
 least threshold key shares of one key on this machine it signs the canonical proof of possession at leaf 0, which
-updates each share's leaf records; it never signs a deposit binding (charon alpha pq deposit does).
+updates each share's leaf records.
 It checks a batch in one run: every validator of the locks (or --validator-indices), or every entry of
 --registration-file. A request with a failed check exits 3; --write leaves it out. An unreachable execution or
 beacon node shows as failed checks (exit 3), as does a failed keygen test (an entry of its own); a keygen group on a
@@ -284,10 +247,6 @@ groups, and nothing prompts.
 
   # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
   charon alpha test registration --groups keygen --lock-file .charon/cluster-lock.json --json
-
-  # Check every deposit binding of a deposit_data file, and the keys' EIP-8394 registry words, as one JSON object.
-  charon alpha test registration --request deposit --registration-file deposits/deposit_data-1765000000.json \
-    --deposit-contract 0x... --execution-endpoint http://localhost:8545 --json
 
   # Check the registrations of validators 0 and 2 of a cluster from its locks, and write the checked ones.
   charon alpha test registration --lock-file .charon/cluster-lock.json --pq-lock-file leanxmss/.charon/cluster-lock.json \
@@ -339,7 +298,7 @@ groups, and nothing prompts.
 
 func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f := cmd.Flags()
-	f.StringVar(&c.Request, "request", regKindRegistration, "Request to check: registration (EIP-8483 migration of an existing validator), consolidation (EIP-8483, into a registered target), izar-deposit (the unsigned deposit of a new validator, consensus-specs v1.7.3) or deposit (the EIP-8394 deposit binding of a new validator, EIPs#12968, provisional; no consensus consumer yet).")
+	f.StringVar(&c.Request, "request", regKindRegistration, "Request to check: registration (EIP-8483 migration of an existing validator), consolidation (EIP-8483, into a registered target) or izar-deposit (the unsigned deposit of a new validator, consensus-specs v1.7.3).")
 	f.StringVar(&c.BLSPubkey, "bls-pubkey", "", "BLS public key of the validator (registration, consolidation); taken from --lock-file when empty.")
 	f.StringVar(&c.TargetPubkey, "target-pubkey", "", "BLS public key of the consolidation target, which must have registered its own PQ key.")
 	f.StringVar(&c.XMSSPubkey, "xmss-pubkey", "", "leanXMSS public key (40 bytes hex); taken from --keystore or --pq-lock-file when empty.")
@@ -349,26 +308,27 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
 	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
 	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "leanXMSS cluster lock (v2.0.0, charon dkg) for the leanXMSS public key and VRF root.")
+	bindTestnetFlags(f, &c.Testnet)
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
 	f.StringVar(&c.RecordsDir, "records-dir", "", "Directory of the leaf records of the --keystore shares for --sign-pop, one subdirectory per operator index. Use the shares' own one-off records: they refuse a second, different message at leaf 0.")
-	f.StringVar(&c.Signature, "signature", "", "The 2,264-byte leanXMSS signature in hex: the proof of possession of a registration, or the deposit binding signature.")
-	f.StringVar(&c.CheckFile, "registration-file", "", "A pq_registration_data-<timestamp>.json (ethstaker-deposit-cli or charon), or with --request izar-deposit or deposit a charon deposit_data-<timestamp>.json, to check entry by entry. Without key inputs, each entry is a request.")
-	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH: 0 for none, or 32 to 2048 for a registration or deposit binding (which signs it, in gwei), 32 to 8192 for an Izar deposit (bytes 1 and 2 of its withdrawal credentials).")
-	f.Uint64Var(&c.AmountETH, "amount", 32, "Deposit: amount in whole ETH of the deposit (and finalize) calls. It is not signed.")
+	f.StringVar(&c.Signature, "signature", "", "The 2,264-byte leanXMSS signature in hex: the proof of possession of a registration.")
+	f.StringVar(&c.CheckFile, "registration-file", "", "A pq_registration_data-<timestamp>.json (ethstaker-deposit-cli or charon), or with --request izar-deposit a charon deposit_data-<timestamp>.json, to check entry by entry. Without key inputs, each entry is a request.")
+	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH: 0 for none, or 32 to 2048 for a registration, 32 to 8192 for an Izar deposit (bytes 1 and 2 of its withdrawal credentials).")
+	f.Uint64Var(&c.AmountETH, "amount", 32, "Izar deposit: amount in whole ETH.")
 	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "0x02", "Withdrawal credentials prefix of a deposit: 0x01 or 0x02 (0x00 creates no Izar validator).")
 	f.StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format of the signature: leanxmss-160-v1, the lean-xmss format that charon's tlxmss pin signs (P ‖ root keys, big-endian leaf index). The leanVM 0.24 format is no longer supported.")
 	f.StringVar(&c.WithdrawalHex, "withdrawal-address", "", "Withdrawal address that sends the request; taken from --lock-file when empty.")
 	f.StringVar(&c.Network, "network", "", "Network name (mainnet, hoodi, sepolia, ...) for the chain id and genesis fork version, and the network_name of a written file.")
-	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id that the proof of possession or deposit binding signs; overrides --network. Checked against the execution node's.")
+	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id that the proof of possession signs; overrides --network. Checked against the execution node's.")
 	f.StringVar(&c.ExecutionEndpoint, "execution-endpoint", "", "Execution node JSON-RPC endpoint for the read-only simulation (eth_call, eth_estimateGas). Nothing is sent.")
 	f.StringVar(&c.BeaconEndpoint, "beacon-endpoint", "", "Beacon node API endpoint to read the validator, registration and finality.")
 	f.StringVar(&c.RegistrationContract, "registration-contract", "", "Address of the EIP-8483 validator registration contract (the predeploy address is not fixed yet).")
-	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the deposit contract: the network's for an Izar deposit (simulated, not signed), or the EIP-8394 one (CREDENTIAL_DEPOSIT_CONTRACT_ADDRESS, not fixed yet), which a deposit binding signs and so needs.")
+	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the deposit contract: the network's, for an Izar deposit (simulated, never sent).")
 	f.StringVar(&c.Verifier, "verifier-address", pqreg.VerifierAddress, "Address of the leanXMSS verifier that the registration contract calls (ethereum/lean-xmss, EIP-7997 CREATE2 with the placeholder salt 42).")
-	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for deposits. Never sends them.")
+	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for Izar deposits. Never sends them.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout (entries with their checks, written files, errors with stable codes) instead of the table; logs go to stderr.")
 	f.StringSliceVar(&c.Groups, "groups", []string{registrationGroupRequests}, "Groups of tests to run, comma separated: registration (check the requests below) and keygen (time a key ceremony of this machine as one operator of the cluster: about --duration of CPU work, then internet latency and bandwidth tests against Ookla servers).")
 	f.StringVar(&c.BenchLayout, "layout", dvlayout.OrbitV0, "Keygen: leaf layout of the key to time, gasper-v0 or orbit-v0.")
@@ -391,9 +351,8 @@ func supportedRegistrationTestCases() map[testCaseName]func(context.Context, *te
 		{name: "ELSender", order: 9}:             regELSenderTest,
 		{name: "ELVerifierCall", order: 10}:      regELVerifierTest,
 		{name: "ELSimulate", order: 11}:          regELSimulateTest,
-		{name: "ELKeyRegistry", order: 12}:       regELKeyRegistryTest,
-		{name: "CLValidator", order: 13}:         regCLValidatorTest,
-		{name: "CLRegistrationState", order: 14}: regCLStateTest,
+		{name: "CLValidator", order: 12}:         regCLValidatorTest,
+		{name: "CLRegistrationState", order: 13}: regCLStateTest,
 	}
 }
 
@@ -664,14 +623,18 @@ func registrationFileKind(path string) string {
 // loadRegistrationRequests builds the requests under test from the flags: one request from the key inputs, or one per
 // entry of --registration-file.
 func loadRegistrationRequests(ctx context.Context, cfg *testRegistrationConfig) error {
+	if cfg.Testnet.IsNonZero() {
+		eth2util.AddTestNetwork(cfg.Testnet)
+	}
+
 	switch cfg.Request {
-	case regKindRegistration, regKindConsolidation, regKindDeposit, regKindIzarDeposit:
+	case regKindRegistration, regKindConsolidation, regKindIzarDeposit:
 	default:
-		return errors.New("unknown --request, expected registration, consolidation, izar-deposit or deposit", z.Str("request", cfg.Request))
+		return errors.New("unknown --request, expected registration, consolidation or izar-deposit", z.Str("request", cfg.Request))
 	}
 
 	if cfg.SignPoP && cfg.Request != regKindRegistration {
-		return errors.New("--sign-pop signs only the proof of possession of a registration; a deposit binding is never signed here")
+		return errors.New("--sign-pop signs only the proof of possession of a registration")
 	}
 
 	if cfg.Format == "" {
@@ -682,12 +645,8 @@ func loadRegistrationRequests(ctx context.Context, cfg *testRegistrationConfig) 
 		return err
 	}
 
-	switch cfg.Request {
-	case regKindDeposit:
-		return loadDepositRequests(ctx, cfg)
-	case regKindIzarDeposit:
+	if cfg.Request == regKindIzarDeposit {
 		return loadIzarDepositRequests(ctx, cfg)
-	default:
 	}
 
 	if cfg.SignPoP && cfg.RecordsDir == "" {
@@ -866,16 +825,9 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 
 	// The PQ lock: leanXMSS public key and VRF root.
 	if cfg.PQLockFile != "" {
-		b, err := os.ReadFile(cfg.PQLockFile)
+		lock, err := pq.ReadLock(cfg.PQLockFile, pq.ImportModeOf(cfg.Dealer))
 		if err != nil {
 			return fail(errors.Wrap(err, "read PQ lock file"))
-		}
-
-		var lock struct {
-			Validators []pq.LockValidator `json:"distributed_validators"`
-		}
-		if err := json.Unmarshal(b, &lock); err != nil {
-			return fail(errors.Wrap(err, "parse PQ lock file"))
 		}
 
 		if cfg.ValidatorIdx < 0 || cfg.ValidatorIdx >= len(lock.Validators) {
@@ -887,13 +839,6 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 		pin, err := v.Pin()
 		if err != nil {
 			return fail(errors.Wrap(err, "PQ lock key"))
-		}
-
-		switch {
-		case pin.Origin == pqdv.OriginDealer && !cfg.Dealer:
-			return fail(errors.New("the PQ lock's key was made by a trusted dealer, who saw every secret: give --dealer to accept it"))
-		case pin.Origin != pqdv.OriginDealer && cfg.Dealer:
-			return fail(errors.New("the PQ lock's key was made by a key ceremony, not a dealer: drop --dealer"))
 		}
 
 		lockPin, hasLockPin = pin, true
@@ -984,32 +929,10 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 		r.Signature, r.SigSource = sig, "--signature"
 	}
 
-	if cfg.DepositContract != "" {
-		if err := setHex(r.Contract[:], cfg.DepositContract); err != nil {
-			return fail(errors.Wrap(err, "--deposit-contract"))
-		}
-
-		r.HasContract = true
-	}
-
 	if r.HasWithdrawal && r.Kind == regKindIzarDeposit {
 		if err := izarCredentials(cfg, r); err != nil {
 			return fail(err)
 		}
-	}
-
-	if r.HasWithdrawal && r.Kind == regKindDeposit {
-		prefix, err := strconv.ParseUint(strings.TrimPrefix(cfg.CredsPrefix, "0x"), 16, 8)
-		if err != nil {
-			return fail(errors.Wrap(err, "--withdrawal-credentials-prefix"))
-		}
-
-		creds, err := pqreg.ExecutionCredentials(byte(prefix), r.Withdrawal)
-		if err != nil {
-			return fail(err)
-		}
-
-		r.Credentials = creds
 	}
 
 	if err := setChain(cfg, r); err != nil {
@@ -1017,8 +940,6 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 	}
 
 	switch {
-	case r.Kind == regKindDeposit && r.HasXMSS:
-		r.Label = "deposit 0x" + hex.EncodeToString(r.XMSSPubkey[:])[:16]
 	case r.Kind == regKindIzarDeposit && r.HasXMSS:
 		r.Label = "izar deposit 0x" + hex.EncodeToString(r.XMSSPubkey[:])[:16]
 	case r.HasBLS:
@@ -1101,118 +1022,6 @@ func requestFromEntry(cfg *testRegistrationConfig, e regEntry) *regRequest {
 	}
 
 	r.Label = r.Kind + " " + shortHex(r.BLSPubkey[:])
-
-	return r
-}
-
-// loadDepositRequests builds the deposit requests: one from the key inputs, or one per entry of a deposit_data file.
-func loadDepositRequests(ctx context.Context, cfg *testRegistrationConfig) error {
-	var entries []depositEntry
-
-	if cfg.CheckFile != "" {
-		b, err := os.ReadFile(cfg.CheckFile)
-		if err != nil {
-			return errors.Wrap(err, "read deposit file")
-		}
-
-		if err := json.Unmarshal(b, &entries); err != nil {
-			return errors.Wrap(err, "parse deposit file")
-		}
-
-		if len(entries) == 0 {
-			return errors.New("deposit file has no entries")
-		}
-	}
-
-	hasKeyInputs := cfg.XMSSPubkey != "" || len(cfg.Keystores) > 0 || cfg.LockFile != "" || cfg.PQLockFile != ""
-
-	if !hasKeyInputs && len(entries) > 0 {
-		for i := range entries {
-			r := requestFromDepositEntry(cfg, entries[i])
-			r.DepositFile = &entries[i]
-			r.Label = fmt.Sprintf("entry %d: %s", i, r.Label)
-			cfg.requests = append(cfg.requests, r)
-		}
-
-		return nil
-	}
-
-	reqs, err := requestsFromFlags(ctx, cfg)
-	if err != nil {
-		return err
-	}
-
-	for _, r := range reqs {
-		for i := range entries {
-			if hexEqual(entries[i].Pubkey, hex.EncodeToString(r.XMSSPubkey[:])) {
-				r.DepositFile = &entries[i]
-				break
-			}
-		}
-
-		cfg.requests = append(cfg.requests, r)
-	}
-
-	return nil
-}
-
-// requestFromDepositEntry builds the request of an entry of a deposit_data file.
-func requestFromDepositEntry(cfg *testRegistrationConfig, e depositEntry) *regRequest {
-	r := &regRequest{Kind: regKindDeposit, NetworkName: e.NetworkName, Label: "invalid entry", AmountGwei: e.Amount, Format: pqreg.Format(cfg.Format)}
-
-	fail := func(err error) *regRequest {
-		r.loadErr = err
-		return r
-	}
-
-	if e.LeanXMSSFormat != "" {
-		f, err := pqreg.ParseFormat(e.LeanXMSSFormat)
-		if err != nil {
-			return fail(err)
-		}
-
-		r.Format = f
-	}
-
-	if e.ChainID == 0 {
-		return fail(errors.New("entry without chain_id"))
-	}
-
-	r.ChainID = new(big.Int).SetUint64(e.ChainID)
-
-	for _, in := range []struct {
-		val string
-		dst []byte
-	}{
-		{e.Pubkey, r.XMSSPubkey[:]},
-		{e.VRFMaterial, r.VRFRoot[:]},
-		{e.WithdrawalCredentials, r.Credentials[:]},
-		{e.DepositContract, r.Contract[:]},
-	} {
-		if err := setHex(in.dst, in.val); err != nil {
-			return fail(err)
-		}
-	}
-
-	r.HasXMSS, r.HasVRF, r.HasWithdrawal, r.HasContract = true, true, true, true
-	copy(r.Withdrawal[:], r.Credentials[12:])
-
-	if e.SweepThreshold%pqreg.GweiPerETH != 0 {
-		return fail(errors.New("sweep_threshold is not whole ETH in gwei"))
-	}
-
-	r.SweepThreshold = e.SweepThreshold / pqreg.GweiPerETH
-
-	if e.Signature != "" {
-		sig, err := decodeHex(e.Signature)
-		if err != nil {
-			return fail(errors.Wrap(err, "signature"))
-		}
-
-		r.Signature, r.SigSource = sig, "deposit file"
-	}
-
-	r.Label = "deposit " + shortHex(r.XMSSPubkey[:])
 
 	return r
 }
@@ -1347,17 +1156,6 @@ func regKeyMaterialTest(_ context.Context, _ *testRegistrationConfig, r *regRequ
 		if r.TargetPubkey == [pqreg.BLSPubkeySize]byte{} {
 			return failedTestResult(res, errors.New("no --target-pubkey"))
 		}
-	case regKindDeposit:
-		switch {
-		case !r.HasXMSS || !r.HasVRF:
-			return failedTestResult(res, errors.New("no leanXMSS public key and VRF material"))
-		case !r.HasWithdrawal:
-			return failedTestResult(res, errors.New("no withdrawal address"))
-		case !r.HasContract:
-			return failedTestResult(res, errors.New("no --deposit-contract: the EIP-8394 contract address is part of the signed message and not fixed yet"))
-		}
-
-		res.Measurement = "EIP-8394 (EIPs#12968), provisional"
 	default: // The kind is checked when the requests load.
 	}
 
@@ -1417,7 +1215,7 @@ func prepareRequest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 		return
 	}
 
-	if cfg.BeaconEndpoint != "" && r.Kind != regKindDeposit && r.HasBLS {
+	if cfg.BeaconEndpoint != "" && r.HasBLS {
 		v, found, err := fetchBeaconValidator(ctx, cfg, r.BLSPubkey[:])
 		r.beaconErr, r.beaconFound = err, found
 
@@ -1453,27 +1251,6 @@ func prepareRequest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 		}
 
 		r.Message, r.HasMessage = msg, true
-	case regKindDeposit:
-		readKeyRegistry(ctx, cfg, r)
-
-		if r.ChainID == nil || !r.HasXMSS || !r.HasVRF || !r.HasWithdrawal || !r.HasContract {
-			r.msgErr = errors.New("message needs the chain id, key, VRF material, withdrawal credentials and deposit contract")
-			return
-		}
-
-		d := r.deposit()
-		if err := d.Check(); err != nil {
-			r.msgErr = err
-			return
-		}
-
-		msg, err := pqreg.Eip8394Message(r.ChainID, r.Contract, d)
-		if err != nil {
-			r.msgErr = err
-			return
-		}
-
-		r.Message, r.HasMessage = msg, true
 	default: // The kind is checked when the requests load.
 	}
 
@@ -1498,58 +1275,11 @@ func prepareRequest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 		}
 
 		r.Calldata, r.cdErr = pqreg.RegistrationCalldata(r.BLSPubkey, pqreg.PQData(r.XMSSPubkey, r.VRFRoot), r.SweepThreshold, r.Signature)
-	} else {
-		d := r.deposit()
-
-		r.Calldata, r.cdErr = pqreg.Eip8394DepositCalldata(d, r.Signature)
-		if r.cdErr == nil {
-			r.PreregisterCalldata, r.cdErr = pqreg.Eip8394PreregisterCalldata(d, r.Signature)
-		}
-
-		if r.cdErr == nil {
-			r.FinalizeCalldata, r.cdErr = pqreg.Eip8394FinalizeCalldata(d)
-		}
 	}
 
 	if r.cdErr != nil {
-		r.Calldata, r.PreregisterCalldata, r.FinalizeCalldata = nil, nil, nil
+		r.Calldata = nil
 	}
-}
-
-// deposit returns the EIP-8394 deposit of a deposit request.
-func (r *regRequest) deposit() pqreg.Eip8394Deposit {
-	return pqreg.Eip8394Deposit{
-		XMSSPubkey:         r.XMSSPubkey,
-		VRFMaterial:        r.VRFRoot,
-		Credentials:        r.Credentials,
-		SweepThresholdGwei: r.SweepThreshold * pqreg.GweiPerETH,
-		AmountGwei:         r.AmountGwei,
-	}
-}
-
-// readKeyRegistry reads the key's word in the EIP-8394 registry (eth_getStorageAt), which tells an unused key from a
-// preregistered (its commitment) or occupied one; the contract's own lookup returns one for both.
-func readKeyRegistry(ctx context.Context, cfg *testRegistrationConfig, r *regRequest) {
-	if cfg.ExecutionEndpoint == "" || !r.HasContract || !r.HasXMSS {
-		return
-	}
-
-	slot := pqreg.Eip8394OccupancySlot(r.XMSSPubkey)
-
-	var word string
-	if err := elCall(ctx, cfg, "eth_getStorageAt", []any{hx(r.Contract[:]), hx(slot[:]), blockLatest}, &word); err != nil {
-		r.keyErr = err
-		return
-	}
-
-	b, err := decodeHex(word)
-	if err != nil || len(b) > 32 {
-		r.keyErr = errors.New("bad eth_getStorageAt", z.Str("result", word))
-		return
-	}
-
-	copy(r.keyWord[32-len(b):], b)
-	r.keyRead = true
 }
 
 // regSignatureTest reports the signature of the request: given, from the file, or signed here (--sign-pop,
@@ -1578,15 +1308,6 @@ func regSignatureTest(_ context.Context, _ *testRegistrationConfig, r *regReques
 	leaf, err := r.Format.LeafIndex(r.Signature)
 	if err != nil {
 		return failedTestResult(res, err)
-	}
-
-	if r.Kind == regKindDeposit && leaf != pqreg.DepositLeaf {
-		// The contract accepts any leaf; charon's layouts keep leaf 1 for the deposit binding.
-		res.Verdict = testVerdictAvg
-		res.Measurement = fmt.Sprintf("leaf %d, %s", leaf, r.SigSource)
-		res.Suggestion = "The contract accepts a deposit binding at any leaf, but charon's leaf layouts reserve leaf 1 for it: make sure no duty ever signs this leaf."
-
-		return res
 	}
 
 	if want := uint32(pqreg.PoPLeaf); r.Kind == regKindRegistration && leaf != want {
@@ -1633,7 +1354,6 @@ func regCalldataTest(_ context.Context, _ *testRegistrationConfig, r *regRequest
 	sizes := map[string]int{
 		regKindRegistration:  pqreg.RegistrationSize,
 		regKindConsolidation: pqreg.ConsolidationSize,
-		regKindDeposit:       pqreg.Eip8394DepositSize,
 	}
 
 	switch {
@@ -1659,57 +1379,8 @@ func regCalldataTest(_ context.Context, _ *testRegistrationConfig, r *regRequest
 		}
 	}
 
-	if r.Kind == regKindDeposit {
-		return regDepositCalldataTest(res, r)
-	}
-
 	res.Verdict = testVerdictOk
 	res.Measurement = fmt.Sprintf("%d B", len(r.Calldata))
-
-	return res
-}
-
-// regDepositCalldataTest checks the three calls of a deposit binding against their sizes, each other and the file.
-func regDepositCalldataTest(res testResult, r *regRequest) testResult {
-	if len(r.PreregisterCalldata) != pqreg.Eip8394PreregisterSize || len(r.FinalizeCalldata) != pqreg.Eip8394FinalizeSize {
-		return failedTestResult(res, errors.New("preregister or finalize calldata has the wrong size"))
-	}
-
-	for _, cd := range [][]byte{r.Calldata, r.PreregisterCalldata, r.FinalizeCalldata} {
-		d, _, err := pqreg.DecodeEip8394Deposit(cd)
-		if err != nil {
-			return failedTestResult(res, err)
-		}
-
-		want := r.deposit()
-		if cd[0] == pqreg.Eip8394SelectorPreregister {
-			want.AmountGwei = 0
-		}
-
-		if d != want {
-			return failedTestResult(res, errors.New("calldata does not decode to the binding", z.Int("selector", int(cd[0]))))
-		}
-	}
-
-	if f := r.DepositFile; f != nil {
-		for _, c := range []struct {
-			name string
-			file string
-			cd   []byte
-		}{
-			{"calldata", f.Calldata, r.Calldata},
-			{"preregister_calldata", f.PreregisterCalldata, r.PreregisterCalldata},
-			{"finalize_calldata", f.FinalizeCalldata, r.FinalizeCalldata},
-		} {
-			b, err := decodeHex(c.file)
-			if err != nil || !bytes.Equal(b, c.cd) {
-				return failedTestResult(res, errors.New("deposit file calldata differs", z.Str("field", c.name)))
-			}
-		}
-	}
-
-	res.Verdict = testVerdictOk
-	res.Measurement = fmt.Sprintf("deposit %d B, preregister %d B, finalize %d B", len(r.Calldata), len(r.PreregisterCalldata), len(r.FinalizeCalldata))
 
 	return res
 }
@@ -1717,10 +1388,6 @@ func regDepositCalldataTest(res testResult, r *regRequest) testResult {
 // regFileTest checks the other fields of a registration file entry against the request.
 func regFileTest(_ context.Context, _ *testRegistrationConfig, r *regRequest) testResult {
 	res := testResult{Name: "RegistrationFile"}
-
-	if r.Kind == regKindDeposit {
-		return regDepositFileTest(res, r)
-	}
 
 	if r.FileEntry == nil {
 		res.Verdict = testVerdictSkipped
@@ -1751,50 +1418,9 @@ func regFileTest(_ context.Context, _ *testRegistrationConfig, r *regRequest) te
 	return res
 }
 
-// regDepositFileTest checks the fields of a deposit_data entry against the request.
-func regDepositFileTest(res testResult, r *regRequest) testResult {
-	if r.DepositFile == nil {
-		res.Verdict = testVerdictSkipped
-		return res
-	}
-
-	if r.Signature == nil || !r.HasMessage {
-		res.Verdict, res.Measurement = testVerdictSkipped, "no signature"
-		return res
-	}
-
-	want := depositEntryOf(r)
-	got := *r.DepositFile
-
-	for _, f := range []struct{ name, got, want string }{
-		{"pubkey", got.Pubkey, want.Pubkey},
-		{"vrf_material", got.VRFMaterial, want.VRFMaterial},
-		{"withdrawal_credentials", got.WithdrawalCredentials, want.WithdrawalCredentials},
-		{"deposit_message_root", got.DepositMessageRoot, want.DepositMessageRoot},
-		{"deposit_contract", got.DepositContract, want.DepositContract},
-		{"signature", got.Signature, want.Signature},
-	} {
-		if !hexEqual(f.got, f.want) {
-			return failedTestResult(res, errors.New("deposit file field differs", z.Str("field", f.name)))
-		}
-	}
-
-	if got.SweepThreshold != want.SweepThreshold || got.Amount != want.Amount || got.ChainID != want.ChainID {
-		return failedTestResult(res, errors.New("deposit file sweep_threshold, amount or chain_id differs"))
-	}
-
-	res.Verdict = testVerdictOk
-
-	return res
-}
-
 // EL checks: read-only JSON-RPC.
 
-func regContract(cfg *testRegistrationConfig, r *regRequest) string {
-	if r.Kind == regKindDeposit {
-		return cfg.DepositContract
-	}
-
+func regContract(cfg *testRegistrationConfig, _ *regRequest) string {
 	return cfg.RegistrationContract
 }
 
@@ -1847,10 +1473,6 @@ func regELFeeTest(ctx context.Context, cfg *testRegistrationConfig, r *regReques
 		return res
 	}
 
-	if r.Kind == regKindDeposit {
-		return regELDepositCapacity(ctx, cfg, res)
-	}
-
 	var out string
 	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": regContract(cfg, r), rpcTxData: "0x"}, blockLatest}, &out); err != nil {
 		return failedTestResult(res, errors.Wrap(err, "fee getter"))
@@ -1878,9 +1500,6 @@ func regELSenderTest(ctx context.Context, cfg *testRegistrationConfig, r *regReq
 	res := testResult{Name: "ELSender"}
 
 	switch {
-	case r.Kind == regKindDeposit:
-		res.Verdict, res.Measurement = testVerdictSkipped, "anyone may send"
-		return res
 	case cfg.ExecutionEndpoint == "":
 		res.Verdict, res.Measurement = testVerdictSkipped, msgNoExecutionEndpoint
 		return res
@@ -1975,8 +1594,6 @@ func regELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 	case r.Calldata == nil:
 		res.Measurement = "no calldata"
 		return res
-	case r.Kind == regKindDeposit:
-		return regELSimulateDeposit(ctx, cfg, res, r)
 	case !r.HasWithdrawal:
 		res.Measurement = "no withdrawal address"
 		return res
@@ -2015,115 +1632,6 @@ func regELSimulateTest(ctx context.Context, cfg *testRegistrationConfig, r *regR
 	return res
 }
 
-// regELDepositCapacity reads the EIP-8394 contract's remaining deposit capacity of the current block.
-func regELDepositCapacity(ctx context.Context, cfg *testRegistrationConfig, res testResult) testResult {
-	var out string
-	if err := elCall(ctx, cfg, "eth_call", []any{map[string]string{"to": cfg.DepositContract, rpcTxData: hx([]byte{pqreg.Eip8394SelectorDepositCapacity})}, blockLatest}, &out); err != nil {
-		return failedTestResult(res, errors.Wrap(err, "deposit capacity"))
-	}
-
-	capacity, ok := new(big.Int).SetString(strings.TrimPrefix(out, "0x"), 16)
-	if !ok || len(out) != 66 {
-		return failedTestResult(res, errors.New("deposit capacity returned no 32-byte word", z.Str("result", out)))
-	}
-
-	res.Measurement = "no fee, capacity " + capacity.String()
-
-	if capacity.Sign() == 0 {
-		res.Verdict = testVerdictAvg
-		res.Suggestion = "No deposit capacity left in the latest block, or the contract is still inhibited (before its fork): a deposit or finalization sent now reverts."
-
-		return res
-	}
-
-	res.Verdict = testVerdictOk
-
-	return res
-}
-
-// regELSimulateDeposit simulates the call the key's registry word allows: a preregistration (no value, so no funded
-// sender is needed; it verifies the signature on chain) for an unused key. A preregistered key takes only a
-// finalization and an occupied one only top-ups, which ELKeyRegistry reports.
-func regELSimulateDeposit(ctx context.Context, cfg *testRegistrationConfig, res testResult, r *regRequest) testResult {
-	switch {
-	case r.keyErr != nil:
-		return failedTestResult(res, r.keyErr)
-	case !r.keyRead:
-		res.Measurement = "registry not read"
-		return res
-	case pqreg.Eip8394StateOf(r.keyWord) != pqreg.Eip8394Unused:
-		res.Measurement = "key not unused"
-		return res
-	}
-
-	from := "0x" + strings.Repeat("0", 40)
-	if r.HasWithdrawal {
-		from = hx(r.Withdrawal[:])
-	}
-
-	tx := map[string]string{"from": from, "to": cfg.DepositContract, rpcTxData: hx(r.PreregisterCalldata)}
-
-	var out string
-	if err := elCall(ctx, cfg, "eth_call", []any{tx, blockLatest}, &out); err != nil {
-		return failedTestResult(res, errors.Wrap(err, "eth_call preregister"))
-	}
-
-	var gas string
-	if err := elCall(ctx, cfg, "eth_estimateGas", []any{tx}, &gas); err != nil {
-		return failedTestResult(res, errors.Wrap(err, "eth_estimateGas preregister"))
-	}
-
-	g, ok := new(big.Int).SetString(strings.TrimPrefix(gas, "0x"), 16)
-	if !ok {
-		return failedTestResult(res, errors.New("bad eth_estimateGas", z.Str("result", gas)))
-	}
-
-	r.verified = true
-	res.Verdict = testVerdictOk
-	res.Measurement = "preregister " + g.String() + " gas"
-
-	return res
-}
-
-// regELKeyRegistryTest reads the key's EIP-8394 registry word: unused, preregistered with this binding (finalize),
-// preregistered with another binding (the key is lost to this destination), or occupied (top-ups only).
-func regELKeyRegistryTest(_ context.Context, cfg *testRegistrationConfig, r *regRequest) testResult {
-	res := testResult{Name: "ELKeyRegistry", Verdict: testVerdictSkipped}
-
-	switch {
-	case r.Kind != regKindDeposit:
-		return res
-	case cfg.ExecutionEndpoint == "" || !r.HasContract:
-		res.Measurement = "no --execution-endpoint or --deposit-contract"
-		return res
-	case r.keyErr != nil:
-		return failedTestResult(res, r.keyErr)
-	case !r.keyRead:
-		res.Measurement = "registry not read"
-		return res
-	}
-
-	switch pqreg.Eip8394StateOf(r.keyWord) {
-	case pqreg.Eip8394Unused:
-		res.Verdict, res.Measurement = testVerdictOk, "unused"
-	case pqreg.Eip8394Occupied:
-		res = failedTestResult(res, errors.New("key occupied: a deposit, preregistration or finalization reverts"))
-		res.Suggestion = "The key is already deposited (or registered through EIP-8483, even if the CL rejected it). Only an unsigned top-up is accepted: top up only once the validator exists on the beacon chain, finalized, with the withdrawal credentials you expect."
-	default:
-		if !r.HasMessage || !bytes.Equal(r.keyWord[:], r.Message[:32]) {
-			res = failedTestResult(res, errors.New("key preregistered with another binding: it can only be finalized with that binding"))
-			res.Suggestion = "Never fund this key with these withdrawal credentials: a preregistration is set once and never expires."
-
-			return res
-		}
-
-		res.Verdict, res.Measurement = testVerdictOk, "preregistered with this binding"
-		res.Suggestion = "Fund it with the finalize calldata (anyone may send it with the amount); the deposit and preregister calls revert now."
-	}
-
-	return res
-}
-
 // CL checks.
 
 // beaconValidator is the part of a validators endpoint entry the checks read.
@@ -2147,9 +1655,6 @@ func regCLValidatorTest(ctx context.Context, cfg *testRegistrationConfig, r *reg
 	switch {
 	case cfg.BeaconEndpoint == "":
 		res.Measurement = "no --beacon-endpoint"
-		return res
-	case r.Kind == regKindDeposit:
-		res.Measurement = "EIP-8394: the EL key registry decides"
 		return res
 	case !r.HasBLS:
 		res.Measurement = "no BLS public key"
@@ -2221,11 +1726,6 @@ func regCLStateTest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 
 	if cfg.BeaconEndpoint == "" {
 		res.Measurement = "no --beacon-endpoint"
-		return res
-	}
-
-	if r.Kind == regKindDeposit {
-		res.Measurement = "EIP-8394: the EL key registry decides"
 		return res
 	}
 
@@ -2364,45 +1864,18 @@ func pqRegEntryOf(r *regRequest) regEntry {
 		pqData := pqreg.PQData(r.XMSSPubkey, r.VRFRoot)
 		e.BLSPubkey, e.XMSSPubkey, e.VRFRoot, e.SweepThreshold = hx(r.BLSPubkey[:]), hx(r.XMSSPubkey[:]), hx(r.VRFRoot[:]), &sweep
 		e.PQData, e.Signature = hx(pqData[:]), hx(r.Signature)
-	default: // Deposits have their own file (depositEntryOf).
-	}
-
-	return e
-}
-
-// depositEntryOf returns the deposit_data entry of a deposit request.
-func depositEntryOf(r *regRequest) depositEntry {
-	e := depositEntry{
-		Pubkey:                hx(r.XMSSPubkey[:]),
-		VRFMaterial:           hx(r.VRFRoot[:]),
-		WithdrawalCredentials: hx(r.Credentials[:]),
-		SweepThreshold:        r.SweepThreshold * pqreg.GweiPerETH,
-		Amount:                r.AmountGwei,
-		Signature:             hx(r.Signature),
-		DepositMessageRoot:    hx(r.Message[:32]),
-		DepositContract:       hx(r.Contract[:]),
-		NetworkName:           r.NetworkName,
-		LeanXMSSFormat:        string(r.Format),
-		Calldata:              hx(r.Calldata),
-		PreregisterCalldata:   hx(r.PreregisterCalldata),
-		FinalizeCalldata:      hx(r.FinalizeCalldata),
-		CharonVersion:         version.Version.String(),
-	}
-
-	if r.ChainID != nil {
-		e.ChainID = r.ChainID.Uint64()
+	default: // Izar deposits have their own file (izarEntryOf).
 	}
 
 	return e
 }
 
 // writeRegistrationFiles writes the requests that have calldata: EIP-8483 requests (registrations first) to
-// pq_registrations/pq_registration_data-<unix seconds>.json, EIP-8394 deposit bindings to
-// deposits/deposit_data-<unix seconds>.json.
+// pq_registrations/pq_registration_data-<unix seconds>.json, Izar deposits to deposits/deposit_data-<unix
+// seconds>.json.
 func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]string, error) {
 	var (
 		regs, cons []regEntry
-		deposits   []depositEntry
 		izars      []izarDepositEntry
 	)
 
@@ -2418,8 +1891,6 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 			regs = append(regs, pqRegEntryOf(r))
 		case regKindConsolidation:
 			cons = append(cons, pqRegEntryOf(r))
-		case regKindDeposit:
-			deposits = append(deposits, depositEntryOf(r))
 		default: // The kind is checked when the requests load.
 		}
 	}
@@ -2432,7 +1903,6 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 		n           int
 	}{
 		{"pq_registrations", "pq_registration_data", append(regs, cons...), len(regs) + len(cons)},
-		{"deposits", "deposit_data", deposits, len(deposits)},
 		{"deposits", "deposit_data", izars, len(izars)},
 	} {
 		if f.n == 0 {

@@ -213,55 +213,6 @@ func TestLeafCounts(t *testing.T) {
 	}
 }
 
-func TestOneOffs(t *testing.T) {
-	g := dvlayout.NewGasperV0(anchor, life)
-	o, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, life)
-	require.NoError(t, err)
-
-	for _, l := range []dvlayout.Layout{g, o} {
-		for kind, want := range map[dvlayout.OneOffKind]uint32{
-			dvlayout.OneOffPoP:            0,
-			dvlayout.OneOffDepositBinding: 1,
-			dvlayout.OneOffExit:           2,
-			dvlayout.OneOffSpare:          3,
-		} {
-			leaf, err := l.OneOffLeaf(dvlayout.OneOff{Kind: kind, EnableDormant: true})
-			require.NoError(t, err)
-			require.Equal(t, want, leaf)
-
-			// Leaves 1 and 2 are dormant at consensus-specs v1.7.3: refused unless enabled.
-			leaf, err = l.OneOffLeaf(dvlayout.OneOff{Kind: kind})
-			if kind.Dormant() {
-				require.ErrorIs(t, err, dvlayout.ErrDormantOneOff)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, want, leaf)
-			}
-		}
-	}
-
-	require.False(t, dvlayout.OneOffPoP.Dormant())
-	require.True(t, dvlayout.OneOffDepositBinding.Dormant())
-	require.True(t, dvlayout.OneOffExit.Dormant())
-	require.False(t, dvlayout.OneOffSpare.Dormant())
-
-	leaf, err := g.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 252})
-	require.NoError(t, err)
-	require.EqualValues(t, 255, leaf)
-	_, err = g.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 253})
-	require.Error(t, err)
-
-	leaf, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 12})
-	require.NoError(t, err)
-	require.Equal(t, dvlayout.RebindLastLeaf, leaf)
-	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: 13})
-	require.Error(t, err)
-	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffSpare, Spare: ^uint32(0)})
-	require.Error(t, err)
-	_, err = o.OneOffLeaf(dvlayout.OneOff{Kind: dvlayout.OneOffKind(9)})
-	require.Error(t, err)
-}
-
 // TestPlanGasper: a plan is canonical for a set of planned duties and refuses a just-in-time one.
 func TestPlanGasper(t *testing.T) {
 	l, err := dvlayout.NewGasperV0(anchor, life).WithClasses(4, gasperClasses...)

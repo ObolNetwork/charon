@@ -9,10 +9,7 @@
 //
 //	                              gasper-v0                         orbit-v0
 //	leaf 0                        proof of possession (EIP-8483)    proof of possession (EIP-8483)
-//	leaf 1                        deposit binding (EIP-8394-rev),   as gasper-v0
-//	                              dormant
-//	leaf 2                        exit, dormant                     as gasper-v0
-//	leaves 3 ..                   spare, to 2^8 - 1                 spare, to 2^4 - 1
+//	leaves 1 ..                   reserved, to 2^8 - 1              reserved, to 2^4 - 1
 //	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          as gasper-v0, every role;
 //	                              2^24 + (e - anchor_epoch)         signed only when selected
 //	leaves 2^30 + k·2^16 ..       rare-duty class k, a counter region of 2^16 leaves:
@@ -30,20 +27,8 @@
 // stays in the layout but is off by default. PTC has its own default size (DefaultPTCLeaves), as Izar caps the
 // attesters of an epoch. Izar has no aggregation, so orbit-v0 has no aggregate class.
 //
-// The one-off region has a fixed leaf per kind (OneOff, Layout.OneOffLeaf): the proof of possession and the exit are
-// canonical messages, so a re-sign is idempotent and the leaf guard refuses another; the deposit binding is signed
-// once, at leaf 1 for a key with no binding. A re-bind goes to a spare leaf (3 to RebindLastLeaf) only behind an
-// explicit flag of tlxmss (Signer::one_off_shares); tlxmss refuses the spare leaves in the generic round 2 of a layout
-// key.
-//
-// Leaves 1 and 2 are dormant (OneOffKind.Dormant): they stay reserved, and the key ceremony still precomputes their
-// round 1, but nothing signs at them unless the caller enables dormant one-offs explicitly (OneOff.EnableDormant),
-// since no consensus consumer reads them yet. At consensus-specs v1.7.3 Izar deposits carry no signature (the VRF root
-// sits in the deposit's signature field), EIP-8205 preregistrations are gone, and a validator exits with a full-exit
-// EL withdrawal request from its execution address, which needs no validator signature. Leaf 1 would serve EIP-8394
-// as ethereum/EIPs#12968 revises it (an EL key registry, open and maybe outside Hegotá); leaf 2 has no consumer on the
-// Izar line. The gasper-v0 line (consensus-specs `pq`) is unchanged, and leaf 0, the EIP-8483 proof of possession,
-// stays live.
+// The one-off region (0 to OneOffEnd − 1) is reserved: leaf 0 is the EIP-8483 proof of possession, a canonical
+// message, so a re-sign is idempotent and the leaf guard refuses another. The other one-off leaves have no signer.
 //
 // A leaf guard keeps one record per partition of the key's leaves (Partitions): the ranges split at the regions above,
 // whatever the canonical form merges, so the window or recovery fence of one class never moves another.
@@ -72,16 +57,6 @@ const (
 	OrbitV0 = "orbit-v0"
 	// PoPLeaf is the leaf of the EIP-8483 proof of possession, a canonical message.
 	PoPLeaf uint32 = 0
-	// DepositBindingLeaf is the leaf of the deposit binding (EIP-8394 as ethereum/EIPs#12968 revises it), signed once.
-	// Dormant: no consensus consumer yet.
-	DepositBindingLeaf uint32 = 1
-	// ExitLeaf is the leaf of a signed exit, a canonical message. Dormant: Izar exits are EL withdrawal requests.
-	ExitLeaf uint32 = 2
-	// FirstSpareLeaf is the first spare one-off leaf.
-	FirstSpareLeaf uint32 = 3
-	// RebindLastLeaf is the last leaf that a re-bind of the deposit binding may take, in both layouts: a leaf of 64 or
-	// more in gasper-v0 would slide the leaf guard's 64-leaf window past the fixed leaves.
-	RebindLastLeaf uint32 = OrbitOneOffEnd - 1
 	// GasperOneOffEnd is the end of the one-off leaves of gasper-v0, 0..GasperOneOffEnd-1 with the proof of possession.
 	GasperOneOffEnd uint32 = 1 << 8
 	// OrbitOneOffEnd is the end of the one-off leaves of orbit-v0, 0..OrbitOneOffEnd-1 with the proof of possession.
@@ -403,66 +378,6 @@ func (l Layout) OneOffEnd() uint32 {
 // HasClass returns true if the key covers the class.
 func (l Layout) HasClass(class RareClass) bool {
 	return class < NumClasses && l.Classes[class]
-}
-
-// OneOffKind is a kind of one-off message, each at a fixed leaf of the one-off region.
-type OneOffKind int
-
-const (
-	// OneOffPoP is the EIP-8483 registration proof of possession, at PoPLeaf.
-	OneOffPoP OneOffKind = iota
-	// OneOffDepositBinding is the deposit binding (EIP-8394-rev), at DepositBindingLeaf. Dormant.
-	OneOffDepositBinding
-	// OneOffExit is a signed exit, at ExitLeaf. Dormant.
-	OneOffExit
-	// OneOffSpare is a spare leaf, FirstSpareLeaf + OneOff.Spare.
-	OneOffSpare
-)
-
-// ErrDormantOneOff is returned for a dormant one-off (OneOffKind.Dormant) that the caller did not enable.
-var ErrDormantOneOff = errors.New("dormant one-off leaf: no consensus consumer yet, enable dormant one-offs explicitly to sign it")
-
-// Dormant returns true for the one-off kinds that stay reserved but have no consensus consumer at consensus-specs
-// v1.7.3: the deposit binding (leaf 1) and the exit (leaf 2). Nothing signs them unless enabled explicitly.
-func (k OneOffKind) Dormant() bool {
-	return k == OneOffDepositBinding || k == OneOffExit
-}
-
-// OneOff is a one-off: its kind, for a spare its index from FirstSpareLeaf, and whether a dormant kind may sign.
-type OneOff struct {
-	Kind  OneOffKind
-	Spare uint32
-	// EnableDormant lets a dormant kind (OneOffKind.Dormant) take its leaf; set only from an explicit opt-in.
-	EnableDormant bool
-}
-
-// OneOffLeaf returns the fixed leaf of the one-off o, refusing a spare past the one-off region of the layout and a
-// dormant kind that is not enabled (ErrDormantOneOff).
-func (l Layout) OneOffLeaf(o OneOff) (uint32, error) {
-	if o.Kind.Dormant() && !o.EnableDormant {
-		return 0, ErrDormantOneOff
-	}
-
-	var leaf uint64
-
-	switch o.Kind {
-	case OneOffPoP:
-		leaf = uint64(PoPLeaf)
-	case OneOffDepositBinding:
-		leaf = uint64(DepositBindingLeaf)
-	case OneOffExit:
-		leaf = uint64(ExitLeaf)
-	case OneOffSpare:
-		leaf = uint64(FirstSpareLeaf) + uint64(o.Spare)
-	default:
-		return 0, errors.New("unknown one-off kind", z.Int("kind", int(o.Kind)))
-	}
-
-	if leaf >= uint64(l.OneOffEnd()) {
-		return 0, errors.New("one-off past the one-off leaves of the layout", z.Str("layout", l.ID()), z.U64("leaf", leaf))
-	}
-
-	return uint32(leaf), nil
 }
 
 // AttestationLeaf returns the leaf of the attestation of an epoch, below the rare-duty regions, for every layout and

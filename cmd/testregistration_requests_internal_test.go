@@ -22,6 +22,7 @@ import (
 
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/dkg/pq"
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
@@ -519,191 +520,6 @@ func TestRegistrationConsolidationAndWrite(t *testing.T) {
 	require.Contains(t, entries[0], "charon_version")
 }
 
-// fakeDepositSig is a stand-in signature at leaf 1; the tests that use it leave out SignatureVerify.
-func fakeDepositSig() string {
-	sig := bytes.Repeat([]byte{0xaa}, pqreg.SignatureSize)
-	copy(sig, []byte{0, 0, 0, 1}) // leaf 1, big-endian
-
-	return "0x" + hex.EncodeToString(sig)
-}
-
-func TestRegistrationDeposit(t *testing.T) {
-	e := loadRegVector(t)
-
-	base := testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute,
-		Request:         regKindDeposit,
-		XMSSPubkey:      e.XMSSPubkey,
-		VRFRoot:         e.VRFRoot,
-		WithdrawalHex:   regTestSender,
-		CredsPrefix:     "0x02",
-		ChainID:         31337,
-		Network:         "devnet",
-		AmountETH:       32,
-		SweepETH:        2048,
-		Format:          string(pqreg.PinnedFormat),
-		DepositContract: regTestContract,
-	}
-
-	// No signature: the message is computed, nothing is signed.
-	res, err := runTestRegistration(t.Context(), io.Discard, base)
-	require.NoError(t, err)
-	require.Equal(t, testVerdictOk, findResult(t, res, "KeyMaterial").Verdict)
-	require.Equal(t, testVerdictSkipped, findResult(t, res, "Signature").Verdict)
-
-	// No contract address: it is signed, so there is no message.
-	noContract := base
-	noContract.DepositContract = ""
-	res, err = runTestRegistration(t.Context(), io.Discard, noContract)
-	require.NoError(t, err)
-	require.Equal(t, testVerdictFail, findResult(t, res, "KeyMaterial").Verdict)
-
-	// --sign-pop never signs a deposit binding.
-	_, err = runTestRegistration(t.Context(), io.Discard, testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute, Request: regKindDeposit, SignPoP: true, RecordsDir: t.TempDir(),
-		Format: string(pqreg.PinnedFormat),
-	})
-	require.ErrorContains(t, err, "never signed here")
-
-	el := newRegEL()
-	srv := httptest.NewServer(el.handler(t))
-	t.Cleanup(srv.Close)
-
-	signed := base
-	signed.Signature = fakeDepositSig()
-	signed.ExecutionEndpoint = srv.URL
-	signed.WriteDir = t.TempDir()
-	signed.TestCases = []string{"KeyMaterial", "ChainID", "Signature", "Calldata", "RegistrationFile", "ELContract", "ELFee", "ELSender", "ELSimulate", "ELKeyRegistry", "CLValidator"}
-
-	res, err = runTestRegistration(t.Context(), io.Discard, signed)
-	require.NoError(t, err)
-
-	for _, name := range []string{"ChainID", "Signature", "Calldata", "ELContract", "ELFee", "ELSimulate", "ELKeyRegistry"} {
-		r := findResult(t, res, name)
-		require.Equal(t, testVerdictOk, r.Verdict, "%s: %v", name, r.Error)
-	}
-
-	require.Equal(t, "deposit 2393 B, preregister 2385 B, finalize 129 B", findResult(t, res, "Calldata").Measurement)
-	require.Equal(t, "no fee, capacity 32", findResult(t, res, "ELFee").Measurement)
-	require.Equal(t, "preregister 120000 gas", findResult(t, res, "ELSimulate").Measurement)
-	require.Equal(t, "unused", findResult(t, res, "ELKeyRegistry").Measurement)
-	require.Equal(t, testVerdictSkipped, findResult(t, res, "ELSender").Verdict)
-	require.Equal(t, testVerdictSkipped, findResult(t, res, "CLValidator").Verdict)
-
-	files, err := filepath.Glob(filepath.Join(signed.WriteDir, "deposits", "deposit_data-*.json"))
-	require.NoError(t, err)
-	require.Len(t, files, 1)
-
-	var entries []depositEntry
-
-	b, err := os.ReadFile(files[0])
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(b, &entries))
-	require.Len(t, entries, 1)
-	require.Equal(t, uint64(2048_000_000_000), entries[0].SweepThreshold)
-	require.Equal(t, uint64(32_000_000_000), entries[0].Amount)
-	require.Equal(t, string(pqreg.PinnedFormat), entries[0].LeanXMSSFormat)
-
-	// The file checks on its own, entry by entry.
-	fromFile := testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute, Request: regKindDeposit, CheckFile: files[0], Format: string(pqreg.PinnedFormat),
-		TestCases: []string{"KeyMaterial", "Signature", "Calldata", "RegistrationFile"},
-	}
-	res, err = runTestRegistration(t.Context(), io.Discard, fromFile)
-	require.NoError(t, err)
-
-	for _, name := range fromFile.TestCases {
-		r := findResult(t, res, name)
-		require.Equal(t, testVerdictOk, r.Verdict, "%s: %v", name, r.Error)
-	}
-
-	// A tampered calldata in the file fails.
-	entries[0].FinalizeCalldata = entries[0].FinalizeCalldata[:len(entries[0].FinalizeCalldata)-2] + "ff"
-	tampered := filepath.Join(t.TempDir(), "deposit_data.json")
-	b, err = json.Marshal(entries)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(tampered, b, 0o600))
-
-	fromFile.CheckFile = tampered
-	res, err = runTestRegistration(t.Context(), io.Discard, fromFile)
-	require.NoError(t, err)
-	require.Equal(t, testVerdictFail, findResult(t, res, "Calldata").Verdict)
-
-	// A signature at another leaf works on chain, but is not charon's layout.
-	other := signed
-	other.WriteDir = ""
-	other.Signature = "0x00000007" + fakeDepositSig()[10:]
-	res, err = runTestRegistration(t.Context(), io.Discard, other)
-	require.NoError(t, err)
-	require.Equal(t, testVerdictAvg, findResult(t, res, "Signature").Verdict)
-
-	// The leaf index is big-endian: the little-endian leaf 1 of leanVM 0.24 reads as another leaf.
-	old := other
-	old.Signature = "0x01000000" + fakeDepositSig()[10:]
-	res, err = runTestRegistration(t.Context(), io.Discard, old)
-	require.NoError(t, err)
-	require.Equal(t, testVerdictAvg, findResult(t, res, "Signature").Verdict)
-
-	// The leanVM 0.24 format is refused by name.
-	old.Format = "leanvm-0.24"
-	_, err = runTestRegistration(t.Context(), io.Discard, old)
-	require.ErrorContains(t, err, "no longer supported")
-}
-
-// TestRegistrationDepositKeyRegistry reads the three states of the key's registry word.
-func TestRegistrationDepositKeyRegistry(t *testing.T) {
-	e := loadRegVector(t)
-
-	el := newRegEL()
-	srv := httptest.NewServer(el.handler(t))
-	t.Cleanup(srv.Close)
-
-	cfg := testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute,
-		Request: regKindDeposit, XMSSPubkey: e.XMSSPubkey, VRFRoot: e.VRFRoot, WithdrawalHex: regTestSender,
-		CredsPrefix: "0x02", ChainID: 31337, AmountETH: 32, Format: string(pqreg.PinnedFormat),
-		DepositContract: regTestContract, ExecutionEndpoint: srv.URL, Signature: fakeDepositSig(),
-		TestCases: []string{"ELSimulate", "ELKeyRegistry"},
-	}
-
-	run := func(word string) (testResult, testResult) {
-		t.Helper()
-
-		el.keyWord = word
-		res, err := runTestRegistration(t.Context(), io.Discard, cfg)
-		require.NoError(t, err)
-
-		return findResult(t, res, "ELKeyRegistry"), findResult(t, res, "ELSimulate")
-	}
-
-	reg, sim := run("0x" + strings.Repeat("0", 63) + "1")
-	require.Equal(t, testVerdictFail, reg.Verdict, "occupied")
-	require.Contains(t, reg.Suggestion, "top-up")
-	require.Equal(t, testVerdictSkipped, sim.Verdict)
-
-	reg, _ = run("0x" + strings.Repeat("ab", 32))
-	require.Equal(t, testVerdictFail, reg.Verdict, "preregistered with another binding")
-
-	// The commitment of this binding.
-	var xmss, vrf [40]byte
-	copy(xmss[:], mustHex(t, e.XMSSPubkey))
-	copy(vrf[:], mustHex(t, e.VRFRoot))
-
-	var addr [20]byte
-	copy(addr[:], mustHex(t, regTestSender))
-
-	creds, err := pqreg.ExecutionCredentials(0x02, addr)
-	require.NoError(t, err)
-
-	digest, err := pqreg.Eip8394Digest(big.NewInt(31337), [20]byte(mustHex(t, regTestContract)), pqreg.Eip8394Deposit{XMSSPubkey: xmss, VRFMaterial: vrf, Credentials: creds})
-	require.NoError(t, err)
-
-	reg, _ = run("0x" + hex.EncodeToString(digest[:]))
-	require.Equal(t, testVerdictOk, reg.Verdict)
-	require.Equal(t, "preregistered with this binding", reg.Measurement)
-	require.Contains(t, reg.Suggestion, "finalize")
-}
-
 // TestRegistrationKeyLeaves checks the keys that the keygen group times, and the groups.
 func TestRegistrationKeyLeaves(t *testing.T) {
 	for _, tc := range []struct {
@@ -780,49 +596,23 @@ func TestRegistrationPublishAndOutput(t *testing.T) {
 }
 
 // TestRegistrationFromLocks takes the BLS key and withdrawal address from a v1 lock and the leanXMSS key and VRF root
-// from a PQ lock, checked against the keystore.
+// from a v2 lock, checked against the keystore.
 func TestRegistrationFromLocks(t *testing.T) {
-	skipOneOffV2(t)
+	f := newFakeBatch(t, 1)
+	pqLock := f.lock(t)
 
-	e := loadRegVector(t)
-	dir := t.TempDir()
+	var v1 cluster.Lock
 
-	lock, _, _ := cluster.NewForT(t, 1, 3, 4, 1, rand.New(rand.NewSource(1)))
-	b, err := json.Marshal(lock)
+	b, err := os.ReadFile(f.blsLock)
 	require.NoError(t, err)
-
-	lockFile := filepath.Join(dir, "cluster-lock.json")
-	require.NoError(t, os.WriteFile(lockFile, b, 0o600))
-
-	ks, err := os.ReadFile(filepath.Join(regTestDir, "keystore-0-pbkdf2.json"))
-	require.NoError(t, err)
-
-	var keystore struct {
-		Leaves []map[string]uint32 `json:"leaves"`
-		Cache  struct {
-			SHA256       string `json:"sha256"`
-			HashTreeRoot string `json:"hash_tree_root"`
-		} `json:"cache"`
-	}
-	require.NoError(t, json.Unmarshal(ks, &keystore))
-
-	pqLock := map[string]any{"distributed_validators": []map[string]any{{
-		"scheme": "leanxmss-threshold-prawns-v0", "t": 3, "n": 4, "xmss_pubkey": e.XMSSPubkey, "vrf_root": e.VRFRoot,
-		"vrf_slots": 16, "leaves": keystore.Leaves, "cache_sha256": keystore.Cache.SHA256, "cache_root": keystore.Cache.HashTreeRoot,
-	}}}
-	b, err = json.Marshal(pqLock)
-	require.NoError(t, err)
-
-	pqLockFile := filepath.Join(dir, "pq-cluster-lock.json")
-	require.NoError(t, os.WriteFile(pqLockFile, b, 0o600))
+	require.NoError(t, json.Unmarshal(b, &v1))
 
 	cfg := testRegistrationConfig{
 		Quiet: true, Timeout: time.Minute, TestCases: []string{"KeyMaterial"},
 		Request:    regKindRegistration,
-		LockFile:   lockFile,
-		PQLockFile: pqLockFile,
-		Keystores:  []string{filepath.Join(regTestDir, "keystore-0-pbkdf2.json")},
-		ChainID:    31337,
+		LockFile:   f.blsLock,
+		PQLockFile: f.lockPath(0),
+		ChainID:    pqLock.ChainID,
 	}
 
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
@@ -830,10 +620,10 @@ func TestRegistrationFromLocks(t *testing.T) {
 
 	r := cfg.requests[0]
 	require.NoError(t, r.loadErr)
-	require.Equal(t, lock.Validators[0].PubKey, r.BLSPubkey[:])
-	require.Equal(t, lock.WithdrawalAddresses()[0], "0x"+hex.EncodeToString(r.Withdrawal[:]))
-	require.Equal(t, mustHex(t, e.XMSSPubkey), r.XMSSPubkey[:])
-	require.Equal(t, mustHex(t, e.VRFRoot), r.VRFRoot[:])
+	require.Equal(t, v1.Validators[0].PubKey, r.BLSPubkey[:])
+	require.Equal(t, v1.WithdrawalAddresses()[0], "0x"+hex.EncodeToString(r.Withdrawal[:]))
+	require.Equal(t, mustHex(t, f.keys[0]), r.XMSSPubkey[:])
+	require.Equal(t, mustHex(t, pqLock.Validators[0].VRFRoot), r.VRFRoot[:])
 	require.Equal(t, "0", r.LockIdx)
 
 	// The lock's key origin must be the expected one: --dealer for a dealer's key, and only then.
@@ -842,25 +632,17 @@ func TestRegistrationFromLocks(t *testing.T) {
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
 	require.ErrorContains(t, cfg.requests[0].loadErr, "drop --dealer")
 
-	pqLock["distributed_validators"].([]map[string]any)[0]["origin"] = "dealer"
-	b, err = json.Marshal(pqLock)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(pqLockFile, b, 0o600))
+	_, keys, _ := cluster.NewForT(t, 1, 3, 4, 7, rand.New(rand.NewSource(7)))
+	dealt := filepath.Join(t.TempDir(), "cluster-lock.json")
+	pq.WriteLockForT(t, dealt, pq.NewLockForT(t, pq.V2DefinitionForT(t, v1.Definition, 4, true), keys, testLockValidators()))
 
-	cfg.Dealer = false
-	cfg.requests = nil
+	cfg.Dealer, cfg.PQLockFile, cfg.requests = false, dealt, nil
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
 	require.ErrorContains(t, cfg.requests[0].loadErr, "give --dealer")
 
-	delete(pqLock["distributed_validators"].([]map[string]any)[0], "origin")
-
-	// A keystore of another key than the PQ lock's is refused.
-	pqLock["distributed_validators"].([]map[string]any)[0]["xmss_pubkey"] = "0x" + strings.Repeat("11", 40)
-	b, err = json.Marshal(pqLock)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(pqLockFile, b, 0o600))
-
-	cfg.requests = nil
+	// A keystore of another key than the lock's is refused.
+	cfg.PQLockFile, cfg.requests = f.lockPath(0), nil
+	cfg.Keystores = []string{filepath.Join(regTestDir, "keystore-0-pbkdf2.json")}
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
 	require.ErrorContains(t, cfg.requests[0].loadErr, "keystore public key differs")
 }

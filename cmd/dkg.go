@@ -78,11 +78,7 @@ this command at the same time.`,
 	flags.DurationVar(&config.LeanXMSS.CeremonyTimeout, "ceremony-timeout", 24*time.Hour, "Time limit of each validator's leanXMSS key ceremony.")
 	flags.StringVar(&config.LeanXMSS.PasswordFile, "keystore-password-file", "", "File with the password of every keystore; empty generates a random password per keystore (keystore-<i>.txt).")
 	flags.StringVar(&config.LeanXMSS.ReportFile, "report-file", "", "Write a JSON report of the key ceremonies (durations, bytes per peer, link info) to this file.")
-	flags.StringVar(&config.LeanXMSS.Testnet.Name, "testnet-name", "", "Name of the definition's custom test network.")
-	flags.StringVar(&config.LeanXMSS.Testnet.GenesisForkVersionHex, "testnet-fork-version", "", "Genesis fork version of the definition's custom test network (in hex).")
-	flags.Uint64Var(&config.LeanXMSS.Testnet.ChainID, "testnet-chain-id", 0, "Chain ID of the definition's custom test network.")
-	flags.Int64Var(&config.LeanXMSS.Testnet.GenesisTimestamp, "testnet-genesis-timestamp", 0, "Genesis timestamp of the definition's custom test network.")
-	bindTestnetPQFlags(flags, &config.LeanXMSS.Testnet)
+	bindTestnetFlags(flags, &config.LeanXMSS.Testnet)
 
 	return cmd
 }

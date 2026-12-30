@@ -31,15 +31,11 @@ import (
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
-// The one-off signing of a PQ key (flow spec §6.6): the EIP-8394 deposit binding at leaf 1 (charon alpha pq deposit),
-// and the EIP-8483 migration proof of possession at leaf 0 (charon create registration). One request and one partial
-// format serve every transport: all shares on one machine (sign --offline, create registration), files between cold
-// machines (prepare, sign --offline --request, combine), and the Obol API (sign, fetch). The transport commands sign
-// whatever kind the request names. Every signer checks the request against the PQ lock, its keystore and its one-off
-// record; combine checks every partial and the signature against the lock.
-//
-// EIP-8394 is taken as ethereum/EIPs#12968 revises it (a draft): the binding, its message and the calldata are
-// provisional until that PR merges and the contract's address is fixed (eth2util/pqregistration/eip8394.go).
+// The one-off signing of a leanXMSS key: the EIP-8483 proof of possession at leaf 0 (charon create registration). One
+// request and one partial format serve every transport: all shares on one machine (create registration), files between
+// cold machines (create registration --prepare, then sign --offline and combine), and the Obol API (sign, fetch). Every
+// signer checks the request against the lock, its keystore and its one-off record; combine checks every partial and the
+// signature against the lock.
 
 const (
 	// oneOffRequestVersion and oneOffPartialVersion version the request.json and partial-N.json formats. v0: they
@@ -59,12 +55,6 @@ const (
 
 	// unsafeOneOffFlag lifts the one-off record checks. Its name says what it risks (N34).
 	unsafeOneOffFlag = "unsafe-risk-key-leakage"
-	// unsafeCredsFlag allows a deposit binding to withdrawal credentials other than the cluster lock's.
-	unsafeCredsFlag = "unsafe-change-withdrawal-credentials"
-	// dormantOneOffsFlag enables the dormant one-off leaves (dvlayout.OneOffKind.Dormant): leaf 1, the deposit binding.
-	dormantOneOffsFlag = "enable-dormant-one-offs"
-	// dormantOneOffsHelp is the help of dormantOneOffsFlag.
-	dormantOneOffsHelp = "Allow signing the dormant one-off leaves, which have no consensus consumer yet: leaf 1, the EIP-8394 deposit binding as ethereum/EIPs#12968 revises it (and leaf 2, the exit, which no command signs). At consensus-specs v1.7.3 Izar deposits are unsigned and exits are EL withdrawal requests, so a binding signed now burns a sign-once leaf for a draft that may change or not ship. Off by default."
 
 	// guardRecordSize and the offsets of tlxmss's leaf record header (src/guard.rs): magic, version, public key,
 	// signer-input digest, search version, operator, first leaf.
@@ -106,11 +96,11 @@ type pqOneOffAPI interface {
 type obolOneOffAPI struct{}
 
 func (obolOneOffAPI) PostOneOffPartial(context.Context, string, oneOffPartial) error {
-	return errors.New("the Obol API has no PQ one-off endpoints yet: exchange partial files and use charon alpha pq deposit combine")
+	return errors.New("the Obol API has no one-off endpoints yet: exchange partial files and use charon create registration combine")
 }
 
 func (obolOneOffAPI) GetOneOffPartials(context.Context, string, string) ([]oneOffPartial, error) {
-	return nil, errors.New("the Obol API has no PQ one-off endpoints yet: exchange partial files and use charon alpha pq deposit combine")
+	return nil, errors.New("the Obol API has no one-off endpoints yet: exchange partial files and use charon create registration combine")
 }
 
 // oneOffRequest is request.json: what to sign, per validator. Each signer recomputes the message from the binding; the
@@ -130,14 +120,9 @@ type oneOffEntry struct {
 	XMSSPubkey  string `json:"xmss_pubkey"`
 	VRFRoot     string `json:"vrf_root"`
 	Leaf        uint32 `json:"leaf"`
-	// The deposit binding: the chain id, the contract, the key, the VRF root (vrf_material), the withdrawal credentials
-	// and the sweep threshold. The amount is not signed; it goes into the deposit and finalize calldata.
-	WithdrawalCredentials string `json:"withdrawal_credentials,omitempty"`
-	DepositContract       string `json:"deposit_contract,omitempty"`
-	AmountGwei            uint64 `json:"amount_gwei,omitempty"`
 	// The registration binding: the chain id and the BLS key, and the sweep threshold of the calldata.
 	BLSPubkey string `json:"bls_pubkey,omitempty"`
-	// SweepThreshold is in whole ETH, for both kinds (a deposit signs it in gwei).
+	// SweepThreshold is in whole ETH.
 	SweepThreshold *uint64 `json:"sweep_threshold,omitempty"`
 	SigningRoot    string  `json:"signing_root"`
 	// Quorums are the quorums that may sign, in order of preference; combine takes the first complete one.
@@ -184,22 +169,19 @@ type oneOffSidecar = pq.OneOffSidecar
 
 // oneOffItem is a checked entry.
 type oneOffItem struct {
-	Kind     string
-	LockIdx  int
-	Pin      pqdv.Pin
-	XMSS     [pqreg.XMSSPubkeySize]byte
-	VRF      [pqreg.VRFRootSize]byte
-	Leaf     uint32
-	Msg      [pqreg.MessageSize]byte
-	Quorums  [][]int
-	Rho      [pqdv.ShareSize]byte
-	HasRho   bool
-	Proof    []byte
-	Creds    [pqreg.CredentialsSize]byte
-	Contract [20]byte
-	Amount   uint64 // gwei
-	BLS      [pqreg.BLSPubkeySize]byte
-	Sweep    uint64 // whole ETH
+	Kind    string
+	LockIdx int
+	Pin     pqdv.Pin
+	XMSS    [pqreg.XMSSPubkeySize]byte
+	VRF     [pqreg.VRFRootSize]byte
+	Leaf    uint32
+	Msg     [pqreg.MessageSize]byte
+	Quorums [][]int
+	Rho     [pqdv.ShareSize]byte
+	HasRho  bool
+	Proof   []byte
+	BLS     [pqreg.BLSPubkeySize]byte
+	Sweep   uint64 // whole ETH
 }
 
 // oneOffShare is a key share with what opening it takes.
@@ -223,8 +205,6 @@ type oneOffLock struct {
 	ForkVersion [4]byte
 	ChainID     uint64
 	NetworkName string
-	// AllowCredsChange lets a deposit binding name withdrawal credentials other than the lock's (unsafeCredsFlag).
-	AllowCredsChange bool
 	// be opens tlxmss signers and combiners; tests replace it.
 	be oneOffBackend
 }
@@ -259,22 +239,11 @@ type pqDepositConfig struct {
 	LockFile     string
 	Keystores    []string
 	PasswordFile string
-	// Message is the kind of one-off that the command builds: deposit (charon alpha pq deposit) or registration
-	// (charon create registration).
-	Message         string
-	WithdrawalAddrs []string
-	CredsPrefix     string
-	ChangeCreds     bool
-	DepositContract string
-	AmountETH       uint64
-	Format          string
-	BLSLockFile     string
-	BLSPubkeys      []string
-	SweepETH        uint64
+	Format       string
+	BLSLockFile  string
+	SweepETH     uint64
 	// Consolidations are the EIP-8483 consolidations of charon create registration: source BLS key → target BLS key.
 	Consolidations   map[string]string
-	ChainID          uint64
-	NetworkName      string
 	ValidatorPubkeys []string
 	ValidatorIdxs    []int
 	JSON             bool
@@ -284,15 +253,14 @@ type pqDepositConfig struct {
 	PartialsDir      string
 	OutputDir        string
 	Offline          bool
-	Ceremony         bool
 	PublishAddress   string
 	PublishTimeout   time.Duration
 	Unsafe           bool
-	// EnableDormant allows the dormant one-off leaves (--enable-dormant-one-offs).
-	EnableDormant bool
 	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --dealer).
 	Dealer bool
-	Log    log.Config
+	// Testnet is the lock's custom test network, if charon does not know it.
+	Testnet eth2util.Network
+	Log     log.Config
 
 	// extra are requests written with the signed ones: charon create registration's consolidations.
 	extra []*regRequest
@@ -319,123 +287,20 @@ func (c pqDepositConfig) withResult() pqDepositConfig {
 	return c
 }
 
-func newPQDepositCmd(cmds ...*cobra.Command) *cobra.Command {
-	root := &cobra.Command{
-		Use:   "deposit",
-		Short: "Sign the EIP-8394 deposit bindings of experimental post-quantum validators (dormant)",
-		Long: `Sign the deposit binding of new post-quantum (threshold leanXMSS) validators at their fixed leaf 1, once per key: the
-EIP-8394 deposit message as ethereum/EIPs#12968 revises it (provisional until it merges).
-
-Dormant: leaf 1 has no consensus consumer yet. At consensus-specs v1.7.3 Izar deposits are unsigned (charon alpha test
-registration --request izar-deposit builds and checks them), so every command here refuses a deposit binding unless
---` + dormantOneOffsFlag + ` is given. The commands still sign the requests of charon create registration (leaf 0). It binds the chain, the
-deposit contract, the key, its VRF root, the withdrawal credentials (the cluster lock's by default) and the sweep
-threshold; the amount is not signed. One signature serves both a direct deposit and a preregistration, which reserves
-the key for this binding for good (no value; anyone may later fund it with the finalize calldata). The output,
-deposits/deposit_data-<timestamp>.json, has one entry per validator with the deposit, preregister and finalize
-calldata. Charon never sends a transaction.
-
-Every command takes a batch: all validators of the lock by default, or --validator-indices or --pubkeys. Entries fail
-one by one (exit 3) unless a safety check fails, which refuses the whole run (exit 2) before anything is signed. No
-command prompts or reads stdin: a missing input fails with an error naming its flag. --json prints one result object.
-
-All shares on one machine: sign --offline --validator-private-keys. Separate cold machines: prepare, sign --offline
---request on each, combine. Through the Obol API: sign --request, then fetch. The transport commands also sign the
-request of charon create registration --prepare. Requires a charon built with the pq build tag. Not for use with real
-funds.
-
-` + exitCodesHelp,
-		Example: `  # Blank keys now, withdrawal addresses later.
-  # 1. Make the keys with no deposit binding: a key ceremony, run by every operator, never signs one.
-  charon create dkg ...; charon dkg --definition-file cluster-definition.json
-  #    Or, for disposable keys, a trusted dealer that makes every operator's directory at once. A dealer sees every
-  #    secret: every command that loads its lock needs --dealer, and refuses it without.
-  charon create cluster --dealer --nodes 4 --threshold 3 --num-validators 2 --network <izar network> --cluster-dir dealt
-  #    v2.0 output carries no one-off records or round 1 (design log 29): the steps below have no v2 input yet.
-
-  # 2. Later, once the withdrawal addresses and the final contract address are known, sign every binding in one batch
-  #    on a cold machine that holds threshold many shares of each key (no network). --withdrawal-addresses takes one
-  #    address for all validators or one per validator in lock order. If the cluster lock already names withdrawal
-  #    addresses, a different one also needs --` + unsafeCredsFlag + ` here (and on every signer and
-  #    combine below). For the dealer's keys of step 1, with the shares of operators 0, 1 and 2:
-  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
-    --validator-private-keys "$(ls dealt/node0/validator_keys/keystore-*.json dealt/node1/validator_keys/keystore-*.json dealt/node2/validator_keys/keystore-*.json | paste -sd, -)" \
-    --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --output-dir out \
-    --json > sign-result.json
-  #    (keys of a key ceremony: drop --dealer and give each operator's pq/cluster-lock.json and keystores).
-  #    Or, with each operator's share on its own cold machine, one bundle per machine. prepare takes each key's rho
-  #    from the one_off_rho.json next to the lock:
-  charon alpha pq deposit prepare --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
-    --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --request request.json
-  #    On the cold machine of each operator i (any threshold many), next to its own lock and shares:
-  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node<i>/cluster-lock.json \
-    --request request.json --partials-dir .
-  charon alpha pq deposit combine --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
-    --request request.json --output-dir out --json     # any order, any machine
-
-  # 3. On an online machine: check each key is unused, then send the calldata with any wallet.
-  charon alpha test registration --request deposit --registration-file out/deposits/deposit_data-*.json \
-    --deposit-contract 0x... --execution-endpoint http://localhost:8545 --json
-  jq -r '.[].preregister_calldata' out/deposits/deposit_data-*.json   # preregister now, finalize when funded`,
-	}
-
-	root.AddCommand(cmds...)
-
-	return root
-}
-
 func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
 	f.StringVar(&c.LockFile, "lock-file", ".charon/cluster-lock.json", "leanXMSS cluster lock (v2.0.0, charon dkg or create cluster --dealer). Each validator's public cache is read from caches/<0xkey>.ssz next to it.")
-	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id of the lock's network; required when charon does not know its fork version.")
-	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
+	bindTestnetFlags(f, &c.Testnet)
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
-	f.BoolVar(&c.EnableDormant, dormantOneOffsFlag, false, dormantOneOffsHelp)
 	bindLogFlags(f, &c.Log)
-}
-
-// checkDormantOneOffs refuses the items of a dormant one-off kind (the deposit binding at leaf 1) unless
-// --enable-dormant-one-offs is given: no consensus consumer reads them at consensus-specs v1.7.3.
-func checkDormantOneOffs(c pqDepositConfig, items []oneOffItem) error {
-	for _, it := range items {
-		var kind dvlayout.OneOffKind
-
-		switch it.Leaf {
-		case dvlayout.DepositBindingLeaf:
-			kind = dvlayout.OneOffDepositBinding
-		case dvlayout.ExitLeaf:
-			kind = dvlayout.OneOffExit
-		default:
-			continue
-		}
-
-		if kind.Dormant() && !c.EnableDormant {
-			return usageErr(errors.Wrap(dvlayout.ErrDormantOneOff, "give --"+dormantOneOffsFlag+" to sign a deposit binding (no consensus consumer yet)", z.U64("leaf", uint64(it.Leaf))))
-		}
-	}
-
-	return nil
 }
 
 // bindPQDepositSelectFlags binds the batch selection of lock validators.
 func bindPQDepositSelectFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
-	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the lock validators to include, comma separated; empty includes every validator of the lock. Per-validator lists such as --withdrawal-addresses follow the selected validators in lock order.")
+	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the lock validators to include, comma separated; empty includes every validator of the lock.")
 	f.StringSliceVar(&c.ValidatorPubkeys, "pubkeys", nil, "leanXMSS public keys of the lock validators to include, instead of --validator-indices.")
-}
-
-func bindPQDepositMessageFlags(cmd *cobra.Command, c *pqDepositConfig) {
-	c.Message = regKindDeposit
-
-	f := cmd.Flags()
-	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the EIP-8394 deposit contract (not fixed yet). It is part of the signed message: a binding to a wrong address burns the key's sign-once leaf.")
-	f.StringSliceVar(&c.WithdrawalAddrs, "withdrawal-addresses", nil, "Withdrawal address, one for all selected validators or one per selected validator in lock order; empty uses the cluster lock's. A different address needs --"+unsafeCredsFlag+". A binding is permanent: never use a placeholder.")
-	f.BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Allow --withdrawal-addresses to differ from the cluster lock's withdrawal addresses. Every signer and combine need it too.")
-	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "", "Withdrawal credentials prefix 0x01 or 0x02; empty uses 0x02 for a compounding cluster, else 0x01.")
-	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH, 0 for none or 32 to 2048. It is signed.")
-	f.Uint64Var(&c.AmountETH, "amount", 32, "Amount in whole ETH of the deposit and finalize calldata. It is not signed: any funder may choose another.")
-	bindLeanXMSSFormatFlag(cmd, c)
 }
 
 func bindLeanXMSSFormatFlag(cmd *cobra.Command, c *pqDepositConfig) {
@@ -450,7 +315,7 @@ func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
-	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: deposits/deposit_data-<timestamp>.json for deposit bindings, pq_registrations/pq_registration_data-<timestamp>.json for registrations, one file per run.")
+	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: pq_registrations/pq_registration_data-<timestamp>.json, one file per run.")
 }
 
 func bindPQDepositAPIFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -469,7 +334,7 @@ func pqDepositRunE(c *pqDepositConfig, command string, runFunc func(context.Cont
 		cfg := *c
 		cfg.result = newCLIResult(command)
 
-		for _, name := range []string{publishAddress.String(), publishTimeout.String(), "ceremony"} {
+		for _, name := range []string{publishAddress.String(), publishTimeout.String()} {
 			if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed {
 				cfg.networkFlags = append(cfg.networkFlags, "--"+name)
 			}
@@ -511,73 +376,31 @@ func newPQDepositSignCmd(runFunc func(context.Context, pqDepositConfig) error) *
 
 	cmd := &cobra.Command{
 		Use:   "sign",
-		Short: "Sign the one-off messages of a batch of validators with local key shares",
-		Long: `Sign a one-off message of each selected post-quantum key.
-- With --offline and no --request (all shares on one machine): signs with the local --validator-private-keys of
-  each selected key (threshold many at least), combines, verifies and writes one output file for the batch. Each
-  share updates its own one-off record. A key with too few local shares fails alone (exit 3).
-- With --offline --request: signs every entry of the request that a local share holds and writes one partial
-  bundle, partial-<operators>.json, after checking it in full against the request and the lock. Combine takes the
-  bundles in any order.
-- With --request and without --offline: posts the bundle to the Obol API, for charon alpha pq deposit fetch.
-- With --ceremony: the synchronous ceremony over the cluster's p2p connections (not implemented yet).
+		Short: "Sign a registration request with this machine's key shares",
+		Long: `Sign every entry of a request from charon create registration --prepare that a local key share holds.
+- With --offline: writes one partial bundle, partial-<operators>.json, after checking it in full against the request
+  and the lock. charon create registration combine takes the bundles in any order.
+- Without --offline: posts the bundle to the Obol API, for charon create registration fetch.
 Every share's one-off record must be next to its keystore, bound to the lock's chain, and not held by a running
 signer. All shares are checked before any signs: one refusal stops the run with nothing signed (exit 2).
---offline refuses the network flags (--publish-address, --publish-timeout, --ceremony).
+--offline refuses the network flags (--publish-address, --publish-timeout).
 
 ` + exitCodesHelp,
-		Example: `  # All shares on one machine: every validator of the lock, to the lock's withdrawal addresses.
-  charon alpha pq deposit sign --offline --deposit-contract 0x... --sweep-threshold 2048 --json
-
-  # A cold machine signs a request from prepare and writes its partial bundle.
-  charon alpha pq deposit sign --offline --request request.json --partials-dir /media/usb --json`,
+		Example: `  # A cold machine signs a request and writes its partial bundle.
+  charon create registration sign --offline --request request.json --partials-dir /media/usb --json`,
 		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, "charon alpha pq deposit sign", runFunc),
+		RunE: pqDepositRunE(&c, "charon create registration sign", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
 	bindPQDepositSelectFlags(cmd, &c)
-	bindPQDepositMessageFlags(cmd, &c)
 	bindPQDepositKeyFlags(cmd, &c)
-	bindPQDepositOutputFlags(cmd, &c)
 	bindPQDepositAPIFlags(cmd, &c)
 
 	f := cmd.Flags()
 	f.BoolVar(&c.Offline, "offline", false, "Sign on this machine without any network access.")
-	f.BoolVar(&c.Ceremony, "ceremony", false, "Sign in a synchronous ceremony with the other operators over the cluster's p2p connections (not implemented yet).")
-	f.StringVar(&c.RequestFile, "request", "", "A request.json written by charon alpha pq deposit prepare or charon create registration --prepare.")
-	f.StringVar(&c.PartialsDir, "partials-dir", ".", "With --offline --request: directory of the partial bundle to write, partial-<operators>.json.")
-
-	return cmd
-}
-
-func newPQDepositPrepareCmd(runFunc func(context.Context, pqDepositConfig) error) *cobra.Command {
-	var c pqDepositConfig
-
-	cmd := &cobra.Command{
-		Use:   "prepare",
-		Short: "Write one request bundle of a batch of validators for signers on separate machines",
-		Long: `Write one request bundle for the batch: its version, chain, lock hash and per validator the key, its fixed leaf,
-the exact binding and message, the quorums, the leaf's round-1 value rho and its commitment proof against the lock's
-cache root, so that a signer needs neither the cache nor a network. It needs no key share. Every signer checks the
-request against the lock. A validator without a round-1 value (--rho-file) or leaf data fails alone (exit 3) and is
-left out of the bundle. The request path must not exist yet.
-
-` + exitCodesHelp,
-		Example: `  # A request for validators 0 to 2, bound to one new withdrawal address.
-  charon alpha pq deposit prepare --validator-indices 0,1,2 --withdrawal-addresses 0x... --` + unsafeCredsFlag + ` \
-    --deposit-contract 0x... --request request.json --json`,
-		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, "charon alpha pq deposit prepare", runFunc),
-	}
-
-	bindPQDepositLockFlags(cmd, &c)
-	bindPQDepositSelectFlags(cmd, &c)
-	bindPQDepositMessageFlags(cmd, &c)
-
-	f := cmd.Flags()
-	f.StringVar(&c.RequestFile, "request", "request.json", "Path of the request bundle to write; it must not exist.")
-	f.StringVar(&c.RhoFile, "rho-file", "", "Precomputed round-1 values of the one-off leaves, {\"<xmss_pubkey>\": {\"<leaf>\": \"<rho>\"}}, each checked against the cache; empty reads the one_off_rho.json of each validator_* directory next to the lock, which the key ceremony and the dealer write. A validator without one is left out.")
+	f.StringVar(&c.RequestFile, "request", "request.json", "The request.json written by charon create registration --prepare.")
+	f.StringVar(&c.PartialsDir, "partials-dir", ".", "With --offline: directory of the partial bundle to write, partial-<operators>.json.")
 
 	return cmd
 }
@@ -596,14 +419,13 @@ a quorum.
 
 ` + exitCodesHelp,
 		Example: `  # Combine whatever partial bundles have arrived; rerun once the missing operators send theirs.
-  charon alpha pq deposit combine --request request.json --partials partial-0.json,partial-2.json,partial-3.json --json`,
+  charon create registration combine --request request.json --partials partial-0.json,partial-2.json,partial-3.json --json`,
 		Args: cobra.NoArgs,
-		RunE: pqDepositRunE(&c, "charon alpha pq deposit combine", runFunc),
+		RunE: pqDepositRunE(&c, "charon create registration combine", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
 	bindPQDepositOutputFlags(cmd, &c)
-	cmd.Flags().BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Accept a deposit binding to withdrawal credentials other than the cluster lock's.")
 
 	f := cmd.Flags()
 	f.StringVar(&c.RequestFile, "request", "request.json", "The request bundle the partials sign.")
@@ -618,19 +440,18 @@ func newPQDepositFetchCmd(runFunc func(context.Context, pqDepositConfig) error) 
 	cmd := &cobra.Command{
 		Use:   "fetch", //nolint:goconst // A command name, as the other fetch commands.
 		Short: "Fetch the partials of a request from the Obol API, combine them and write the output file",
-		Long: `Fetch the partials of a request from the Obol API and combine them as charon alpha pq deposit combine does. Each API
+		Long: `Fetch the partials of a request from the Obol API and combine them as charon create registration combine does. Each API
 request times out after --publish-timeout; an API error exits 4.
 
 ` + exitCodesHelp,
-		Example: `  charon alpha pq deposit fetch --request request.json --json`,
+		Example: `  charon create registration fetch --request request.json --json`,
 		Args:    cobra.NoArgs,
-		RunE:    pqDepositRunE(&c, "charon alpha pq deposit fetch", runFunc),
+		RunE:    pqDepositRunE(&c, "charon create registration fetch", runFunc),
 	}
 
 	bindPQDepositLockFlags(cmd, &c)
 	bindPQDepositOutputFlags(cmd, &c)
 	bindPQDepositAPIFlags(cmd, &c)
-	cmd.Flags().BoolVar(&c.ChangeCreds, unsafeCredsFlag, false, "Accept a deposit binding to withdrawal credentials other than the cluster lock's.")
 
 	cmd.Flags().StringVar(&c.RequestFile, "request", "request.json", "The request bundle the partials sign.")
 
@@ -640,33 +461,11 @@ request times out after --publish-timeout; an API error exits 4.
 // Run functions.
 
 func runPQDepositSign(ctx context.Context, c pqDepositConfig) error {
-	switch {
-	case c.Ceremony && c.Offline:
-		return usageErr(errors.New("--ceremony needs the network: drop --offline, or drop --ceremony to sign on this machine"))
-	case c.Ceremony:
-		return runOneOffCeremony(ctx, c)
-	case c.Offline && len(c.networkFlags) > 0:
+	if c.Offline && len(c.networkFlags) > 0 {
 		return usageErr(errors.New("--offline signs without any network access: drop " + strings.Join(c.networkFlags, ", ")))
-	case c.Offline && c.RequestFile == "":
-		return runOneOffLocal(ctx, c)
-	case c.RequestFile == "":
-		return usageErr(errors.New("sign needs --request (from charon alpha pq deposit prepare), --offline for all shares on this machine, or --ceremony"))
-	default:
-		return runOneOffSignRequest(ctx, c)
 	}
-}
 
-// runOneOffCeremony is the synchronous p2p ceremony (level 2).
-//
-// TODO(pq): follow charon alpha proposer edit (dkg.ProposerConfigEditConfig): all operators run the command at the same
-// time with the same flags; connect to the lock's peers over the relays; agree on the request hash (each node builds
-// the request from its flags and the lock, and refuses a peer with another hash); exchange the round-1 shares of the
-// one-off leaves over the cluster's authenticated connections if the request has no rho; each node runs round 2 for the
-// quorums that hold it, after the same record checks as sign --offline, and broadcasts its partial; every node
-// combines the first complete quorum, verifies and writes the output files. The request and partial formats are the
-// ones of the file transport.
-func runOneOffCeremony(context.Context, pqDepositConfig) error {
-	return usageErr(errors.New("the synchronous one-off ceremony is not implemented yet: use --offline, or prepare, sign --offline --request and combine"))
+	return runOneOffSignRequest(ctx, c)
 }
 
 // selectedValidators returns the lock validators of --validator-indices or --pubkeys, all by default, in lock order.
@@ -739,10 +538,6 @@ func runOneOffLocal(ctx context.Context, c pqDepositConfig) error {
 
 	all, err := checkOneOffRequest(req, lock, false)
 	if err != nil {
-		return err
-	}
-
-	if err := checkDormantOneOffs(c, all); err != nil {
 		return err
 	}
 
@@ -904,10 +699,6 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 		return err
 	}
 
-	if err := checkDormantOneOffs(c, all); err != nil {
-		return err
-	}
-
 	rhos, err := readRhoFiles(c.RhoFile, lock)
 	if err != nil {
 		return usageErr(err)
@@ -942,9 +733,6 @@ func runPQDepositPrepare(ctx context.Context, c pqDepositConfig) error {
 	if len(items) == 0 {
 		return partialErr(len(all), len(all))
 	}
-
-	// TODO(pq): the chain checks of flow spec §6.1, as charon alpha test registration runs them: for a deposit binding,
-	// the key's EIP-8394 registry word must be zero (ELKeyRegistry); for a registration, the beacon reads.
 
 	req = encodeOneOffRequest(req, items)
 	reqHash := oneOffRequestHash(req)
@@ -1291,10 +1079,7 @@ func signedRequest(lock oneOffLock, it oneOffItem, sig []byte) (*regRequest, err
 		XMSSPubkey:     it.XMSS,
 		VRFRoot:        it.VRF,
 		BLSPubkey:      it.BLS,
-		Credentials:    it.Creds,
 		SweepThreshold: it.Sweep,
-		Contract:       it.Contract,
-		AmountGwei:     it.Amount,
 		Format:         pqreg.PinnedFormat,
 		Message:        it.Msg,
 		Signature:      sig,
@@ -1304,21 +1089,7 @@ func signedRequest(lock oneOffLock, it oneOffItem, sig []byte) (*regRequest, err
 
 	var err error
 
-	if it.Kind == regKindRegistration {
-		r.Calldata, err = pqreg.RegistrationCalldata(it.BLS, pqreg.PQData(it.XMSS, it.VRF), it.Sweep, sig)
-	} else {
-		d := r.deposit()
-
-		r.Calldata, err = pqreg.Eip8394DepositCalldata(d, sig)
-		if err == nil {
-			r.PreregisterCalldata, err = pqreg.Eip8394PreregisterCalldata(d, sig)
-		}
-
-		if err == nil {
-			r.FinalizeCalldata, err = pqreg.Eip8394FinalizeCalldata(d)
-		}
-	}
-
+	r.Calldata, err = pqreg.RegistrationCalldata(it.BLS, pqreg.PQData(it.XMSS, it.VRF), it.Sweep, sig)
 	if err != nil {
 		return nil, errors.Wrap(err, "calldata")
 	}
@@ -1338,6 +1109,10 @@ func addExtraEntries(c pqDepositConfig) {
 
 // loadOneOffLock reads and verifies the PQ lock and resolves its chain.
 func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
+	if c.Testnet.IsNonZero() {
+		eth2util.AddTestNetwork(c.Testnet)
+	}
+
 	l, err := pq.ReadLock(c.LockFile, pq.ImportModeOf(c.Dealer))
 	if err != nil {
 		return oneOffLock{}, usageErr(errors.Wrap(err, "read PQ lock: give --lock-file", z.Str("path", c.LockFile)))
@@ -1351,31 +1126,20 @@ func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
 
 	copy(lock.ForkVersion[:], l.Definition.ForkVersion)
 
-	lock.ChainID, lock.NetworkName = c.ChainID, c.NetworkName
-	lock.AllowCredsChange = c.ChangeCreds
-
 	if c.Format != "" {
 		if _, err := pqreg.ParseFormat(c.Format); err != nil {
 			return oneOffLock{}, usageErr(err)
 		}
 	}
 
-	if id, err := eth2util.ForkVersionToChainID(l.Definition.ForkVersion); err == nil {
-		if c.ChainID != 0 && c.ChainID != id {
-			return oneOffLock{}, usageErr(errors.New("--chain-id differs from the lock's network", z.U64("chain_id", c.ChainID), z.U64("network_chain_id", id)))
-		}
-
-		name, _ := eth2util.ForkVersionToNetwork(l.Definition.ForkVersion)
-		if c.NetworkName != "" && c.NetworkName != name {
-			return oneOffLock{}, usageErr(errors.New("--network-name differs from the lock's network", z.Str("network", name)))
-		}
-
-		lock.ChainID, lock.NetworkName = id, name
+	// ReadLock needs a network that charon knows: the keys' plan derives from it.
+	lock.ChainID, err = eth2util.ForkVersionToChainID(l.Definition.ForkVersion)
+	if err != nil {
+		return oneOffLock{}, err
 	}
 
-	if lock.ChainID == 0 || lock.NetworkName == "" {
-		return oneOffLock{}, usageErr(errors.New("charon does not know the lock's network: give --chain-id and --network-name",
-			z.Str("fork_version", hx(lock.ForkVersion[:]))))
+	if lock.NetworkName, err = eth2util.ForkVersionToNetwork(l.Definition.ForkVersion); err != nil {
+		return oneOffLock{}, err
 	}
 
 	if c.result != nil {
@@ -1409,10 +1173,6 @@ func loadOneOffRequest(c pqDepositConfig) (oneOffLock, oneOffRequest, []oneOffIt
 		return oneOffLock{}, oneOffRequest{}, nil, safetyErr(codeRequestMismatch, err)
 	}
 
-	if err := checkDormantOneOffs(c, items); err != nil {
-		return oneOffLock{}, oneOffRequest{}, nil, err
-	}
-
 	// Signers, combiners and the request hash use the canonical encoding.
 	return lock, encodeOneOffRequest(req, items), items, nil
 }
@@ -1431,38 +1191,17 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 		return oneOffRequest{}, errors.New("no validator to sign for")
 	}
 
-	var bls []string
-
-	switch c.Message {
-	case regKindDeposit:
-		if len(c.WithdrawalAddrs) > 1 && len(c.WithdrawalAddrs) != len(lockIdxs) {
-			return oneOffRequest{}, usageErr(errors.New("--withdrawal-addresses needs one address for all selected validators or one per selected validator",
-				z.Int("addresses", len(c.WithdrawalAddrs)), z.Int("validators", len(lockIdxs))))
-		}
-
-		if c.DepositContract == "" {
-			return oneOffRequest{}, usageErr(errors.New("a deposit binding needs --deposit-contract: the EIP-8394 contract address is signed and not fixed yet"))
-		}
-	case regKindRegistration:
-		var err error
-		if bls, err = blsPubkeysFor(c, lock, lockIdxs); err != nil {
-			return oneOffRequest{}, err
-		}
-	default:
-		return oneOffRequest{}, errors.New("unknown one-off message, expected deposit or registration", z.Str("message", c.Message))
-	}
-
-	prefix := c.CredsPrefix
-	if prefix == "" {
-		prefix = "0x01"
-		if lock.Definition.Compounding {
-			prefix = "0x02"
-		}
-	}
-
-	for n, i := range lockIdxs {
+	for _, i := range lockIdxs {
 		v := lock.Validators[i]
-		e := oneOffEntry{MessageType: c.Message, XMSSPubkey: v.XMSSPubKey, VRFRoot: v.VRFRoot}
+		sweep := c.SweepETH
+		e := oneOffEntry{
+			MessageType: regKindRegistration, XMSSPubkey: v.XMSSPubKey, VRFRoot: v.VRFRoot,
+			Leaf: dvlayout.PoPLeaf, BLSPubkey: c.blsByIdx[i], SweepThreshold: &sweep,
+		}
+
+		if e.BLSPubkey == "" {
+			return oneOffRequest{}, errors.New("validator has no BLS key to register", z.Int("index", i))
+		}
 
 		pin, err := v.Pin()
 		if err != nil {
@@ -1471,47 +1210,6 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 
 		for _, set := range pqdv.AllQuorums(pin.Operators, pin.Threshold) {
 			e.Quorums = append(e.Quorums, pqdv.Members(set))
-		}
-
-		if c.Message == regKindDeposit {
-			addr := lockWithdrawalAddress(lock, i)
-
-			switch {
-			case len(c.WithdrawalAddrs) == 1:
-				addr = c.WithdrawalAddrs[0]
-			case len(c.WithdrawalAddrs) > 1:
-				addr = c.WithdrawalAddrs[n]
-			case addr == "":
-				return oneOffRequest{}, usageErr(errors.New("the cluster lock has no withdrawal address for the validator: give --withdrawal-addresses", z.Int("index", i)))
-			default: // The lock's address.
-			}
-
-			var a [20]byte
-			if err := setHex(a[:], addr); err != nil {
-				return oneOffRequest{}, usageErr(errors.Wrap(err, "--withdrawal-addresses"))
-			}
-
-			p, err := strconv.ParseUint(strings.TrimPrefix(prefix, "0x"), 16, 8)
-			if err != nil {
-				return oneOffRequest{}, usageErr(errors.Wrap(err, "--withdrawal-credentials-prefix"))
-			}
-
-			creds, err := pqreg.ExecutionCredentials(byte(p), a)
-			if err != nil {
-				return oneOffRequest{}, err
-			}
-
-			sweep := c.SweepETH
-			e.Leaf = dvlayout.DepositBindingLeaf
-			e.WithdrawalCredentials = hx(creds[:])
-			e.DepositContract = c.DepositContract
-			e.AmountGwei = c.AmountETH * pqreg.GweiPerETH
-			e.SweepThreshold = &sweep
-		} else {
-			sweep := c.SweepETH
-			e.Leaf = dvlayout.PoPLeaf
-			e.BLSPubkey = bls[n]
-			e.SweepThreshold = &sweep
 		}
 
 		req.Entries = append(req.Entries, e)
@@ -1526,51 +1224,10 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 	return encodeOneOffRequest(req, items), nil
 }
 
-// lockWithdrawalAddress returns the withdrawal address of a lock validator, empty if the lock has none.
-func lockWithdrawalAddress(lock oneOffLock, lockIdx int) string {
-	addrs := lock.Definition.ValidatorAddresses
-	if lockIdx >= len(addrs) {
-		return ""
-	}
-
-	var a [20]byte
-	if err := setHex(a[:], addrs[lockIdx].WithdrawalAddress); err != nil || a == [20]byte{} {
-		return ""
-	}
-
-	return addrs[lockIdx].WithdrawalAddress
-}
-
-// blsPubkeysFor returns the BLS public keys of the lock validators: from --bls-public-keys, or from the v1 lock of the
-// same cluster definition.
-func blsPubkeysFor(c pqDepositConfig, lock oneOffLock, lockIdxs []int) ([]string, error) {
-	if c.blsByIdx != nil {
-		out := make([]string, 0, len(lockIdxs))
-
-		for _, i := range lockIdxs {
-			key, ok := c.blsByIdx[i]
-			if !ok {
-				return nil, errors.New("validator consolidates: it has no registration to sign", z.Int("index", i))
-			}
-
-			out = append(out, key)
-		}
-
-		return out, nil
-	}
-
-	if len(c.BLSPubkeys) > 0 {
-		if len(c.BLSPubkeys) != len(lockIdxs) {
-			return nil, errors.New("--bls-public-keys needs one key per validator", z.Int("keys", len(c.BLSPubkeys)), z.Int("validators", len(lockIdxs)))
-		}
-
-		return c.BLSPubkeys, nil
-	}
-
-	if c.BLSLockFile == "" {
-		return nil, usageErr(errors.New("a registration needs the BLS keys: --bls-lock-file or --bls-public-keys"))
-	}
-
+// blsLockPubkeys returns the BLS public keys of the v1 lock of --bls-lock-file, paired with the PQ lock's validators
+// by order. Nothing else links the two locks: it checks only that they have as many validators and that no BLS key
+// repeats.
+func blsLockPubkeys(c pqDepositConfig, lock oneOffLock) ([]string, error) {
 	b, err := os.ReadFile(c.BLSLockFile)
 	if err != nil {
 		return nil, usageErr(errors.Wrap(err, "read BLS lock: give --bls-lock-file"))
@@ -1585,18 +1242,22 @@ func blsPubkeysFor(c pqDepositConfig, lock oneOffLock, lockIdxs []int) ([]string
 		return nil, errors.Wrap(err, "BLS lock hashes")
 	}
 
-	if !bytes.Equal(bl.DefinitionHash, lock.Definition.DefinitionHash) {
-		return nil, errors.New("the BLS lock is of another cluster definition than the PQ lock")
+	if len(bl.Validators) != len(lock.Validators) {
+		return nil, usageErr(errors.New("the BLS lock and the leanXMSS lock have different numbers of validators: they pair by order",
+			z.Int("bls", len(bl.Validators)), z.Int("leanxmss", len(lock.Validators))))
 	}
 
-	var out []string
+	out := make([]string, 0, len(bl.Validators))
+	seen := make(map[string]bool)
 
-	for _, i := range lockIdxs {
-		if i >= len(bl.Validators) {
-			return nil, errors.New("validator not in the BLS lock", z.Int("index", i))
+	for i, v := range bl.Validators {
+		key := hx(v.PubKey)
+		if len(v.PubKey) != pqreg.BLSPubkeySize || seen[key] {
+			return nil, errors.New("BLS lock validator key invalid or repeated", z.Int("index", i), z.Str("bls_pubkey", key))
 		}
 
-		out = append(out, hx(bl.Validators[i].PubKey))
+		seen[key] = true
+		out = append(out, key)
 	}
 
 	return out, nil
@@ -1668,51 +1329,6 @@ func checkOneOffEntry(e oneOffEntry, lock oneOffLock, needRho bool) (oneOffItem,
 	}
 
 	switch e.MessageType {
-	case regKindDeposit:
-		if e.Leaf != dvlayout.DepositBindingLeaf {
-			return oneOffItem{}, errors.New("a deposit binding signs at leaf 1 only: a re-bind is not supported", z.U64("leaf", uint64(e.Leaf)))
-		}
-
-		if err := setHex(it.Creds[:], e.WithdrawalCredentials); err != nil {
-			return oneOffItem{}, errors.Wrap(err, "withdrawal_credentials")
-		}
-
-		if it.Creds[0] != 0x01 && it.Creds[0] != 0x02 {
-			return oneOffItem{}, errors.New("withdrawal credentials need the prefix 0x01 or 0x02")
-		}
-
-		if isZeroBytes(it.Creds[12:]) {
-			return oneOffItem{}, safetyErr(codeZeroAddress, errors.New("refusing to bind a key to the zero address: a binding is permanent"))
-		}
-
-		if addr := lockWithdrawalAddress(lock, it.LockIdx); addr != "" && !hexEqual(addr, hx(it.Creds[12:])) && !lock.AllowCredsChange {
-			return oneOffItem{}, safetyErr(codeCredsMismatch, errors.New("deposit binding to another withdrawal address than the cluster lock's: refused without --"+unsafeCredsFlag,
-				z.Str("lock_address", addr), z.Str("address", hx(it.Creds[12:]))))
-		}
-
-		if err := setHex(it.Contract[:], e.DepositContract); err != nil {
-			return oneOffItem{}, errors.Wrap(err, "deposit_contract")
-		}
-
-		if e.SweepThreshold == nil {
-			return oneOffItem{}, errors.New("deposit binding without sweep_threshold")
-		}
-
-		it.Sweep, it.Amount = *e.SweepThreshold, e.AmountGwei
-
-		d := pqreg.Eip8394Deposit{XMSSPubkey: it.XMSS, VRFMaterial: it.VRF, Credentials: it.Creds, SweepThresholdGwei: it.Sweep * pqreg.GweiPerETH, AmountGwei: it.Amount}
-		if err := d.Check(); err != nil {
-			return oneOffItem{}, err
-		}
-
-		if it.Amount == 0 {
-			return oneOffItem{}, errors.New("deposit binding without amount_gwei")
-		}
-
-		it.Msg, err = pqreg.Eip8394Message(new(big.Int).SetUint64(lock.ChainID), it.Contract, d)
-		if err != nil {
-			return oneOffItem{}, err
-		}
 	case regKindRegistration:
 		if e.Leaf != dvlayout.PoPLeaf {
 			return oneOffItem{}, errors.New("a registration proof of possession signs at leaf 0 only", z.U64("leaf", uint64(e.Leaf)))
@@ -1824,11 +1440,7 @@ func encodeOneOffRequest(req oneOffRequest, items []oneOffItem) oneOffRequest {
 		sweep := it.Sweep
 		e.SweepThreshold = &sweep
 
-		if it.Kind == regKindDeposit {
-			e.WithdrawalCredentials, e.DepositContract, e.AmountGwei = hx(it.Creds[:]), hx(it.Contract[:]), it.Amount
-		} else {
-			e.BLSPubkey = hx(it.BLS[:])
-		}
+		e.BLSPubkey = hx(it.BLS[:])
 
 		if it.HasRho {
 			e.Rho = hx(it.Rho[:])
@@ -1856,12 +1468,8 @@ func oneOffRequestHash(req oneOffRequest) string {
 	return hx(sum[:])
 }
 
-func oneOffDutyCode(kind string) pqdv.DutyCode {
-	if kind == regKindRegistration {
-		return pqdv.DutyProofOfPossession
-	}
-
-	return pqdv.DutyPreregistration // The leaf-1 binding: now the EIP-8394 deposit message.
+func oneOffDutyCode(string) pqdv.DutyCode {
+	return pqdv.DutyProofOfPossession
 }
 
 // localQuorums returns the quorums of the key's operators whose shares are all local, in the canonical order.
@@ -2016,7 +1624,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 
 		s.Password = bytes.TrimRight(pass, "\r\n")
 
-		if cache := pq.CacheFileOfKeystore(path, ks.Pubkey); fileExists(cache) {
+		if cache := pq.CacheFileOfKeystore(path, lock.Validators[s.LockIdx].XMSSPubKey); fileExists(cache) {
 			s.Cache = cache
 		}
 
@@ -2097,10 +1705,6 @@ func checkOneOffRecords(ctx context.Context, s oneOffShare, items []oneOffItem, 
 		prev, signed := sc.Signed[strconv.FormatUint(uint64(it.Leaf), 10)]
 		if !signed || hexEqual(prev, hx(it.Msg[:])) {
 			continue
-		}
-
-		if it.Leaf == dvlayout.DepositBindingLeaf {
-			return false, safetyErr(codeBindingConflict, errors.New("the share already signed another deposit binding at leaf 1: a re-bind is not supported", z.Str("signed_root", prev)))
 		}
 
 		return false, safetyErr(codeBindingConflict, errors.New("the share already signed another message at this one-off leaf", z.U64("leaf", uint64(it.Leaf)), z.Str("signed_root", prev)))

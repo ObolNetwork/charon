@@ -350,8 +350,6 @@ func izarRegistrationTest(name string) func(context.Context, *testRegistrationCo
 		return skipped("no signature or sender check on chain")
 	case "ELSimulate":
 		return izarELSimulateTest
-	case "ELKeyRegistry":
-		return skipped("EIP-8394 only")
 	case "CLValidator":
 		return izarCLValidatorTest
 	case "CLRegistrationState":

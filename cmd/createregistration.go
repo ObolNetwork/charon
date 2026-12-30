@@ -17,12 +17,13 @@ import (
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
-// charon create registration: the EIP-8483 PQ registration of an existing BLS cluster. Each registering validator's
-// PQ key signs the migration proof of possession at its fixed leaf 0, over the one-off engine of charon alpha pq
-// deposit; a consolidating validator gets an entry with no signature. The output is ethstaker-deposit-cli's
+// charon create registration: the EIP-8483 registration of an existing BLS cluster's validators with the leanXMSS keys
+// of a v2 lock, paired by validator order. Each registering validator's key signs the proof of possession at its fixed
+// leaf 0; a consolidating validator gets an entry with no signature. Its subcommands sign, combine and fetch carry a
+// --prepare request across separate machines. The output is ethstaker-deposit-cli's
 // pq_registrations/pq_registration_data-<timestamp>.json, which the validators' withdrawal addresses send.
 
-func newCreateRegistrationCmd(runFunc func(context.Context, pqDepositConfig) error) *cobra.Command {
+func newCreateRegistrationCmd(runFunc func(context.Context, pqDepositConfig) error, subcmds ...*cobra.Command) *cobra.Command {
 	var (
 		c              pqDepositConfig
 		consolidations []string
@@ -30,16 +31,17 @@ func newCreateRegistrationCmd(runFunc func(context.Context, pqDepositConfig) err
 
 	cmd := &cobra.Command{
 		Use:   "registration",
-		Short: "Create the experimental EIP-8483 post-quantum registration of an existing BLS cluster",
-		Long: `Create the EIP-8483 post-quantum registration of the validators of an existing BLS cluster, for its withdrawal
-addresses to send: each validator's post-quantum (threshold leanXMSS) key, from the leanXMSS lock of charon dkg,
-signs the migration proof of possession over (chain id, BLS key, PQ key) at its fixed leaf 0, a canonical message that
-is safe to sign again. A validator listed in --consolidations gets a consolidation entry into its target instead,
+		Short: "Create the experimental EIP-8483 Izar registration of an existing BLS cluster",
+		Long: `Create the EIP-8483 registration of the validators of an existing BLS cluster, for its withdrawal addresses to
+send. The validators of the v1 BLS lock (--bls-lock-file) pair with those of the leanXMSS lock of charon dkg
+(--lock-file) by order: the locks need as many validators, and nothing else links them. Each validator's threshold
+leanXMSS key signs the proof of possession over (chain id, BLS key, leanXMSS key) at its fixed leaf 0, a canonical
+message that is safe to sign again; pq_data is the leanXMSS key and its VRF root. A validator listed in --consolidations gets a consolidation entry into its target instead,
 with no signature and no leaf used. It writes pq_registrations/pq_registration_data-<timestamp>.json in
 ethstaker-deposit-cli's schema.
 All shares on one machine: --validator-private-keys with at least threshold shares of each key. Separate cold
-machines: --prepare writes request.json (and the consolidations file at once); sign it with charon alpha pq deposit
-sign --offline --request on each machine and combine it with charon alpha pq deposit combine.
+machines: --prepare writes request.json (and the consolidations file at once); sign it with charon create registration
+sign --offline on each machine and combine the partials with charon create registration combine.
 It takes every validator of the lock by default, or --validator-indices or --pubkeys, and writes one file for the
 batch. A key with too few local shares fails alone (exit 3); a record refusal stops the run before anything signs
 (exit 2). It never prompts.
@@ -53,8 +55,8 @@ real funds.
 
   # Cold machines: write the request, sign it on each machine, combine.
   charon create registration --bls-lock-file .charon/cluster-lock.json --prepare request.json
-  charon alpha pq deposit sign --offline --request request.json
-  charon alpha pq deposit combine --request request.json`,
+  charon create registration sign --offline --request request.json
+  charon create registration combine --request request.json --partials partial-0.json,partial-1.json,partial-2.json`,
 		Args: cobra.NoArgs,
 		RunE: pqDepositRunE(&c, "charon create registration", func(ctx context.Context, cfg pqDepositConfig) error {
 			var err error
@@ -73,12 +75,13 @@ real funds.
 	bindLeanXMSSFormatFlag(cmd, &c)
 
 	f := cmd.Flags()
-	f.StringVar(&c.BLSLockFile, "bls-lock-file", ".charon/cluster-lock.json", "The v1 cluster lock of the BLS validators that the PQ keys register for, by validator index; it must be of the PQ lock's cluster definition.")
-	f.StringSliceVar(&c.BLSPubkeys, "bls-public-keys", nil, "BLS public keys, one per PQ lock validator in lock order, instead of --bls-lock-file.")
+	f.StringVar(&c.BLSLockFile, "bls-lock-file", ".charon/cluster-lock.json", "The v1 cluster lock of the BLS validators to register, paired with the leanXMSS lock's validators by order: the locks need as many validators.")
 	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH, 0 for none or 32 to 2048 (EIP-8148). The proof of possession does not sign it.")
 	f.StringSliceVar(&consolidations, "consolidations", nil, "Consolidations instead of registrations, <source BLS key>=<target BLS key>, comma separated. A source must be a validator of the cluster; its target must register its own PQ key.")
 	f.StringVar(&c.RequestFile, "prepare", "", "Write the request of the registrations to this path for signers on separate machines, instead of signing with local shares.")
-	f.StringVar(&c.RhoFile, "rho-file", "", "With --prepare: precomputed round-1 values of the one-off leaves, as charon alpha pq deposit prepare takes them.")
+	f.StringVar(&c.RhoFile, "rho-file", "", "With --prepare: precomputed round-1 values of leaf 0, {\"<xmss_pubkey>\": {\"0\": \"<rho>\"}}, each checked against the cache; empty reads the one_off_rho.json files next to the keystores, which the key ceremony and the dealer write.")
+
+	cmd.AddCommand(subcmds...)
 
 	return cmd
 }
@@ -119,7 +122,6 @@ func parseConsolidations(pairs []string) (map[string]string, error) {
 // and writes the consolidations.
 func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
 	c = c.withResult()
-	c.Message = regKindRegistration
 
 	lock, err := loadOneOffLock(c)
 	if err != nil {
@@ -131,7 +133,7 @@ func runCreateRegistration(ctx context.Context, c pqDepositConfig) error {
 		all = append(all, i)
 	}
 
-	bls, err := blsPubkeysFor(c, lock, all)
+	bls, err := blsLockPubkeys(c, lock)
 	if err != nil {
 		return err
 	}

@@ -56,7 +56,11 @@ func New() *cobra.Command {
 			newCreateDKGCmd(runCreateDKG),
 			newCreateEnrCmd(runCreateEnrCmd),
 			newCreateClusterCmd(runCreateCluster),
-			newCreateRegistrationCmd(runCreateRegistration),
+			newCreateRegistrationCmd(runCreateRegistration,
+				newPQDepositSignCmd(runPQDepositSign),
+				newPQDepositCombineCmd(runPQDepositCombine),
+				newPQDepositFetchCmd(runPQDepositFetch),
+			),
 		),
 		newCombineCmd(newCombineFunc),
 		newEditCmd(editCmds()...),
@@ -75,12 +79,6 @@ func New() *cobra.Command {
 			),
 			newPQCmd(
 				newPQTestCmd(pq.RunCheck),
-				newPQDepositCmd(
-					newPQDepositSignCmd(runPQDepositSign),
-					newPQDepositFetchCmd(runPQDepositFetch),
-					newPQDepositPrepareCmd(runPQDepositPrepare),
-					newPQDepositCombineCmd(runPQDepositCombine),
-				),
 			),
 			newTestCmd(
 				newTestAllCmd(runTestAll),

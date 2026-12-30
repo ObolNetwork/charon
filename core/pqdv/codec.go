@@ -34,8 +34,7 @@ const DutyAttestation DutyCode = 1
 
 // The codes of the one-offs, signed outside the VC path at their fixed leaves (flow spec §4.0, §6.6). They have no QBFT
 // rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). The flow spec reserves 7 and 8;
-// 9 for the proof of possession is provisional. 8 is now the deposit binding (EIP-8394-rev), and 7 and 8 are
-// dormant at consensus-specs v1.7.3.
+// 9 for the proof of possession is provisional. Nothing signs 7 or 8.
 const (
 	DutyExit              DutyCode = 7
 	DutyPreregistration   DutyCode = 8

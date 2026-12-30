@@ -105,6 +105,7 @@ func TestKeyPlan(t *testing.T) {
 	unscheduled.ForkVersion = testNetworkNoIzarForT(t)
 	_, ok := NetworkAnchor(unscheduled.ForkVersion)
 	require.False(t, ok)
+
 	_, unscheduledRanges, err := KeyPlan(unscheduled)
 	require.NoError(t, err)
 	require.Equal(t, ranges, unscheduledRanges)

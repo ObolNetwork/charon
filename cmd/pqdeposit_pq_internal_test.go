@@ -7,18 +7,63 @@ package cmd
 import (
 	"encoding/json"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/eth2util/dvlayout"
-	"github.com/obolnetwork/charon/testutil"
+	"github.com/obolnetwork/charon/dkg/pq"
 )
+
+// newDealtFixture deals one 3-of-4 leanXMSS key with its VRF tree as charon create cluster --dealer does: every
+// operator's data dir has the v2 lock, the cache, the keystore and its one-off record and round-1 value of leaf 0.
+func newDealtFixture(t *testing.T) oneOffFixture {
+	t.Helper()
+
+	f := oneOffFixture{root: t.TempDir(), n: 1, dealer: true}
+
+	v1, keys, bls, blsLock := newOneOffV1(t, f.root, 1)
+	f.bls, f.blsLock = bls, blsLock
+
+	def := pq.V2DefinitionForT(t, v1.Definition, 4, true)
+
+	var dirs []string
+	for op := range 4 {
+		dirs = append(dirs, f.dataDir(op))
+	}
+
+	conf := pq.Config{Log: log.DefaultConfig(), TestConfig: pq.TestConfig{FastKDF: true}}
+
+	lock, err := pq.Deal(t.Context(), conf, def, dirs, keys)
+	require.NoError(t, err)
+
+	for _, v := range lock.Validators {
+		require.NotEmpty(t, v.VRFRoot)
+		f.keys = append(f.keys, v.XMSSPubKey)
+	}
+
+	return f
+}
+
+// clone copies the fixture's files, for another machine with the same key.
+func (f oneOffFixture) clone(t *testing.T) oneOffFixture {
+	t.Helper()
+
+	c := f
+	c.root = t.TempDir()
+	require.NoError(t, os.CopyFS(c.root, os.DirFS(f.root)))
+	c.blsLock = filepath.Join(c.root, filepath.Base(f.blsLock))
+
+	return c
+}
 
 // readOneOffOutput returns the only output file under dir/sub.
 func readOneOffOutput(t *testing.T, dir, sub string) []byte {
@@ -35,183 +80,51 @@ func readOneOffOutput(t *testing.T, dir, sub string) []byte {
 }
 
 // localConfig is the all-shares-on-one-machine config with operators ops.
-func (f pqDepFixture) localConfig(t *testing.T, ops ...int) pqDepositConfig {
+func (f oneOffFixture) localConfig(t *testing.T, ops ...int) pqDepositConfig {
 	t.Helper()
 
 	cfg := f.config(t, 0)
-	cfg.Offline = true
 	cfg.Keystores = nil
 
 	for _, op := range ops {
-		cfg.Keystores = append(cfg.Keystores, f.keystore(op))
+		cfg.Keystores = append(cfg.Keystores, f.keystore(op, 0))
 	}
 
 	return cfg
 }
 
-// rhoFile computes the round-1 value of the vector key at leaf from the shares of operators 0, 1 and 2 with scratch
-// records, as the key ceremony is to precompute it, and writes it as a --rho-file.
-func (f pqDepFixture) rhoFile(t *testing.T, kind string, leaf uint32) string {
+// prepare writes the registration request into dir with the dealer's round-1 values, as charon create registration
+// --prepare does.
+func (f oneOffFixture) prepare(t *testing.T, dir string) string {
 	t.Helper()
 
-	lock := f.lock(t)
-
-	shares, err := loadOneOffShares(f.localConfig(t, 0, 1, 2), lock)
-	require.NoError(t, err)
-
-	quorum := []int{0, 1, 2}
-	ctxt := pqdv.Round1Context(shares[0].XMSS, oneOffDutyCode(kind), uint64(leaf), 0)
-
-	var round1 [][pqdv.ShareSize]byte
-
-	for _, s := range shares {
-		s.Records = filepath.Join(t.TempDir(), "r")
-		signer, err := openOneOffSigner(s, true)
-		require.NoError(t, err)
-
-		share, err := signer.Round1(leaf, quorum, ctxt)
-		require.NoError(t, err)
-		signer.Close()
-
-		round1 = append(round1, share)
-	}
-
-	comb, err := openOneOffCombiner(shares[0].Pin, shares[0].Cache)
-	require.NoError(t, err)
-
-	defer comb.Close()
-
-	rho, err := comb.CombineRound1(leaf, quorum, round1)
-	require.NoError(t, err)
-
-	path := filepath.Join(t.TempDir(), "one_off_rho.json")
-	b, err := json.Marshal(map[string]map[string]string{hx(shares[0].XMSS[:]): {strconv.FormatUint(uint64(leaf), 10): hx(rho[:])}})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, b, 0o600))
-
-	return path
-}
-
-// prepare writes the request of cfg's message with the precomputed round-1 value into dir.
-func (f pqDepFixture) prepare(t *testing.T, cfg pqDepositConfig, dir string) string {
-	t.Helper()
-
-	leaf := dvlayout.DepositBindingLeaf
-	if cfg.Message == regKindRegistration {
-		leaf = dvlayout.PoPLeaf
-	}
-
+	cfg := f.config(t, 0)
 	cfg.RequestFile = filepath.Join(dir, "request.json")
-	cfg.RhoFile = f.rhoFile(t, cfg.Message, leaf)
-
-	if cfg.Message == regKindRegistration {
-		require.NoError(t, runCreateRegistration(t.Context(), cfg)) // charon create registration --prepare.
-	} else {
-		require.NoError(t, runPQDepositPrepare(t.Context(), cfg))
-	}
+	require.NoError(t, runCreateRegistration(t.Context(), cfg))
 
 	return cfg.RequestFile
 }
 
-// signRequest signs the request with operator op's share, its records fresh on first use.
-func (f pqDepFixture) signRequest(t *testing.T, op int, request, partials string, api pqOneOffAPI) error {
+// signRequest signs the request with operator op's share.
+func (f oneOffFixture) signRequest(t *testing.T, op int, request, partials string, api pqOneOffAPI) error {
 	t.Helper()
 
 	cfg := f.config(t, op)
 	cfg.RequestFile = request
 	cfg.PartialsDir = partials
 	cfg.Offline = api == nil
-	cfg.Unsafe = !dirExists(f.records(op)) // A share that never signed has no records yet: see the PR's open questions.
 	cfg.newAPI = func(string, time.Duration) (pqOneOffAPI, error) { return api, nil }
 
 	return runPQDepositSign(t.Context(), cfg)
 }
 
-func dirExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// TestOneOffLocalRegistrationVector signs the EIP-8483 proof of possession of the vector key with three shares on one
-// machine. The output is the committed vector that ethstaker-deposit-cli and the sys-asm#62 contract accept, so the
-// one-off round-1 context changes nothing in the signature. A second sign from the records is identical; another BLS
-// key is another message at leaf 0 and is refused.
-func TestOneOffLocalRegistrationVector(t *testing.T) {
-	skipOneOffV2(t)
-
-	f := newPQDepFixture(t)
-
-	cfg := f.localConfig(t, 0, 1, 2)
-	cfg.BLSPubkeys, cfg.SweepETH = []string{regVectorBLSHex}, 0 // The vector's sweep threshold.
-	cfg.Unsafe = true                                           // A key that never signed: no records yet.
-	require.NoError(t, runCreateRegistration(t.Context(), cfg))
-
-	first := readOneOffOutput(t, cfg.OutputDir, "pq_registrations")
-
-	var entries []regEntry
-	require.NoError(t, json.Unmarshal(first, &entries))
-	require.Len(t, entries, 1)
-
-	entries[0].CharonVersion = ""
-	testutil.RequireGoldenJSON(t, entries, testutil.WithFilename("pqregistration/vector.json"))
-
-	for op := range 3 {
-		require.FileExists(t, filepath.Join(f.records(op), oneOffRecordFile))
-		require.FileExists(t, filepath.Join(f.records(op), oneOffSidecarFile))
-	}
-
-	// From the records, without the override: the same file.
-	cfg.Unsafe = false
-	cfg.OutputDir = t.TempDir()
-	require.NoError(t, runCreateRegistration(t.Context(), cfg))
-	require.Equal(t, first, readOneOffOutput(t, cfg.OutputDir, "pq_registrations"))
-
-	// All four shares: every share signs and records, the output is the same.
-	all := f.localConfig(t, 0, 1, 2, 3)
-	all.BLSPubkeys, all.SweepETH, all.Unsafe = cfg.BLSPubkeys, 0, true // Operator 3 has no records yet.
-	require.NoError(t, runCreateRegistration(t.Context(), all))
-	require.Equal(t, first, readOneOffOutput(t, all.OutputDir, "pq_registrations"))
-
-	sc, ok, err := readOneOffSidecar(f.records(3))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Contains(t, sc.Signed, "0")
-
-	// Another BLS key: another message at leaf 0.
-	cfg.OutputDir = t.TempDir()
-	cfg.BLSPubkeys = []string{"0x" + "8" + regVectorBLSHex[3:]}
-	require.ErrorContains(t, runCreateRegistration(t.Context(), cfg), "already signed another message at this one-off leaf")
-	requireNoOutput(t, cfg.OutputDir)
-}
-
-// TestOneOffLevelsByteIdentical signs the same EIP-8394 deposit binding three ways, on separate copies of the key: all shares
-// on one machine (operators 0, 1, 2); files between cold machines (operators 1, 2, 3, signer-only without the cache,
-// so another quorum); and through the Obol API (operators 0, 1, 2). The output files are byte for byte the same.
-func TestOneOffLevelsByteIdentical(t *testing.T) {
-	skipOneOffV2(t)
-
-	// Level 1: all shares on one machine.
-	fa := newPQDepFixture(t)
-	cfgA := fa.localConfig(t, 0, 1, 2)
-	cfgA.Unsafe = true
-	require.NoError(t, runPQDepositSign(t.Context(), cfgA))
-
-	local := readOneOffOutput(t, cfgA.OutputDir, "deposits")
-
-	var entries []depositEntry
-	require.NoError(t, json.Unmarshal(local, &entries))
-	require.Len(t, entries, 1)
-	require.Equal(t, "0x02"+zeros(22)+"000000000000000000000000000000000000dead", entries[0].WithdrawalCredentials, "the lock's address")
-	require.Equal(t, uint64(32_000_000_000), entries[0].Amount)
-	require.Equal(t, uint64(2048_000_000_000), entries[0].SweepThreshold)
-
-	// charon alpha test registration accepts the file: the signature verifies over the EIP-8394 message and the
-	// three calls decode to the binding.
-	files, err := filepath.Glob(filepath.Join(cfgA.OutputDir, "deposits", "*.json"))
-	require.NoError(t, err)
+// checkRegistrationFile runs charon alpha test registration's offline checks on a registrations file: the signature
+// verifies over the proof of possession and the calldata is the registration's.
+func checkRegistrationFile(t *testing.T, path string) {
+	t.Helper()
 
 	checkCfg := testRegistrationConfig{
-		Quiet: true, Timeout: time.Minute, Request: regKindDeposit, CheckFile: files[0],
+		Quiet: true, Timeout: time.Minute, Request: regKindRegistration, CheckFile: path,
 		TestCases: []string{"KeyMaterial", "ChainID", "Signature", "SignatureVerify", "Calldata", "RegistrationFile"},
 	}
 	res, err := runTestRegistration(t.Context(), io.Discard, checkCfg)
@@ -221,11 +134,95 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 		r := findResult(t, res, name)
 		require.Equal(t, testVerdictOk, r.Verdict, "%s: %v", name, r.Error)
 	}
+}
+
+// writeOtherBLSLock writes the BLS lock of another cluster of one validator: another BLS key at leaf 0.
+func writeOtherBLSLock(t *testing.T) string {
+	t.Helper()
+
+	other, _, _ := cluster.NewForT(t, 1, 3, 4, 9, rand.New(rand.NewSource(9)))
+	b, err := json.Marshal(other)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "cluster-lock.json")
+	require.NoError(t, os.WriteFile(path, b, 0o600))
+
+	return path
+}
+
+// TestOneOffLocalRegistration signs the EIP-8483 proof of possession of a dealt key with three shares on one machine,
+// from the dealer's one-off records. The signature verifies, pq_data is the key and its VRF root, and a second sign is
+// identical. Another BLS key is another message at leaf 0 and is refused.
+func TestOneOffLocalRegistration(t *testing.T) {
+	f := newDealtFixture(t)
+
+	cfg := f.localConfig(t, 0, 1, 2)
+	require.NoError(t, runCreateRegistration(t.Context(), cfg))
+
+	first := readOneOffOutput(t, cfg.OutputDir, "pq_registrations")
+
+	var entries []regEntry
+	require.NoError(t, json.Unmarshal(first, &entries))
+	require.Len(t, entries, 1)
+	require.Equal(t, f.bls[0], entries[0].BLSPubkey)
+	require.Equal(t, f.keys[0], entries[0].XMSSPubkey)
+	require.Equal(t, f.lock(t).Validators[0].VRFRoot, entries[0].VRFRoot)
+	require.Equal(t, entries[0].XMSSPubkey+strings.TrimPrefix(entries[0].VRFRoot, "0x"), entries[0].PQData)
+
+	files, err := filepath.Glob(filepath.Join(cfg.OutputDir, "pq_registrations", "*.json"))
+	require.NoError(t, err)
+	checkRegistrationFile(t, files[0])
+
+	for op := range 3 {
+		require.FileExists(t, filepath.Join(f.records(op, 0), oneOffRecordFile))
+		require.FileExists(t, filepath.Join(f.records(op, 0), oneOffSidecarFile))
+	}
+
+	// From the records again: the same file.
+	cfg.OutputDir = t.TempDir()
+	require.NoError(t, runCreateRegistration(t.Context(), cfg))
+	require.Equal(t, first, readOneOffOutput(t, cfg.OutputDir, "pq_registrations"))
+
+	// All four shares: every share signs and records, the output is the same.
+	all := f.localConfig(t, 0, 1, 2, 3)
+	require.NoError(t, runCreateRegistration(t.Context(), all))
+	require.Equal(t, first, readOneOffOutput(t, all.OutputDir, "pq_registrations"))
+
+	sc, ok, err := readOneOffSidecar(f.records(3, 0))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, sc.Signed, "0")
+
+	// Another BLS key: another message at leaf 0.
+	cfg.OutputDir = t.TempDir()
+	cfg.BLSLockFile = writeOtherBLSLock(t)
+	err = runCreateRegistration(t.Context(), cfg)
+	require.ErrorContains(t, err, "already signed another message at this one-off leaf")
+	require.Equal(t, codeBindingConflict, errorCode(err))
+	requireNoOutput(t, cfg.OutputDir)
+}
+
+// TestOneOffLevelsByteIdentical signs the same registration three ways, on separate copies of the key: all shares on
+// one machine (operators 0, 1, 2); files between cold machines (operators 1, 2, 3, signer-only without the cache, so
+// another quorum); and through the Obol API (operators 0, 1, 2). The output files are byte for byte the same.
+func TestOneOffLevelsByteIdentical(t *testing.T) {
+	dealt := newDealtFixture(t)
+
+	// Level 1: all shares on one machine.
+	fa := dealt.clone(t)
+	cfgA := fa.localConfig(t, 0, 1, 2)
+	require.NoError(t, runCreateRegistration(t.Context(), cfgA))
+
+	local := readOneOffOutput(t, cfgA.OutputDir, "pq_registrations")
+
+	files, err := filepath.Glob(filepath.Join(cfgA.OutputDir, "pq_registrations", "*.json"))
+	require.NoError(t, err)
+	checkRegistrationFile(t, files[0])
 
 	// Level 3, files.
-	fb := newPQDepFixture(t)
+	fb := dealt.clone(t)
 	exchange := t.TempDir()
-	request := fb.prepare(t, fb.config(t, 0), exchange)
+	request := fb.prepare(t, exchange)
 
 	var req oneOffRequest
 
@@ -236,7 +233,7 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 	require.NotEmpty(t, req.Entries[0].CommitmentProof)
 
 	for op := 1; op <= 3; op++ {
-		require.NoError(t, os.Remove(filepath.Join(fb.valDir(op), "cache.ssz"))) // Cold machines without the cache.
+		require.NoError(t, os.Remove(fb.cache(op, 0))) // Cold machines without the cache.
 		require.NoError(t, fb.signRequest(t, op, request, exchange, nil))
 		require.FileExists(t, filepath.Join(exchange, "partial-"+strconv.Itoa(op)+".json"))
 	}
@@ -244,36 +241,15 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 	combine := fb.config(t, 0)
 	combine.RequestFile = request
 	require.NoError(t, runPQDepositCombine(t.Context(), combine))
-	require.Equal(t, local, readOneOffOutput(t, combine.OutputDir, "deposits"))
+	require.Equal(t, local, readOneOffOutput(t, combine.OutputDir, "pq_registrations"))
 
-	// A re-sign of the same request from the records is allowed, without the override.
+	// A re-sign of the same request from the records is allowed.
 	require.NoError(t, fb.signRequest(t, 1, request, t.TempDir(), nil))
 
-	// The registration through files, signer-only, gives the committed vector too.
-	fd := newPQDepFixture(t)
-	reg := fd.config(t, 0)
-	reg.Message, reg.BLSPubkeys, reg.SweepETH = regKindRegistration, []string{regVectorBLSHex}, 0
-	regExchange := t.TempDir()
-	regRequest := fd.prepare(t, reg, regExchange)
-
-	for op := 1; op <= 3; op++ {
-		require.NoError(t, os.Remove(filepath.Join(fd.valDir(op), "cache.ssz")))
-		require.NoError(t, fd.signRequest(t, op, regRequest, regExchange, nil))
-	}
-
-	regCombine := fd.config(t, 0)
-	regCombine.RequestFile = regRequest
-	require.NoError(t, runPQDepositCombine(t.Context(), regCombine))
-
-	var regEntries []regEntry
-	require.NoError(t, json.Unmarshal(readOneOffOutput(t, regCombine.OutputDir, "pq_registrations"), &regEntries))
-	regEntries[0].CharonVersion = ""
-	testutil.RequireGoldenJSON(t, regEntries, testutil.WithFilename("pqregistration/vector.json"))
-
 	// Level 3, Obol API.
-	fc := newPQDepFixture(t)
+	fc := dealt.clone(t)
 	api := new(fakeOneOffAPI)
-	request = fc.prepare(t, fc.config(t, 0), t.TempDir())
+	request = fc.prepare(t, t.TempDir())
 
 	for op := range 3 {
 		require.NoError(t, fc.signRequest(t, op, request, "", api))
@@ -283,32 +259,34 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 	fetch.RequestFile = request
 	fetch.newAPI = func(string, time.Duration) (pqOneOffAPI, error) { return api, nil }
 	require.NoError(t, runPQDepositFetch(t.Context(), fetch))
-	require.Equal(t, local, readOneOffOutput(t, fetch.OutputDir, "deposits"))
+	require.Equal(t, local, readOneOffOutput(t, fetch.OutputDir, "pq_registrations"))
 }
 
 // TestOneOffRecordRefusals refuses to sign without a one-off record, with one bound to another chain, with records
-// held by a running signer, and a second preregistration binding; none writes output.
+// held by a running signer, and another message at leaf 0; none writes output.
 func TestOneOffRecordRefusals(t *testing.T) {
-	skipOneOffV2(t)
-
-	f := newPQDepFixture(t)
+	f := newDealtFixture(t)
 	cfg := f.localConfig(t, 0, 1, 2)
 
 	// No records: refused without the override.
-	err := runPQDepositSign(t.Context(), cfg)
+	for op := range 3 {
+		require.NoError(t, os.RemoveAll(f.records(op, 0)))
+	}
+
+	err := runCreateRegistration(t.Context(), cfg)
 	require.ErrorContains(t, err, "no one-off record next to the key share")
 	require.Equal(t, exitSafety, ExitCode(err))
 	require.Equal(t, codeNoRecord, errorCode(err))
-	require.NoDirExists(t, f.records(0))
+	require.NoDirExists(t, f.records(0, 0))
 	requireNoOutput(t, cfg.OutputDir)
 
 	cfg.Unsafe = true
-	require.NoError(t, runPQDepositSign(t.Context(), cfg))
+	require.NoError(t, runCreateRegistration(t.Context(), cfg))
 
 	cfg.Unsafe = false
 
 	// A sidecar bound to another chain.
-	sidecar := filepath.Join(f.records(1), oneOffSidecarFile)
+	sidecar := filepath.Join(f.records(1, 0), oneOffSidecarFile)
 	orig, err := os.ReadFile(sidecar)
 	require.NoError(t, err)
 
@@ -320,20 +298,20 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	require.NoError(t, os.WriteFile(sidecar, b, 0o600))
 
 	cfg.OutputDir = t.TempDir()
-	err = runPQDepositSign(t.Context(), cfg)
+	err = runCreateRegistration(t.Context(), cfg)
 	require.ErrorContains(t, err, "bound to another key, operator or chain")
 	require.Equal(t, exitSafety, ExitCode(err))
 	requireNoOutput(t, cfg.OutputDir)
 	require.NoError(t, os.WriteFile(sidecar, orig, 0o600))
 
 	// A record of another operator in the share's place.
-	rec0 := filepath.Join(f.records(0), oneOffRecordFile)
+	rec0 := filepath.Join(f.records(0, 0), oneOffRecordFile)
 	rec0Orig, err := os.ReadFile(rec0)
 	require.NoError(t, err)
-	rec1, err := os.ReadFile(filepath.Join(f.records(1), oneOffRecordFile))
+	rec1, err := os.ReadFile(filepath.Join(f.records(1, 0), oneOffRecordFile))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(rec0, rec1, 0o600))
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "one-off record is of another operator")
+	require.ErrorContains(t, runCreateRegistration(t.Context(), cfg), "one-off record is of another operator")
 	require.NoError(t, os.WriteFile(rec0, rec0Orig, 0o600))
 
 	// Records held by a running signer: not even the override lifts it.
@@ -346,37 +324,26 @@ func TestOneOffRecordRefusals(t *testing.T) {
 	held := cfg
 	held.Unsafe = true
 	held.OutputDir = t.TempDir()
-	err = runPQDepositSign(t.Context(), held)
+	err = runCreateRegistration(t.Context(), held)
 	require.ErrorContains(t, err, "a running signer holds")
 	require.Equal(t, codeRecordsHeld, errorCode(err))
 	requireNoOutput(t, held.OutputDir)
 	running.Close()
 
-	// Another binding at leaf 1: refused by the lock's withdrawal address, then by the sidecar, and by the tlxmss leaf
-	// records under the override.
+	// Another BLS key at leaf 0: refused by the sidecar, and by the tlxmss leaf records under the override.
 	cfg.OutputDir = t.TempDir()
-	cfg.WithdrawalAddrs = []string{"0x000000000000000000000000000000000000bEEF"}
-	err = runPQDepositSign(t.Context(), cfg)
-	require.ErrorContains(t, err, "--unsafe-change-withdrawal-credentials")
-	require.Equal(t, codeCredsMismatch, errorCode(err))
+	cfg.BLSLockFile = writeOtherBLSLock(t)
+	err = runCreateRegistration(t.Context(), cfg)
+	require.ErrorContains(t, err, "already signed another message at this one-off leaf")
+	require.Equal(t, codeBindingConflict, errorCode(err))
 	require.Equal(t, exitSafety, ExitCode(err))
 
-	cfg.ChangeCreds = true
-	err = runPQDepositSign(t.Context(), cfg)
-	require.ErrorContains(t, err, "re-bind is not supported")
-	require.Equal(t, codeBindingConflict, errorCode(err))
-
-	// Another contract address is another message too.
-	cfg.ChangeCreds, cfg.WithdrawalAddrs = false, nil
-	cfg.DepositContract = "0x0000000000000000000000000000000000008395"
-	require.ErrorContains(t, runPQDepositSign(t.Context(), cfg), "re-bind is not supported")
-
 	for op := range 3 {
-		require.NoError(t, os.Remove(filepath.Join(f.records(op), oneOffSidecarFile)))
+		require.NoError(t, os.Remove(filepath.Join(f.records(op, 0), oneOffSidecarFile)))
 	}
 
 	cfg.Unsafe = true
-	err = runPQDepositSign(t.Context(), cfg)
+	err = runCreateRegistration(t.Context(), cfg)
 	require.ErrorIs(t, err, pqdv.ErrRefused)
 	require.Equal(t, exitSafety, ExitCode(err))
 	requireNoOutput(t, cfg.OutputDir)
@@ -385,11 +352,9 @@ func TestOneOffRecordRefusals(t *testing.T) {
 // TestOneOffTamperedRequest refuses a request with a wrong round-1 value or commitment proof before anything is signed
 // or recorded, and combine refuses partials of another request and an incomplete quorum.
 func TestOneOffTamperedRequest(t *testing.T) {
-	skipOneOffV2(t)
-
-	f := newPQDepFixture(t)
+	f := newDealtFixture(t)
 	exchange := t.TempDir()
-	request := f.prepare(t, f.config(t, 0), exchange)
+	request := f.prepare(t, exchange)
 
 	b, err := os.ReadFile(request)
 	require.NoError(t, err)
@@ -421,7 +386,7 @@ func TestOneOffTamperedRequest(t *testing.T) {
 	}
 
 	// A wrong rho, with the cache (operator 1) and signer-only (operator 2).
-	require.NoError(t, os.Remove(filepath.Join(f.valDir(2), "cache.ssz")))
+	require.NoError(t, os.Remove(f.cache(2, 0)))
 
 	badRho := write(func(r *oneOffRequest) { r.Entries[0].Rho = flip(r.Entries[0].Rho) })
 	badProof := write(func(r *oneOffRequest) { r.Entries[0].CommitmentProof = flip(r.Entries[0].CommitmentProof) })
@@ -430,14 +395,14 @@ func TestOneOffTamperedRequest(t *testing.T) {
 		partials := t.TempDir()
 		require.ErrorContains(t, f.signRequest(t, op, badRho, partials, nil), "does not match its commitment")
 		require.NoFileExists(t, filepath.Join(partials, "partial-"+strconv.Itoa(op)+".json"))
-		sc, ok, err := readOneOffSidecar(f.records(op))
+		sc, ok, err := readOneOffSidecar(f.records(op, 0))
 		require.NoError(t, err)
 		require.True(t, ok)
-		require.Empty(t, sc.Signed) // Bound at provisioning; nothing signed.
+		require.Empty(t, sc.Signed) // Bound by the dealer; nothing signed.
 	}
 
-	// The records are provisioned now: a second wrong rho leaves the one-off record byte for byte as it was.
-	rec := filepath.Join(f.records(1), oneOffRecordFile)
+	// A second wrong rho leaves the one-off record byte for byte as it was.
+	rec := filepath.Join(f.records(1, 0), oneOffRecordFile)
 	before, err := os.ReadFile(rec)
 	require.NoError(t, err)
 	require.ErrorContains(t, f.signRequest(t, 1, badRho, t.TempDir(), nil), "does not match its commitment")
@@ -496,23 +461,20 @@ func TestOneOffTamperedRequest(t *testing.T) {
 // TestOneOffBundlesAnyOrderPQ signs the request on three of four cold machines in another order than the operators',
 // combines the bundles through the CLI in yet another order, and checks the output with charon alpha test registration.
 func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
-	skipOneOffV2(t)
-
-	f := newPQDepFixture(t)
+	f := newDealtFixture(t)
 	exchange := t.TempDir()
-	request := f.prepare(t, f.config(t, 0), exchange)
+	request := f.prepare(t, exchange)
 
 	for _, op := range []int{3, 1, 0} {
-		require.NoError(t, os.Remove(filepath.Join(f.valDir(op), "cache.ssz"))) // Cold machines without the cache.
+		require.NoError(t, os.Remove(f.cache(op, 0))) // Cold machines without the cache.
 		require.NoError(t, f.signRequest(t, op, request, exchange, nil))
 	}
 
 	out := t.TempDir()
 	partial := func(op int) string { return filepath.Join(exchange, "partial-"+strconv.Itoa(op)+".json") }
 
-	stdout, code, err := runCLI(t, "alpha", "pq", "deposit", "combine", "--enable-dormant-one-offs", "--json", "--lock-file", f.lockPath(2),
-		"--chain-id", strconv.Itoa(pqDepChainID), "--network-name", "devnet", "--request", request, "--output-dir", out,
-		"--partials", partial(1)+","+partial(3)+","+partial(0))
+	stdout, code, err := runCLI(t, f.subArgs(2, "combine", "--request", request, "--output-dir", out,
+		"--partials", partial(1)+","+partial(3)+","+partial(0))...)
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)
 
@@ -521,7 +483,7 @@ func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
 	require.Equal(t, []int{0, 1, 3}, res.Entries[0].OperatorsSigned)
 	require.Len(t, res.Files, 1)
 
-	stdout, code, err = runCLI(t, "alpha", "test", "registration", "--json", "--request", "deposit",
+	stdout, code, err = runCLI(t, "alpha", "test", "registration", "--json", "--request", "registration",
 		"--registration-file", res.Files[0].Path, "--test-cases", "KeyMaterial,ChainID,Signature,SignatureVerify,Calldata,RegistrationFile")
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)

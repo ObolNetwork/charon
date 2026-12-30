@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,55 +182,27 @@ func TestRegistrationJSONAndExitCodes(t *testing.T) {
 
 // TestRegistrationBatchFromLocks makes one request per lock validator by default, or per --validator-indices.
 func TestRegistrationBatchFromLocks(t *testing.T) {
-	skipOneOffV2(t)
+	f := newFakeBatch(t, 3)
 
-	e := loadRegVector(t)
-	dir := t.TempDir()
+	var v1 cluster.Lock
 
-	lock, _, _ := cluster.NewForT(t, 3, 3, 4, 1, rand.New(rand.NewSource(1)))
-	b, err := json.Marshal(lock)
+	b, err := os.ReadFile(f.blsLock)
 	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &v1))
 
-	lockFile := filepath.Join(dir, "cluster-lock.json")
-	require.NoError(t, os.WriteFile(lockFile, b, 0o600))
+	chainID := f.lock(t).ChainID
 
-	ks, err := os.ReadFile(filepath.Join(regTestDir, "keystore-0-pbkdf2.json"))
-	require.NoError(t, err)
-
-	var keystore struct {
-		Leaves []map[string]uint32 `json:"leaves"`
-		Cache  struct {
-			SHA256       string `json:"sha256"`
-			HashTreeRoot string `json:"hash_tree_root"`
-		} `json:"cache"`
-	}
-	require.NoError(t, json.Unmarshal(ks, &keystore))
-
-	var vals []map[string]any
-	for _, x := range []string{e.XMSSPubkey, "0x" + strings.Repeat("11", 40), "0x" + strings.Repeat("22", 40)} {
-		vals = append(vals, map[string]any{
-			"scheme": "leanxmss-threshold-prawns-v0", "t": 3, "n": 4, "xmss_pubkey": x, "vrf_root": e.VRFRoot,
-			"leaves": keystore.Leaves, "cache_sha256": keystore.Cache.SHA256, "cache_root": keystore.Cache.HashTreeRoot,
-		})
-	}
-
-	b, err = json.Marshal(map[string]any{"distributed_validators": vals})
-	require.NoError(t, err)
-
-	pqLockFile := filepath.Join(dir, "pq-cluster-lock.json")
-	require.NoError(t, os.WriteFile(pqLockFile, b, 0o600))
-
-	cfg := testRegistrationConfig{Request: regKindRegistration, LockFile: lockFile, PQLockFile: pqLockFile, ChainID: 31337}
+	cfg := testRegistrationConfig{Request: regKindRegistration, LockFile: f.blsLock, PQLockFile: f.lockPath(0), ChainID: chainID}
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
 	require.Len(t, cfg.requests, 3)
 
 	for i, r := range cfg.requests {
 		require.NoError(t, r.loadErr)
-		require.Equal(t, lock.Validators[i].PubKey, r.BLSPubkey[:])
-		require.Equal(t, mustHex(t, vals[i]["xmss_pubkey"].(string)), r.XMSSPubkey[:])
+		require.Equal(t, v1.Validators[i].PubKey, r.BLSPubkey[:])
+		require.Equal(t, mustHex(t, f.keys[i]), r.XMSSPubkey[:])
 	}
 
-	cfg = testRegistrationConfig{Request: regKindRegistration, LockFile: lockFile, PQLockFile: pqLockFile, ChainID: 31337, ValidatorIdxs: []int{2, 0}}
+	cfg = testRegistrationConfig{Request: regKindRegistration, LockFile: f.blsLock, PQLockFile: f.lockPath(0), ChainID: chainID, ValidatorIdxs: []int{2, 0}}
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
 	require.Len(t, cfg.requests, 2)
 	require.Equal(t, "0", cfg.requests[0].LockIdx, "in lock order")

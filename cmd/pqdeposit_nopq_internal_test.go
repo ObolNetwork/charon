@@ -14,15 +14,13 @@ import (
 
 // TestOneOffUnsupported refuses to sign without the pq build tag, before touching any record.
 func TestOneOffUnsupported(t *testing.T) {
-	skipOneOffV2(t)
-
-	f := newPQDepFixture(t)
+	f := newFakeBatch(t, 1)
 
 	cfg := f.config(t, 0)
-	cfg.Offline = true
-	cfg.Keystores = []string{f.keystore(0), f.keystore(1), f.keystore(2)}
+	cfg.Keystores = []string{f.keystore(0, 0), f.keystore(1, 0), f.keystore(2, 0)}
+	cfg.Unsafe = true
 
-	err := runPQDepositSign(t.Context(), cfg)
+	err := runCreateRegistration(t.Context(), cfg)
 	require.ErrorIs(t, err, pqdv.ErrUnsupported)
-	require.NoDirExists(t, f.records(0))
+	require.NoDirExists(t, f.records(0, 0))
 }
