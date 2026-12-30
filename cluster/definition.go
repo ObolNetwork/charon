@@ -147,6 +147,12 @@ func NewDefinition(name string, numVals int, threshold int, feeRecipientAddresse
 		return Definition{}, errors.New("target gas limit not set", z.Str("version", def.Version))
 	}
 
+	if IsV2(def.Version) {
+		if err := verifyDefinitionV2(def); err != nil {
+			return Definition{}, err
+		}
+	}
+
 	return def.SetDefinitionHashes()
 }
 
@@ -207,6 +213,15 @@ type Definition struct {
 	// BuilderURLs are the URLs of the cluster's initial builders (v1.12 only), the proposer config holds the current ones.
 	BuilderURLs []string `config_hash:"15" definition_hash:"15" json:"builders" ssz:"List[ByteList[2048],32]"`
 
+	// Scheme is the signature scheme of every validator of a v2 cluster ("leanxmss"); empty before v2.
+	Scheme string `json:"scheme,omitempty" ssz:"ByteList[32]"`
+
+	// Layout is the leaf layout, with its version, of a v2 cluster's keys ("orbit-v0"); empty before v2.
+	Layout string `json:"layout,omitempty" ssz:"ByteList[32]"`
+
+	// LifetimeEpochs is the length of a v2 cluster's keys' attestation window, in epochs; zero before v2.
+	LifetimeEpochs uint64 `json:"lifetime_epochs,omitempty" ssz:"uint64"`
+
 	// ConfigHash uniquely identifies a cluster definition excluding operator ENRs and signatures.
 	ConfigHash []byte `config_hash:"-" definition_hash:"16" json:"config_hash" ssz:"Bytes32"`
 
@@ -239,6 +254,11 @@ func (d Definition) NodeIdx(pID peer.ID) (NodeIdx, error) {
 func (d Definition) VerifySignatures(eth1 eth1wrap.EthClientRunner) error {
 	// Skip signature verification for definition versions earlier than v1.3 since there are no EIP712 signatures before v1.3.0.
 	if !supportEIP712Sigs(d.Version) && !eip712SigsPresent(d.Operators) {
+		return nil
+	}
+
+	// A v2 definition made by `charon create cluster` is unsigned, possibly on a network without an EIP-712 chain ID.
+	if IsV2(d.Version) && !eip712SigsPresent(d.Operators) && len(d.Creator.ConfigSignature) == 0 {
 		return nil
 	}
 
@@ -367,7 +387,7 @@ func validateSignatureLength(version string, sig []byte, fieldName string) error
 
 	// Variable-length (Safe multisig) signatures are only represented from the v1.11 schema; earlier
 	// versions hash via fixed Bytes65 and must therefore be exactly one 65-byte signature.
-	if !isAnyVersion(version, v1_11, v1_12) {
+	if !isAnyVersion(version, v1_11, v1_12) && !IsV2(version) {
 		if len(sig) != sszLenK1Sig {
 			return errors.New("signature must be 65 bytes",
 				z.Str("field", fieldName),
@@ -521,6 +541,8 @@ func (d Definition) MarshalJSON() ([]byte, error) {
 		return marshalDefinitionV1x9(d2)
 	case isAnyVersion(d2.Version, v1_10, v1_11, v1_12):
 		return marshalDefinitionV1x10to12(d2)
+	case IsV2(d2.Version):
+		return marshalDefinitionV2(d2)
 	default:
 		return nil, errors.New("unsupported version")
 	}
@@ -533,7 +555,7 @@ func (d *Definition) UnmarshalJSON(data []byte) error {
 	}{}
 	if err := json.Unmarshal(data, &version); err != nil {
 		return errors.Wrap(err, "unmarshal version")
-	} else if !supportedVersions[version.Version] {
+	} else if !knownVersion(version.Version) {
 		return errors.New("unsupported definition version",
 			z.Str("version", version.Version),
 			z.Any("supported", supportedVersions),
@@ -578,6 +600,11 @@ func (d *Definition) UnmarshalJSON(data []byte) error {
 		}
 	case isAnyVersion(version.Version, v1_10, v1_11, v1_12):
 		def, err = unmarshalDefinitionV1x10to12(data)
+		if err != nil {
+			return err
+		}
+	case IsV2(version.Version):
+		def, err = unmarshalDefinitionV2(data)
 		if err != nil {
 			return err
 		}
@@ -702,6 +729,12 @@ func checkAddressLength(addr string, field string) error {
 func (d Definition) VerifyHashes() error {
 	if err := verifyDefinitionFieldLengths(d); err != nil {
 		return err
+	}
+
+	if IsV2(d.Version) {
+		if err := verifyDefinitionV2(d); err != nil {
+			return err
+		}
 	}
 
 	configHash, err := hashDefinition(d, true)

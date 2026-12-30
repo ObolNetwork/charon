@@ -28,6 +28,16 @@ type DistValidator struct {
 
 	// BuilderRegistration is the pre-generated signed validator builder registration.
 	BuilderRegistration BuilderRegistration `json:"builder_registration" lock_hash:"3" ssz:"Composite"`
+
+	// CacheRoot is the SSZ hash_tree_root of a v2 (leanXMSS) validator's public cache, which every operator
+	// validated in full at key generation; commitment proofs check against it. Empty before v2.
+	CacheRoot []byte `json:"cache_root,omitempty" ssz:"Bytes32"`
+
+	// CacheSHA256 is the SHA-256 of a v2 validator's public cache file. Empty before v2.
+	CacheSHA256 []byte `json:"cache_sha256,omitempty" ssz:"Bytes32"`
+
+	// CacheSize is the size in bytes of a v2 validator's public cache file. Zero before v2.
+	CacheSize uint64 `json:"cache_size,omitempty" ssz:"uint64"`
 }
 
 // PublicKey returns the validator BLS group public key.

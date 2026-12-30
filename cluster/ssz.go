@@ -29,6 +29,9 @@ const (
 	sszLenHash           = 32
 	sszLenWithdrawCreds  = 32
 	sszLenPubKey         = 48
+	sszLenXMSSPubKey     = 40
+	sszMaxScheme         = 32
+	sszMaxLayout         = 32
 )
 
 // getDefinitionHashFunc returns the function to hash a definition based on the provided version.
@@ -48,6 +51,8 @@ func getDefinitionHashFunc(version string) (func(Definition, sszutils.HashWalker
 		return hashDefinitionV1x10, nil
 	case isAnyVersion(version, v1_11, v1_12):
 		return hashDefinitionV1x11to12, nil
+	case IsV2(version):
+		return hashDefinitionV2, nil
 	default:
 		return nil, errors.New("unknown version", z.Str("version", version))
 	}
@@ -514,6 +519,51 @@ func hashDefinitionV1x10(d Definition, hh sszutils.HashWalker, configOnly bool) 
 func hashDefinitionV1x11to12(d Definition, hh sszutils.HashWalker, configOnly bool) error {
 	indx := hh.Index()
 
+	if err := hashDefinitionFields0to10(d, hh, configOnly); err != nil {
+		return err
+	}
+
+	// Field (11) 'DepositAmounts' uint64[256]
+	var amounts64 []uint64
+	for _, amount := range d.DepositAmounts {
+		amounts64 = append(amounts64, uint64(amount))
+	}
+
+	hh.PutUint64Array(amounts64, sszMaxDepositAmounts)
+
+	// Field (12) 'ConsensusProtocol' ByteList[256]
+	if err := putByteList(hh, []byte(d.ConsensusProtocol), sszMaxName, "consensus_protocol"); err != nil {
+		return err
+	}
+
+	// Field (13) 'TargetGasLimit' uint64
+	hh.PutUint64(uint64(d.TargetGasLimit))
+
+	// Field (14) 'Compounding' bool
+	hh.PutBool(d.Compounding)
+
+	// Field (15) 'Builders' List[ByteList[2048], 32] of the builder URLs (v1.12 only)
+	if SupportBuilders(d.Version) {
+		if err := hashBuilders(d, hh); err != nil {
+			return err
+		}
+	}
+
+	// Field (last) 'ConfigHash' Bytes32 (only for full definition hash)
+	if !configOnly {
+		if err := putBytesRaw(hh, d.ConfigHash, sszLenHash, "config_hash"); err != nil {
+			return err
+		}
+	}
+
+	hh.Merkleize(indx)
+
+	return nil
+}
+
+// hashDefinitionFields0to10 hashes the definition fields that v1.11, v1.12 and v2 share, in order: UUID to the
+// validator addresses (fee recipient and withdrawal address, the execution address in v2).
+func hashDefinitionFields0to10(d Definition, hh sszutils.HashWalker, configOnly bool) error {
 	// Field (0) 'UUID' ByteList[64]
 	if err := putByteList(hh, []byte(d.UUID), sszMaxUUID, "uuid"); err != nil {
 		return err
@@ -629,42 +679,64 @@ func hashDefinitionV1x11to12(d Definition, hh sszutils.HashWalker, configOnly bo
 		hh.MerkleizeWithMixin(subIndx, num, sszMaxValidators)
 	}
 
-	// Field (11) 'DepositAmounts' uint64[256]
-	var amounts64 []uint64
-	for _, amount := range d.DepositAmounts {
-		amounts64 = append(amounts64, uint64(amount))
+	return nil
+}
+
+// hashBuilders hashes the builder URLs as List[ByteList[2048], 32].
+func hashBuilders(d Definition, hh sszutils.HashWalker) error {
+	subIndx := hh.Index()
+
+	num := uint64(len(d.BuilderURLs))
+	if num > sszMaxBuilders {
+		return errors.New("incorrect list size", z.Str("field", "builders"))
 	}
 
-	hh.PutUint64Array(amounts64, sszMaxDepositAmounts)
+	for _, u := range d.BuilderURLs {
+		if err := putByteList(hh, []byte(u), core.MaxBuilderURLSize, "builder_url"); err != nil {
+			return err
+		}
+	}
 
-	// Field (12) 'ConsensusProtocol' ByteList[256]
+	hh.MerkleizeWithMixin(subIndx, num, sszMaxBuilders)
+
+	return nil
+}
+
+// hashDefinitionV2 hashes a v2 (leanXMSS) definition: v1.12's fields 0 to 10, then the consensus protocol, the
+// target gas limit, the builders, the scheme, the layout and the keys' lifetime. v2 has no deposit amounts and no
+// compounding flag.
+func hashDefinitionV2(d Definition, hh sszutils.HashWalker, configOnly bool) error {
+	indx := hh.Index()
+
+	if err := hashDefinitionFields0to10(d, hh, configOnly); err != nil {
+		return err
+	}
+
+	// Field (11) 'ConsensusProtocol' ByteList[256]
 	if err := putByteList(hh, []byte(d.ConsensusProtocol), sszMaxName, "consensus_protocol"); err != nil {
 		return err
 	}
 
-	// Field (13) 'TargetGasLimit' uint64
+	// Field (12) 'TargetGasLimit' uint64
 	hh.PutUint64(uint64(d.TargetGasLimit))
 
-	// Field (14) 'Compounding' bool
-	hh.PutBool(d.Compounding)
-
-	// Field (15) 'Builders' List[ByteList[2048], 32] of the builder URLs (v1.12 only)
-	if SupportBuilders(d.Version) {
-		subIndx := hh.Index()
-
-		num := uint64(len(d.BuilderURLs))
-		if num > sszMaxBuilders {
-			return errors.New("incorrect list size", z.Str("field", "builders"))
-		}
-
-		for _, u := range d.BuilderURLs {
-			if err := putByteList(hh, []byte(u), core.MaxBuilderURLSize, "builder_url"); err != nil {
-				return err
-			}
-		}
-
-		hh.MerkleizeWithMixin(subIndx, num, sszMaxBuilders)
+	// Field (13) 'Builders' List[ByteList[2048], 32]
+	if err := hashBuilders(d, hh); err != nil {
+		return err
 	}
+
+	// Field (14) 'Scheme' ByteList[32]
+	if err := putByteList(hh, []byte(d.Scheme), sszMaxScheme, "scheme"); err != nil {
+		return err
+	}
+
+	// Field (15) 'Layout' ByteList[32]
+	if err := putByteList(hh, []byte(d.Layout), sszMaxLayout, "layout"); err != nil {
+		return err
+	}
+
+	// Field (16) 'LifetimeEpochs' uint64
+	hh.PutUint64(d.LifetimeEpochs)
 
 	// Field (last) 'ConfigHash' Bytes32 (only for full definition hash)
 	if !configOnly {
@@ -678,12 +750,40 @@ func hashDefinitionV1x11to12(d Definition, hh sszutils.HashWalker, configOnly bo
 	return nil
 }
 
+// hashValidatorV2 hashes a v2 validator: its 40-byte leanXMSS group key and its public cache's root, SHA-256
+// and size.
+func hashValidatorV2(v DistValidator, hh sszutils.HashWalker, _ string) error {
+	indx := hh.Index()
+
+	// Field (0) 'PubKey' Bytes40
+	if err := putBytesN(hh, v.PubKey, sszLenXMSSPubKey, "public_key"); err != nil {
+		return err
+	}
+
+	// Field (1) 'CacheRoot' Bytes32
+	if err := putBytesN(hh, v.CacheRoot, sszLenHash, "cache_root"); err != nil {
+		return err
+	}
+
+	// Field (2) 'CacheSHA256' Bytes32
+	if err := putBytesN(hh, v.CacheSHA256, sszLenHash, "cache_sha256"); err != nil {
+		return err
+	}
+
+	// Field (3) 'CacheSize' uint64
+	hh.PutUint64(v.CacheSize)
+
+	hh.Merkleize(indx)
+
+	return nil
+}
+
 // hashLock returns a lock hash.
 func hashLock(l Lock) ([32]byte, error) {
 	var hashFunc func(Lock, sszutils.HashWalker) error
 	if isAnyVersion(l.Version, v1_0, v1_1, v1_2) {
 		hashFunc = hashLockLegacy
-	} else if isAnyVersion(l.Version, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12) {
+	} else if isAnyVersion(l.Version, v1_3, v1_4, v1_5, v1_6, v1_7, v1_8, v1_9, v1_10, v1_11, v1_12) || IsV2(l.Version) {
 		hashFunc = hashLockV1x3orLater
 	} else {
 		return [32]byte{}, errors.New("unknown version")
@@ -750,6 +850,8 @@ func getValidatorHashFunc(version string) (func(DistValidator, sszutils.HashWalk
 		return hashValidatorV1x5to7, nil
 	} else if isAnyVersion(version, v1_8, v1_9, v1_10, v1_11, v1_12) {
 		return hashValidatorV1x8OrLater, nil
+	} else if IsV2(version) {
+		return hashValidatorV2, nil
 	}
 
 	return nil, errors.New("unknown version", z.Str("version", version))

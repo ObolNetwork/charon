@@ -1,0 +1,58 @@
+{
+  "name": "orb devnet 1 example",
+  "uuid": "5D2D9A3E-7C1B-4E8A-9F21-6B0C3A4D5E6F",
+  "version": "v2.0.0",
+  "timestamp": "2026-12-30T12:00:00Z",
+  "num_validators": 2,
+  "threshold": 3,
+  "dkg_algorithm": "leanxmss-dkg/1",
+  "fork_version": "0x10000038",
+  "creator": {
+    "address": "0x5050A4F4b3f9338C3472dcC01A87C76A144b3c9c",
+    "config_signature": "0xe47d4141fd63fb578f4b507c6a21ca86cae6a169443f3bc99cc08938fedd649bc7efec69158ecd767622d2f2b03624f84bf857129256f19b2e7b6b032d1da12f06"
+  },
+  "operators": [
+    {
+      "address": "0x5050A4F4b3f9338C3472dcC01A87C76A144b3c9c",
+      "enr": "enr:-HW4QIHPUOMb34YoizKGhz7nsDNQ7hCaiuwyscmeaOQ04awdH05gDnGrZhxDfzcfHssCDeB-esi99A2RoZia6UaYBCuAgmlkgnY0iXNlY3AyNTZrMaECTUts0TYQMsqb0q652QCqTUXZ6tgKyUIzdMRRpyVNB2Y",
+      "config_signature": "0x2a124b708edee70e675401561569e2e7759f2d6b7e47219e697aaeed4ff32464f6a5f1f62eeb58f12af30f101590ebdb101eb419202be5dcfdf8c982b27be08147",
+      "enr_signature": "0x9cdac63f401a865bdbfd6722a2254b4b4c80626e1017057a5dcb077120096531071ba4cb509426362435f441dffd949b34f91b19204655b422815b7c5f68c7a452"
+    },
+    {
+      "address": "0x3325a78425F17a7E487Eb5666b2bFd93aBb06c70",
+      "enr": "enr:-HW4QDztNDqgEPAgJoHkcF4LfXyjXUo1r_xYoNv48H0PFItwYx-OnviqgfHxEz51RDOGvUMiTpXyo0HBjK5ZZ8YxS9WAgmlkgnY0iXNlY3AyNTZrMaECUx_mBoE0UD0nIxMyJ8hnrI-myDxTfppEw8W9vcsf4zc",
+      "config_signature": "0xf8867c747fc9dc4424252368903031e0533f609cd9d907e6cc54a7d2c0ac3bd180431c7c9e2c8844dec2ed21f2dbf7019df8ef54d9c1ae3dd37d5359478fc30dcc",
+      "enr_signature": "0x3b24d9ddc51887413dbd5518a4c73cfd53857ffed67d94a4379d08a3d1b2df881a7fac63170f273fa57408fafc6620efcc079ec13e26327be13fabedb0d87d2a0c"
+    },
+    {
+      "address": "0xc48B812bB43401392c037381AcA934F4069C0517",
+      "enr": "enr:-HW4QGSS-HN3zRfCJGISFmDT59Cpo-daC4U2vSjqPZWegHVSJklFsDs0f1fF_E7X4q8NUbR3bWDlX7IifsjQ_Xrm7QuAgmlkgnY0iXNlY3AyNTZrMaEDRid5rUqtOVFGFHUacQhfLxDhx6WT5OAw77W4chzlWws",
+      "config_signature": "0xd382f0dd1a5ebdd126199d3a4be3b95ce3e2ff5d69d158a0b88722b5453c39a8690d1d62f101f4710f4d1ce8350479241cba5015dc4746626034f10e9013a082a3",
+      "enr_signature": "0xb4765fab83ad2681ad239d8f34b450dc4d6ecefe162f6ff14bf2ddd3b3d0808fe3b09e00347664813a8e4da935088b6cbd562f96a3495d2d5155c38087b03d882e"
+    },
+    {
+      "address": "0xd09Ad14080d4b257a819a4f579b8485Be88f086c",
+      "enr": "enr:-HW4QGFxPElPQZLydQ9Ach--g-jHJ0N4LO6uuIvyfw-Tg2K_R-R6iMCfzGryG80gmdPQwz9asajtn3CF88-rpu38YoKAgmlkgnY0iXNlY3AyNTZrMaEDYsCgRtrM6G3dA0PG08fHnCIIug2cnPJKbQRtIdIfkPc",
+      "config_signature": "0x97ca043cc6ffbae0587ae14a1744687172cab3674796bec026e7817444f1d2cfcae355d32d6aa9ab52e3ce5dc342e2b8e8386da464ea0316e081e83e1a7a2e59cd",
+      "enr_signature": "0x090dfef366e5bbd129134934e99205779b29e4d78bdac088ea902b131e36b2d8075030690f0a1ba2e03843a335c56415508d214773a25a166926b5b2cb5ff56a50"
+    }
+  ],
+  "validators": [
+    {
+      "fee_recipient_address": "0x000000000000000000000000000000000000dEaD",
+      "execution_address": "0x52fdfc072182654f163f5f0f9a621d729566c74d"
+    },
+    {
+      "fee_recipient_address": "0x000000000000000000000000000000000000dEaD",
+      "execution_address": "0x81855ad8681d0d86d1e91e00167939cb6694d2c4"
+    }
+  ],
+  "consensus_protocol": "",
+  "target_gas_limit": 60000000,
+  "builders": [],
+  "scheme": "leanxmss",
+  "layout": "orbit-v0",
+  "lifetime_epochs": 12600,
+  "config_hash": "0x530b6664ab63b57bae45590980542d4d006d791ce762572620e11b69e16b8064",
+  "definition_hash": "0x70728d6558a0325281d31c7770d0b3e0de52ce46f546e88d1f679b238d0a685e"
+}

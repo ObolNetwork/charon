@@ -11,6 +11,10 @@ const (
 	currentVersion = v1_12
 	dkgAlgo        = "default"
 
+	// v2_0 is the lock of a leanXMSS cluster (charon v2), see definitionv2.go. It is not in supportedVersions,
+	// which lists the BLS versions that the v1 code paths and their tests iterate.
+	v2_0 = VersionV2
+
 	v1_12 = "v1.12.0" // Default
 	v1_11 = "v1.11.0"
 	v1_10 = "v1.10.0"
@@ -44,6 +48,19 @@ var supportedVersions = map[string]bool{
 	v1_2:  true,
 	v1_1:  true,
 	v1_0:  true,
+}
+
+// VersionV2 is the definition and lock version of a leanXMSS cluster.
+const VersionV2 = "v2.0.0"
+
+// IsV2 returns whether a definition or lock version is a leanXMSS (v2) cluster's.
+func IsV2(version string) bool {
+	return version == v2_0
+}
+
+// knownVersion returns whether a definition or lock version can be loaded: a BLS version or v2.
+func knownVersion(version string) bool {
+	return supportedVersions[version] || IsV2(version)
 }
 
 func isAnyVersion(version string, versions ...string) bool {

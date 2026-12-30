@@ -61,6 +61,8 @@ func (l Lock) MarshalJSON() ([]byte, error) {
 		return marshalLockV1x7(l, lockHash)
 	case isAnyVersion(l.Version, v1_8, v1_9, v1_10, v1_11, v1_12):
 		return marshalLockV1x8OrLater(l, lockHash)
+	case IsV2(l.Version):
+		return marshalLockV2(l, lockHash)
 	default:
 		return nil, errors.New("unsupported version")
 	}
@@ -75,7 +77,7 @@ func (l *Lock) UnmarshalJSON(data []byte) error {
 	}{}
 	if err := json.Unmarshal(data, &version); err != nil {
 		return errors.Wrap(err, "unmarshal version")
-	} else if !supportedVersions[version.Definition.Version] {
+	} else if !knownVersion(version.Definition.Version) {
 		return errors.New("unsupported definition version",
 			z.Str("version", version.Definition.Version),
 			z.Any("supported", supportedVersions),
@@ -113,6 +115,11 @@ func (l *Lock) UnmarshalJSON(data []byte) error {
 		if err != nil {
 			return err
 		}
+	case IsV2(version.Definition.Version):
+		lock, err = unmarshalLockV2(data)
+		if err != nil {
+			return err
+		}
 	default:
 		return errors.New("unsupported version")
 	}
@@ -135,6 +142,14 @@ func verifyLockFieldLengths(l Lock) error {
 	}
 
 	for i, val := range l.Validators {
+		if IsV2(l.Version) {
+			if err := verifyDistValidatorFieldLengthsV2(val); err != nil {
+				return errors.Wrap(err, "invalid distributed validator", z.Int("dv_index", i))
+			}
+
+			continue
+		}
+
 		if err := verifyDistValidatorFieldLengths(val); err != nil {
 			return errors.Wrap(err, "invalid distributed validator", z.Int("dv_index", i))
 		}
@@ -224,6 +239,10 @@ func (l Lock) VerifyHashes() error {
 func (l Lock) VerifySignatures(eth1 eth1wrap.EthClientRunner) error {
 	if err := l.Definition.VerifySignatures(eth1); err != nil {
 		return errors.Wrap(err, "invalid definition")
+	}
+
+	if IsV2(l.Version) {
+		return l.verifySignaturesV2()
 	}
 
 	if len(l.SignatureAggregate) == 0 {
