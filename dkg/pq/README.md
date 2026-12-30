@@ -39,16 +39,29 @@ A key covers the leaves of its definition's layout (`eth2util/dvlayout`, a port 
 the layout is `orbit-v0` (Izar, consensus-specs v1.7.3), and `KeyPlan` derives the ranges from the definition and the
 network, with no overrides:
 
-- the one-off leaves 0..15: the proof of possession at 0 and the counted one-offs after it. Leaves 1 (deposit binding)
-  and 2 (exit) stay reserved but are dormant: at v1.7.3 Izar deposits are unsigned and exits are EL withdrawal
-  requests;
+- the one-off leaves 0..15: the proof of possession at 0; the others are reserved and nothing signs them;
 - the attestation leaves `2^24 + (epoch - anchor)` of `lifetime_epochs` epochs from the start. The anchor is the
   network's Izar fork epoch (charon's network table, or `--testnet-izar-fork-epoch`); the start is the later of the
-  anchor and the epoch of the definition timestamp, which the definition hash covers;
+  anchor and the epoch of the definition timestamp, which the definition hash covers. Until Izar is scheduled the
+  anchor is the definition's epoch, and when Izar is later than the definition the start is the anchor: either way the
+  window starts at leaf `2^24`, so keys for a migration can be made before the fork has an epoch;
 - no rare-duty classes: proposals and PTC aren't v2.0 duties. A later layout version brings them back.
 
-A network without an Izar fork epoch can't make keys. The lock stores neither the anchor, the start nor the ranges:
-loading a lock derives them again, and tlxmss checks them against each cache's header when charon opens it.
+The lock stores neither the anchor, the start nor the ranges: loading a lock derives them again, and tlxmss checks them
+against each cache's header when charon opens it. A lock made before Izar was scheduled derives the same ranges once
+it is, if the fork is no earlier than the definition: the window starts at `2^24` both ways and covers the first
+`lifetime_epochs` epochs from the fork. The keystore's layout manifest keeps the anchor it was made with, which nothing
+reads; charon and signers take the anchor from the network. A fork scheduled before the definition's epoch changes the
+ranges, and tlxmss then refuses the cache at the open (design log 32).
+
+### VRF
+
+The ceremony (and the dealer) also makes one group VRF seed per key, held by every operator's keystore, and a VRF tree
+over slots 0 to `(definition epoch + 2 × lifetime_epochs) × 32 − 1` (`VRFSlots`). The range depends only on the
+definition, so every operator builds the same root; it starts at slot 0 because tlxmss's ceremony ABI does. The root is
+in the lock (`vrf_root`), the keystore (`vrf.root`) and the registration's `pq_data`. Building it costs about 0.56 µs a
+slot per operator: 4.4 s for a 3-year key made at genesis, about 18 s on mainnet today (31M slots). No duty signs with
+it yet.
 `--key-lifetime-epochs` of `charon create dkg` and `charon create cluster` defaults to 246,544 epochs (about 3 years).
 
 ### Ceremony size
@@ -167,12 +180,12 @@ validator client's secrets never enter charon's container:
   layout, where `validator_keys/` sits in `.charon/` readable by the same user, so where it applies is still open.
 - **Leaf 0's one-off files.** The ceremony and the dealer provision each share's one-off record, bound to the lock by
   its sidecar, and the precomputed round 1 of the one-off region, in `validator_keys/one_off/keystore-<i>/`, for the
-  EIP-8483 proof of possession of a migrating BLS validator at leaf 0. Leaves 1 and 2 stay reserved and dormant.
+  EIP-8483 proof of possession of a migrating BLS validator at leaf 0 (`charon create registration`).
 
 ## Files
 
 - `dealer.go`: the trusted dealer.
-- `oneoffs.go`: the one-off records, the precomputed round 1 and the sidecar (not written in v2.0).
+- `oneoffs.go`: the one-off records, the precomputed round 1 and the sidecar.
 - `config.go`, `run.go`: the command, definition/lock loading, p2p setup and the ceremony loop (one ceremony per
   validator, sequentially).
 - `sync.go`: the dkg/sync session of the run.

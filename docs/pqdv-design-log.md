@@ -341,3 +341,33 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       VRF tree and the lock a `vrf_root`, or registrations carry a zero VRF root, which can't ever produce a reveal,
       so the validator would never propose until rotation (EIP-8581) sets one.
 
+32. **Migration keygen: a VRF tree per key, keys before Izar is scheduled, registration by validator order**
+    (12-30, closing 31's open question with option B).
+    - **One group VRF seed per key.** The ceremony and the dealer make it, every operator's keystore holds it, and its
+      root goes in the lock's validator (`vrf_root`, hashed after `public_key`), the keystore and the registration's
+      `pq_data`. No duty signs with it yet: proposals come with the next milestone.
+    - **The VRF range is slots 0 to (definition epoch + 2 × `lifetime_epochs`) × 32 − 1.** The root depends on the
+      range, so every operator must derive the same one: it depends only on the definition, not on the network's Izar
+      epoch, which may be unscheduled at key time. It starts at slot 0 because tlxmss's ceremony ABI covers slots
+      `0..vrf_slots`. Twice the lifetime leaves room for a fork scheduled up to a lifetime after the definition. The
+      cost is about 0.56 µs a slot per operator (`lean_vrf` at leanVM 5693a0f): 4.4 s and 77 KB of cache for a
+      3-year key made at genesis; on mainnet today, with about 16M slots already elapsed, about 31M slots and 18 s per
+      key. A first-slot parameter in the ceremony ABI would make that 7.9M slots and 4.4 s on any network.
+    - **Keys before Izar is scheduled.** The key plan no longer refuses a network without an Izar epoch: the anchor is
+      then the definition's epoch, and in general the start is max(Izar epoch, definition epoch), so a key made before
+      the fork, scheduled or not, starts at leaf 2^24. Once Izar is scheduled no earlier than the definition, the lock
+      derives the same ranges with the real anchor, and the window covers the first `lifetime_epochs` epochs from the
+      fork. The keystore's layout manifest keeps its provisional anchor, which nothing reads. A fork scheduled before
+      the definition's epoch changes the ranges, and tlxmss refuses the cache at the open: a safe failure.
+    - **Registration pairs by validator order.** `charon create registration` takes the v2 lock and the cluster's v1
+      BLS lock and pairs their validators by index, checking only that the counts match and that no BLS key repeats.
+      There is no formal link between the two keys in either lock: the proof of possession over (chain, BLS key,
+      leanXMSS key) is the link, and each withdrawal address sends its own registration, so a wrong pairing is one the
+      address owner signs off on. `--bls-public-keys` goes, for one way in.
+    - **One command for registrations.** The cold-machine transport (`sign`, `combine`, `fetch`) moves under
+      `charon create registration`, whose `--prepare` writes the request. `charon alpha pq deposit` goes, and with it
+      the EIP-8394 deposit binding, its leaf-1 and leaf-2 one-off kinds and `alpha test registration --request
+      deposit`: Izar deposits are unsigned and exits need no validator signature, so nothing consumed them. A
+      binding-based flow can come back if a binding does. The BLS `charon deposit` commands are unchanged.
+    - **Open:** the one-off region's other leaves still get a precomputed round 1 from tlxmss (`OneOffLeaves`); only
+      leaf 0's is used. Trimming it is a tlxmss change.
