@@ -46,6 +46,11 @@ type createDKGConfig struct {
 	PublishAddress      string
 	OperatorsAddresses  []string
 	BuilderURLs         []string
+	// LeanXMSS makes a v2 leanXMSS definition: the charon create dkg command always sets it. The BLS path remains for
+	// tests of the v1 tooling that call runCreateDKG directly.
+	LeanXMSS bool
+	// KeyLifetimeEpochs is the leanXMSS keys' attestation window in epochs.
+	KeyLifetimeEpochs uint64
 
 	testnetConfig eth2util.Network
 }
@@ -65,9 +70,12 @@ func newCreateDKGCmd(runFunc func(context.Context, createDKGConfig) error) *cobr
 
 	bindCreateDKGFlags(cmd, &config)
 	bindNetworkFlags(cmd.Flags(), &config.Network, &config.testnetConfig)
+	bindLeanXMSSKeyFlags(cmd, &config.KeyLifetimeEpochs)
 	bindBuilderURLsFlag(cmd, &config.BuilderURLs)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
+		config.LeanXMSS = true
+
 		thresholdPresent := cmd.Flags().Lookup("threshold").Changed
 
 		if thresholdPresent {
@@ -220,11 +228,20 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 
 	opts = append(opts, cluster.WithDKGAlgorithm(conf.DKGAlgo), cluster.WithBuilderURLs(conf.BuilderURLs))
 
+	depositAmounts, compounding := conf.DepositAmounts, conf.Compounding
+	if conf.LeanXMSS {
+		if len(depositAmounts) > 0 || compounding {
+			return errors.New("leanXMSS deposits are unsigned: --deposit-amounts and --compounding do not apply")
+		}
+
+		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoLeanXMSS, cluster.LayoutOrbitV0, conf.KeyLifetimeEpochs))
+	}
+
 	def, err := cluster.NewDefinition(
 		conf.Name, conf.NumValidators, conf.Threshold,
 		conf.FeeRecipientAddrs, conf.WithdrawalAddrs,
-		forkVersion, creator, operators, conf.DepositAmounts,
-		conf.ConsensusProtocol, conf.TargetGasLimit, conf.Compounding,
+		forkVersion, creator, operators, depositAmounts,
+		conf.ConsensusProtocol, conf.TargetGasLimit, compounding,
 		crand.Reader, opts...)
 	if err != nil {
 		return err

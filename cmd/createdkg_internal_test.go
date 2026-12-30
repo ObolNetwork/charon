@@ -464,7 +464,9 @@ func TestCreateDkgBuilderURLs(t *testing.T) {
 		require.NoError(t, createDKG(t, dir, "--proposer-config-builder-urls=https://a.example.com,https://b.example.com"))
 
 		def := loadDef(t, dir)
-		require.Equal(t, "v1.12.0", def.Version)
+		require.Equal(t, cluster.VersionV2, def.Version)
+		require.Equal(t, cluster.SchemeLeanXMSS, def.Scheme)
+		require.Equal(t, cluster.DKGAlgoLeanXMSS, def.DKGAlgorithm)
 		require.Equal(t, []string{"https://a.example.com", "https://b.example.com"}, def.BuilderURLs)
 		require.NoFileExists(t, path.Join(dir, "proposer-config-seed.json"))
 	})
