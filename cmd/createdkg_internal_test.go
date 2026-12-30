@@ -373,11 +373,15 @@ func TestDKGCLI(t *testing.T) {
 			}
 
 			cmd := newCreateCmd(newCreateDKGCmd(runCreateDKG))
+
+			args := []string{"dkg", test.enr, test.feeRecipient, test.withdrawal, test.outputDir}
 			if test.threshold != "" {
-				cmd.SetArgs([]string{"dkg", test.enr, test.feeRecipient, test.withdrawal, test.outputDir, test.threshold})
-			} else {
-				cmd.SetArgs([]string{"dkg", test.enr, test.feeRecipient, test.withdrawal, test.outputDir})
+				args = append(args, test.threshold)
 			}
+
+			// A test network with an Izar fork epoch, which leanXMSS keys anchor to.
+			cmd.SetArgs(append(args, "--testnet-name=dkg-cli", "--testnet-fork-version=0x9c9c0005", "--testnet-chain-id=40000",
+				"--testnet-genesis-timestamp=1700000000", "--testnet-izar-fork-epoch=0"))
 
 			err := cmd.Execute()
 			if test.expectedErr != "" {
@@ -441,6 +445,9 @@ func TestCreateDkgBuilderURLs(t *testing.T) {
 		cmd.SetArgs(append([]string{
 			"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
 			"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir,
+			// A test network with an Izar fork epoch, which leanXMSS keys anchor to.
+			"--testnet-name=builder-urls", "--testnet-fork-version=0x9c9c0004", "--testnet-chain-id=39999",
+			"--testnet-genesis-timestamp=1700000000", "--testnet-izar-fork-epoch=0",
 		}, args...))
 
 		return cmd.Execute()

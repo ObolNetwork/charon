@@ -22,6 +22,7 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/consensus/protocols"
+	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
 	"github.com/obolnetwork/charon/eth2util/enr"
@@ -249,6 +250,17 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 
 	if err := def.VerifyHashes(); err != nil {
 		return err
+	}
+
+	if conf.LeanXMSS {
+		// Refuse a network the keys can't anchor to now, not at charon dkg: the key plan needs its Izar fork epoch.
+		if conf.testnetConfig.IsNonZero() {
+			eth2util.AddTestNetwork(conf.testnetConfig)
+		}
+
+		if _, _, err := pq.KeyPlan(def); err != nil {
+			return err
+		}
 	}
 
 	// Generate creator signature after hashes have been populated
