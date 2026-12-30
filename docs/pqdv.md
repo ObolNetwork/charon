@@ -240,8 +240,8 @@ this order:
    `charon create cluster --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
    validator and writes every operator's node directory in the v2 layout (design log 29), with a lock whose
    `dkg_algorithm` is `dealer/1`, signed by every node key. Every command that loads a dealer's lock needs `--dealer`,
-   and refuses a ceremony's lock with it. v2.0 output carries no one-off files: the one-off tooling above has no v2
-   input until registrations (post-v2) bring it back.
+   and refuses a ceremony's lock with it. Its output, like the ceremony's, carries each share's one-off record and the
+   precomputed round 1 for leaf 0 in `validator_keys/one_off/keystore-<i>/` (design log 31).
 
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.

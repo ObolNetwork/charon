@@ -165,9 +165,9 @@ validator client's secrets never enter charon's container:
 - **Secrets outside charon's files.** `CheckNoSecrets` fails if a keystore, a password or a leaf record is readable
   under a directory. `charon run` doesn't call it yet (step 5): on the whole data dir it would refuse the default
   layout, where `validator_keys/` sits in `.charon/` readable by the same user, so where it applies is still open.
-- **No one-off files in v2.0.** Izar deposits are unsigned, exits go through the EL and leaf 0's proof of possession
-  matters only for BLS migration (post-v2), so neither the ceremony nor the dealer leaves one-off records or
-  precomputed round 1. The one-off leaves stay reserved in the layout.
+- **Leaf 0's one-off files.** The ceremony and the dealer provision each share's one-off record, bound to the lock by
+  its sidecar, and the precomputed round 1 of the one-off region, in `validator_keys/one_off/keystore-<i>/`, for the
+  EIP-8483 proof of possession of a migrating BLS validator at leaf 0. Leaves 1 and 2 stay reserved and dormant.
 
 ## Files
 

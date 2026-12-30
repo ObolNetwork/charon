@@ -331,3 +331,13 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       two duty views assigning different slots in one epoch.
     - QBFT's comparison-failure path isn't covered by the regular-path agreement argument. Multi-round tests are needed
       with attestation comparison on.
+31. **Leaf 0's one-off material is back in v2 output** (12-30, for EIP-8483 migration this week).
+    - The ceremony and the dealer provision each share's one-off record (bound to the lock by its sidecar) and the
+      precomputed round 1 of the one-off region again, published with the keystores in
+      `validator_keys/one_off/keystore-<i>/`. Only leaf 0, the proof of possession, is signed; leaves 1 and 2 stay
+      dormant.
+    - **Open: the VRF root.** An EIP-8483 registration's `pq_data` is the XMSS key and a VRF root, and the one-off
+      engine refuses a key without one. v2.0 keys have no VRF (lock spec decision 3). Either keys for migration get a
+      VRF tree and the lock a `vrf_root`, or registrations carry a zero VRF root, which can't ever produce a reveal,
+      so the validator would never propose until rotation (EIP-8581) sets one.
+

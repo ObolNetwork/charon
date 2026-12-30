@@ -5,10 +5,10 @@ package cmd
 import "testing"
 
 // skipOneOffV2 skips a test of the alpha one-off tooling (deposit bindings, proof-of-possession registrations, and
-// registrations validated from locks). These tests use fixed key vectors from before the v2 lock: a v2 lock derives
-// each key's leaves from its definition and network, and v2.0 dealers and key ceremonies write no one-off material.
-// The tooling still builds; its tests come back with v2 vectors if the tooling stays.
+// registrations validated from locks). These tests use fixed key vectors from before the v2 lock, whose leaf ranges
+// a v2 lock can't carry (it derives them from the definition and network), and a registration needs a VRF root that
+// v2.0 keys don't have. They come back on dealt v2 keys once the VRF question is settled (design log 31).
 func skipOneOffV2(t *testing.T) {
 	t.Helper()
-	t.Skip("one-off tooling test with pre-v2 key vectors; v2.0 output has no one-off material (design log 29)")
+	t.Skip("one-off tooling test with pre-v2 key vectors; v2 registrations need a VRF root decision (design log 31)")
 }
