@@ -140,9 +140,15 @@ on ethresear.ch.
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
 
-The supported shapes are 3-of-4 (one fault) and 2-of-3 (testing). 5-of-7 is refused for now. The limit is key
-generation's security: with 3 corrupt operators of 7, one signing term's holders can all be corrupt. Signing cost
-barely grows with n, since QBFT is the same as for BLS and charon combines t partials.
+Cluster shapes are listed in one table in pqdv:
+[cluster shapes and security](https://github.com/ObolNetwork/pqdv/blob/main/docs/dv-architecture.md#cluster-shapes-and-security).
+The supported shapes are:
+- 3-of-4: one Byzantine operator, one offline;
+- 4-of-6: one Byzantine operator, two offline;
+- 5-of-7: two Byzantine operators, two offline, with a key-generation caveat;
+- 2-of-3, for tests.
+
+Signing cost barely grows with n: QBFT is the same as for BLS, and charon combines t partials.
 
 ## Measured performance
 
