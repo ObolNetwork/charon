@@ -87,7 +87,18 @@ on how an individual `distributed_validator` looks like.
 ### Cluster Config Change Log
 
 The following is the historical change log of the cluster config:
-- `v1.12.0` **default**:
+- `v2.0.0` (leanXMSS clusters; written by `charon create cluster --dealer`, `charon create dkg` and `charon dkg` of charon v2):
+  - Added `scheme` (`leanxmss`), `layout` (`orbit-v0`) and `lifetime_epochs` to the definition. The keys' anchor is the
+    network's Izar fork epoch and their start is the later of it and the epoch of the definition `timestamp`; neither is stored.
+  - `dkg_algorithm` names the key ceremony as protocol/version: `leanxmss-dkg/1`, or `dealer/1` for a trusted dealer's keys.
+  - Removed `deposit_amounts` and `compounding` (Izar deposits are unsigned). Each validator address pair is
+    `fee_recipient_address` and `execution_address`.
+  - Each distributed validator holds its 40-byte `public_key` and its cache's `cache_root`, `cache_sha256` and
+    `cache_size`; no public shares, partial deposits or registrations. The lock has no `signature_aggregate`: every
+    operator's node signature over `lock_hash` is required.
+  - See example [definition.json](../cluster/testdata/cluster_definition_v2_0_0.json) and [lock.json](../cluster/testdata/cluster_lock_v2_0_0.json).
+  - `charon dkg` of charon v2 refuses v1 definitions: BLS keys need charon v1.x. v1 locks still load for `charon run`.
+- `v1.12.0` **default for BLS clusters (charon v1.x)**:
   - Added the `builders` list to the cluster definition, which contains the URLs of the builders of the cluster's initial proposer config.
   - Each builder only holds its `url`. No builders is written as `[]`.
   - The initial proposer config takes its gas limit from `target_gas_limit`.

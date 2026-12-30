@@ -294,3 +294,27 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Separate mounts:** the VC's secrets never enter charon's container, and charon's cache stays out of the VC's.
       A sibling rather than `validator_keys/pq/`, which BLS VCs mount today.
     - **Formats are v0:** no reader for the old single tree.
+
+29. **Lock v2.0.0, a key plan derived from the definition, and the v1 data layout.**
+    - **One lock format.** A leanXMSS cluster's lock is the `cluster` package's v2.0.0: v1.12's definition fields
+      without deposit amounts and compounding (Izar deposits are unsigned; `withdrawal_address` reads as the execution
+      address), plus `scheme`, `layout` and `lifetime_epochs`; each validator is its 40-byte key and its cache's root,
+      SHA-256 and size. The hashes are the v1.12 SSZ helpers, checked against independently computed fixtures. There
+      is no signature aggregate (a leanXMSS signature of the lock would burn a leaf of every key): every operator's
+      node signature over the lock hash is required. The spike's experimental lock is refused.
+    - **Nothing derivable is stored.** The anchor is the network's Izar fork epoch; the start is max(anchor, epoch of
+      the definition timestamp); the ranges follow from the layout and the lifetime, with no overrides. Keys made
+      before a network schedules Izar can't derive their anchor: that is the BLS migration case, post-v2.
+    - **v2.0 keys are attestation keys.** The one-off leaves and the attestation window, no rare-duty classes:
+      proposals and PTC aren't v2.0 duties, and leaving the classes out keeps key generation smaller. They come back
+      with a later layout version.
+    - **The key origin is `dkg_algorithm`,** as protocol/version (`leanxmss-dkg/1`, `dealer/1`): operators must run the
+      exact ceremony version, not merely matching charon versions, and a dealer's lock needs `--dealer` everywhere.
+    - **The data layout is v1's.** `cluster-lock.json`, `caches/`, a fresh `participation.json` for charon;
+      `validator_keys/keystore-<i>.json` and `.txt` for the VC, published in one rename after lock agreement. charon
+      derives its combiner's metadata from the lock, so there is no public keystore file to keep in step, and it
+      refuses to start with secrets readable in its data dir.
+    - **One CLI, leanXMSS only.** `charon create cluster --dealer`, `charon create dkg`, `charon dkg`; the definition
+      carries what the `--pq-*` flags used to. A test network gives its slot duration and Izar fork epoch with
+      `--testnet-slot-duration` and `--testnet-izar-fork-epoch`. BLS keys need charon v1.x.
+

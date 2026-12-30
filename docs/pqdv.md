@@ -14,7 +14,7 @@ QBFT agrees on the duty data as it does for BLS. Each operator's validator clien
 the partials into one standard leanXMSS signature, which clients verify like a solo validator's.
 
 What runs on this branch today:
-- **Keys without a dealer.** `charon alpha pq dkg` makes threshold leanXMSS keys over charon's own p2p. Every link
+- **Keys without a dealer.** `charon create dkg` and `charon dkg` make threshold leanXMSS keys over charon's own p2p, into a v2 cluster lock. Every link
   uses hybrid post-quantum TLS (X25519MLKEM768).
 - **Signing within the slot.** Round 1 of the two-round PRAWNS scheme rides on the QBFT COMMIT messages, so a PQ duty
   needs one partial-signature exchange after agreement, as a BLS duty does.
@@ -115,9 +115,9 @@ on ethresear.ch.
 
 | Area | State |
 |---|---|
-| `charon alpha pq dkg`: dealerless ceremony over charon's p2p, from a cluster definition or lock | works |
+| `charon create dkg` / `charon dkg`: a v2 definition (`scheme: leanxmss`, `layout: orbit-v0`, `lifetime_epochs`) and its dealerless key ceremony over charon's p2p; charon v2 makes only leanXMSS keys (a BLS definition needs charon v1.x) | works |
 | `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
-| Deterministic leaf layouts `gasper-v0` and `orbit-v0` (core or orbit role) in `eth2util/dvlayout`, `--pq-layout`, `--pq-role` | works; signing uses the epoch-indexed attestation leaves (gasper-v0, orbit-v0 core) |
+| Key plan from the definition and its network: `orbit-v0` anchored at the network's Izar fork epoch, the one-off leaves and an attestation window of `lifetime_epochs` from max(Izar epoch, epoch of the definition timestamp); no rare-duty classes in v2.0; no overrides | works (`dkg/pq.KeyPlan`) |
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (always, no flag: no Noise, no QUIC, no classical fallback). Released charon already negotiates X25519MLKEM768 on TCP and QUIC through Go's TLS defaults, with Noise as a fallback | works; peer identities are still secp256k1 |
 | Attester signing path, 3-of-4, in an in-process cluster test | works |
@@ -126,9 +126,9 @@ on ethresear.ch.
 | Randomness released only for validators in the decided value; rho from the decided round's COMMITs (also those outside the certificate), else no selection and the duty is missed: no post-decision round 0 (design log 27) | works |
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties | works |
-| One-off files at key generation: each share's one-off records provisioned (`one_off_records/<operator>/`), the round 1 of every one-off leaf precomputed among the first t operators (`one_off_rho.json`, tlxmss's dealer format), and a sidecar binding the records to the lock and its chain (`charon-one-off.json`) | works |
-| Key origin in the lock: `origin: dealer` for a trusted dealer's keys, inside the lock hash; import paths state the origin they expect (`ImportDealer`, `--dealer`) and tlxmss gets it in the pin | works |
-| Trusted dealer: `charon create cluster --pq --dealer`, keys unbound by default (`--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs bindings) | works, for disposable keys |
+| Output: charon's `cluster-lock.json`, `caches/<0xkey>.ssz` and a fresh `participation.json`; the VC's `validator_keys/keystore-<i>.json` and `.txt`, published in one rename after lock agreement. charon derives its combiner's metadata from the lock, with no public keystore file. No one-off files in v2.0 | works (design log 29) |
+| Cluster lock v2.0.0 (`cluster` package): the definition carries the scheme, layout and lifetime; each validator its 40-byte key and its cache's root, SHA-256 and size; every node signs the lock hash; the key origin is `dkg_algorithm` (`leanxmss-dkg/1` or `dealer/1`), stated by every import path (`--dealer`) and pinned into tlxmss | works (design log 29) |
+| Trusted dealer: `charon create cluster --dealer` writes every node's v2 output | works, for disposable keys |
 | One-off signing: `charon alpha pq deposit sign`, `fetch`, `prepare`, `combine`, `charon create registration`; files and stubbed API, no override for keys of the ceremony or the dealer | works; the p2p ceremony is a stub; deposit bindings (leaf 1) are dormant and need `--enable-dormant-one-offs` |
 | `charon alpha test registration`: checks a registration or deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`, `deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
 | Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
@@ -231,22 +231,12 @@ this order:
    the records directory; `--unsafe-risk-key-leakage` lifts these checks, for keys made by neither the key ceremony
    nor the dealer. The EIP-8559 file per share is still to do.
 
-   `charon create cluster --pq --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
-   validator and writes every operator's node directory (p2p key, keystores, caches, the one-off files below and a PQ
-   lock whose keys say `origin: dealer`, signed by every node key). The keys are unbound by default;
-   `--pq-deposit-contract` with `--pq-enable-dormant-one-offs` signs each binding at creation. Every command that loads a dealer's lock needs `--dealer`,
-   and refuses a ceremony's lock with it.
+   `charon create cluster --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
+   validator and writes every operator's node directory in the v2 layout (design log 29), with a lock whose
+   `dkg_algorithm` is `dealer/1`, signed by every node key. Every command that loads a dealer's lock needs `--dealer`,
+   and refuses a ceremony's lock with it. v2.0 output carries no one-off files: the one-off tooling above has no v2
+   input until registrations (post-v2) bring it back.
 
-   The one-off files: the key ceremony leaves the same ones as tlxmss's trusted dealer. After the
-   ceremonies each operator provisions its share's leaf records in `validator_N/one_off_records/<operator>/` (in the
-   VC's `pq-validator-keys/` tree once the lock is agreed), the
-   first t operators broadcast their round-1 parts of every one-off leaf (a fixed quorum, under a context of the
-   definition, key and leaf), and every operator combines and writes `validator_N/one_off_rho.json` through tlxmss,
-   which checks each ρ against its commitment. Once the lock is signed, a sidecar `charon-one-off.json` binds the
-   records to the lock hash and fork version. A fresh key's first one-off then needs no override, and cold signing is
-   a single pass. This needs tlxmss #6 (`tlxmss_signer_one_off_leaves`,
-   `tlxmss_signer_write_one_off_rho`), merged.
-   
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
 
@@ -293,7 +283,7 @@ followed:
 
 ## Wishlist
 
-- **Keys made by a dealer from an existing key:** `charon create cluster --pq --dealer` deals fresh keys today; an
+- **Keys made by a dealer from an existing key:** `charon create cluster --dealer` deals fresh keys today; an
   owner moving an existing validator into a DV is still to do. The artifacts and VC code are the same as after a DKG.
 - **More duties:** proposals and payload envelopes, PTC, proposer preferences.
 - **VC test vectors and a conformance harness,** so a validator client team can check its DV mode without running a
