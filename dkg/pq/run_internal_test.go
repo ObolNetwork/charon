@@ -40,19 +40,20 @@ import (
 )
 
 func TestCheckShape(t *testing.T) {
-	for _, shape := range [][2]int{{3, 2}, {4, 3}, {5, 3}, {7, 4}, {7, 5}, {6, 3}, {6, 4}} {
+	for _, shape := range [][2]int{{3, 2}, {4, 3}, {6, 4}, {7, 5}} {
 		require.NoError(t, checkShape(shape[0], shape[1]), "%d-of-%d", shape[1], shape[0])
+	}
+
+	// Shapes the library accepts but charon doesn't offer.
+	for _, shape := range [][2]int{{5, 3}, {7, 4}, {6, 3}} {
+		require.Error(t, checkShape(shape[0], shape[1]), "%d-of-%d", shape[1], shape[0])
 	}
 
 	err := checkShape(7, 6)
 	require.ErrorContains(t, err, "does not support 6-of-7")
-	require.ErrorContains(t, err, "supported thresholds for 7 operators: 4, 5")
+	require.ErrorContains(t, err, "supported thresholds for 7 operators: 5")
 
-	err = checkShape(6, 5)
-	require.ErrorContains(t, err, "does not support 5-of-6")
-	require.ErrorContains(t, err, "3, 4")
-
-	require.ErrorContains(t, checkShape(5, 4), "supported thresholds for 5 operators: 3")
+	require.ErrorContains(t, checkShape(5, 4), "supported thresholds for 5 operators: none")
 	require.Error(t, checkShape(4, 1))
 	require.Error(t, checkShape(32, 16))
 }

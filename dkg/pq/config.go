@@ -162,27 +162,17 @@ func definitionEpoch(def cluster.Definition) (uint64, error) {
 	return uint64(ts.Sub(genesis)/time.Second) / slotDuration / slotsPerEpoch, nil
 }
 
-// acceptedGapShapes are the (n, t) shapes the tlxmss DKG supports although they fail its integrity rule n-t >= m
-// (tlxmss ACCEPTED_GAP_SHAPES): 5-of-7, the two-Byzantine shape. Only exactly m colluders during key generation, already
-// beyond its tolerance, can exploit the gap, and only to make chosen leaves fail.
-var acceptedGapShapes = map[[2]int]bool{{7, 5}: true}
+// supportedShapes are the cluster shapes charon offers for leanXMSS keys, n to t: 2-of-3 for tests, 3-of-4 and 4-of-6
+// (one Byzantine operator), and 5-of-7 (two, with signing quorums that overlap in three operators, and a key-generation
+// caveat at three colluders). It's a product list, narrower than what the tlxmss library accepts: the library stays the
+// authority on whether a shape can run at all. See pqdv docs/dv-architecture.md, "Cluster shapes and security".
+var supportedShapes = map[int]int{3: 2, 4: 3, 6: 4, 7: 5}
 
-// shapeSupported mirrors tlxmss Group::shape (the library stays the authority): an honest-majority MPC with terms of
-// m = (n-1)/2 operators needs m < t <= n-m, or an accepted-gap shape; and the default agreement quorum
-// Q = (n+t-1)/2+1 must stop one equivocating operator (2Q-n-1 >= 1).
+// shapeSupported reports whether t-of-n is one of supportedShapes.
 func shapeSupported(n, t int) bool {
-	if n < 1 || n > 31 || t < 1 || t > n {
-		return false
-	}
+	st, ok := supportedShapes[n]
 
-	m := (n - 1) / 2
-
-	q := (n+t-1)/2 + 1
-	if 2*q < n+2 {
-		return false
-	}
-
-	return acceptedGapShapes[[2]int{n, t}] || (t >= m+1 && t <= n-m)
+	return ok && st == t
 }
 
 // checkShape returns an error if the tlxmss DKG does not support a t-of-n key.
@@ -194,7 +184,7 @@ func checkShape(n, t int) error {
 	if !shapeSupported(n, t) {
 		shape := fmt.Sprintf("%d-of-%d", t, n)
 
-		return errors.New("the tlxmss DKG does not support "+shape+"; supported thresholds for "+strconv.Itoa(n)+
+		return errors.New("charon does not support "+shape+"; supported thresholds for "+strconv.Itoa(n)+
 			" operators: "+supportedThresholds(n)+" (the definition's threshold)", z.Str("shape", shape))
 	}
 

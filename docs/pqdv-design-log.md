@@ -318,3 +318,16 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       carries what the `--pq-*` flags used to. A test network gives its slot duration and Izar fork epoch with
       `--testnet-slot-duration` and `--testnet-izar-fork-epoch`. BLS keys need charon v1.x.
 
+30. **Cluster shapes are a product list, not the library's rule** (12-30, after an independent shapes review).
+    - charon offers 2-of-3 for tests, 3-of-4, 4-of-6 and 5-of-7. The tlxmss library accepts more, such as 3-of-5,
+      4-of-7 and 3-of-6, and it stays the authority on what can run. charon's check names the shapes we support.
+    - **5-of-7 over 4-of-7 for two Byzantine operators.** At two faults, both QBFT agreement (2Q − n − 1 = 2) and
+      signing overlap (2t − n − 1 = 2) protect a 5-of-7 key, and it meets the early-release condition t + Q > n + b.
+      4-of-7 has agreement only.
+    - **Agreement is per duty instance; a leaf is per key and target epoch.** If honest operators assigned different
+      slots to one key's epoch (a reorg or differing duty views), two QBFT instances could decide different data for
+      the same leaf, and only signing overlap with the VCs' leaf records would protect it. All four offered shapes
+      keep signing overlap of at least one at their stated tolerance, so this is a test to add, not a gap. The test:
+      two duty views assigning different slots in one epoch.
+    - QBFT's comparison-failure path isn't covered by the regular-path agreement argument. Multi-round tests are needed
+      with attestation comparison on.
