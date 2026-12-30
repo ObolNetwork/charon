@@ -7,6 +7,7 @@ package pq
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -59,6 +60,8 @@ type Config struct {
 	// (KeyPlan).
 	layout string
 	ranges []dvlayout.Range
+	// vrfSlots is the size of the keys' VRF trees, from slot 0 (VRFSlots).
+	vrfSlots uint32
 }
 
 // TestConfig holds test-only overrides.
@@ -77,19 +80,32 @@ type TestConfig struct {
 	engine engine
 }
 
-// KeyPlan returns the leaf layout and the leaf ranges of a v2 definition's keys on its network: the definition's
-// layout anchored at the network's Izar fork epoch, and an attestation window of the definition's lifetime from the
-// key's start, max(anchor epoch, epoch of the definition timestamp). The definition hash covers the timestamp, so every
-// operator, charon at load and each signer derive the same ranges. v2.0 keys hold the one-off leaves and the attestation
-// window only: the rare-duty classes come with proposals and PTC.
+// KeyPlan returns the leaf layout and the leaf ranges of a v2 definition's keys on its network. The attestation window
+// covers the definition's lifetime from the key's start, max(Izar fork epoch, epoch of the definition timestamp), and
+// the layout maps epoch e to leaf A + (e − anchor).
+//
+// The anchor is the network's Izar fork epoch. Keys can be made before the network schedules Izar (a migration at
+// Heze): then the start is the anchor itself, so the window begins at leaf A whatever the epoch turns out to be, and
+// the ranges are fixed without knowing it. The layout's anchor then stands in as the definition epoch; anything that
+// maps an epoch to a leaf (signing, charon's duties) needs the real anchor (NetworkAnchor). Once Izar is scheduled after
+// the definition, the same ranges follow; a network whose Izar fork precedes the definition gives a later window, and
+// charon refuses a key whose cache disagrees with its plan.
+//
+// The definition hash covers the timestamp, so every operator, charon at load and each signer derive the same ranges.
+// v2.0 keys hold the one-off leaves and the attestation window only: the rare-duty classes come with proposals and PTC.
 func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) {
 	if !cluster.IsV2(def.Version) {
 		return dvlayout.Layout{}, nil, errors.New("not a v2 (leanXMSS) cluster definition", z.Str("version", def.Version))
 	}
 
-	anchor, err := networkAnchor(def.ForkVersion)
+	defEpoch, err := definitionEpoch(def)
 	if err != nil {
 		return dvlayout.Layout{}, nil, err
+	}
+
+	anchor, ok := NetworkAnchor(def.ForkVersion)
+	if !ok {
+		anchor = defEpoch
 	}
 
 	layout, err := dvlayout.New(def.Layout, dvlayout.RoleCore, anchor, def.LifetimeEpochs)
@@ -98,11 +114,6 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 	}
 
 	if layout, err = layout.WithClasses(dvlayout.MinClassLeaves); err != nil {
-		return dvlayout.Layout{}, nil, err
-	}
-
-	defEpoch, err := definitionEpoch(def)
-	if err != nil {
 		return dvlayout.Layout{}, nil, err
 	}
 
@@ -120,15 +131,36 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 	return layout, ranges, nil
 }
 
-// networkAnchor returns the Izar fork epoch of the network of the fork version, the anchor epoch of its leaf layouts.
-func networkAnchor(forkVersion []byte) (uint64, error) {
-	anchor, ok := eth2util.ForkVersionToPQForkEpoch(forkVersion)
-	if !ok {
-		return 0, errors.New("the network's Izar fork epoch is unknown: keys anchor their leaves at it; for a test "+
-			"network give --testnet-izar-fork-epoch", z.Str("fork_version", fmt.Sprintf("%#x", forkVersion)))
+// NetworkAnchor returns the Izar fork epoch of the network of the fork version, the anchor epoch of its leaf layouts,
+// and false when the network hasn't scheduled Izar (or is unknown).
+func NetworkAnchor(forkVersion []byte) (uint64, bool) {
+	return eth2util.ForkVersionToPQForkEpoch(forkVersion)
+}
+
+// vrfEpochsPerLifetime sets the end of a key's VRF tree: VRF reveals cover twice the key's lifetime from the
+// definition epoch, so a key made before Izar keeps reveals through its whole attestation window as long as Izar starts
+// within one lifetime of the definition. The range depends on the definition alone, so every operator builds the same
+// tree whether or not its charon knows the Izar epoch.
+const vrfEpochsPerLifetime = 2
+
+// VRFSlots returns the number of slots, from slot 0, that a v2 definition's keys' VRF trees cover: up to the end of
+// epoch defEpoch + 2·lifetime − 1. The beacon chain indexes VRF leaves by absolute slot, and the tlxmss key ceremony
+// builds the tree from slot 0, so the earlier slots cost hashing time only (about 0.6 µs a slot) and nothing on disk
+// beyond a cache of the tree's top nodes.
+func VRFSlots(def cluster.Definition) (uint32, error) {
+	defEpoch, err := definitionEpoch(def)
+	if err != nil {
+		return 0, err
 	}
 
-	return anchor, nil
+	const slotsPerEpoch = 32
+
+	end := (defEpoch + vrfEpochsPerLifetime*def.LifetimeEpochs) * slotsPerEpoch
+	if end == 0 || end > math.MaxUint32 {
+		return 0, errors.New("VRF slot range out of bounds", z.U64("end_slot", end))
+	}
+
+	return uint32(end), nil
 }
 
 // definitionEpoch returns the epoch of the definition timestamp on its network, 0 before genesis.

@@ -29,6 +29,10 @@ type DistValidator struct {
 	// BuilderRegistration is the pre-generated signed validator builder registration.
 	BuilderRegistration BuilderRegistration `json:"builder_registration" lock_hash:"3" ssz:"Composite"`
 
+	// VRFRoot is the root of a v2 (leanXMSS) validator's VRF tree, the group VRF seed's commitment that a registration
+	// and the beacon state carry. Empty before v2.
+	VRFRoot []byte `json:"vrf_root,omitempty" ssz:"Bytes40"`
+
 	// CacheRoot is the SSZ hash_tree_root of a v2 (leanXMSS) validator's public cache, which every operator
 	// validated in full at key generation; commitment proofs check against it. Empty before v2.
 	CacheRoot []byte `json:"cache_root,omitempty" ssz:"Bytes32"`

@@ -15,7 +15,7 @@ import (
 const (
 	v2ConfigHash     = "0x530b6664ab63b57bae45590980542d4d006d791ce762572620e11b69e16b8064"
 	v2DefinitionHash = "0x70728d6558a0325281d31c7770d0b3e0de52ce46f546e88d1f679b238d0a685e"
-	v2LockHash       = "0xf8719e1fbb35efc459df0137340df175113dc80dbc7410f881043853f13c12b2"
+	v2LockHash       = "0x8f5d352cdb76fa2aca0e07df8b3150c6646e4a5f1779ac1d31ce7077b3cea86b"
 )
 
 func TestDefinitionV2Golden(t *testing.T) {

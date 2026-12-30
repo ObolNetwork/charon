@@ -12,8 +12,8 @@ import (
 
 // A v2 definition and lock describe a single-scheme leanXMSS cluster. The definition keeps v1.12's fields except the
 // deposit amounts and the compounding flag (Izar deposits are unsigned and carry an execution address), and adds the
-// scheme, the leaf layout and the keys' lifetime. Each lock validator carries its 40-byte group key and its public
-// cache's root, SHA-256 and size; there are no public shares, deposit data, builder registrations or signature
+// scheme, the leaf layout and the keys' lifetime. Each lock validator carries its 40-byte group key, its VRF root and
+// its public cache's root, SHA-256 and size; there are no public shares, deposit data, builder registrations or signature
 // aggregate (a leanXMSS signature of the lock would burn a leaf of every key). The anchor epoch is the network's Izar
 // fork epoch and the keys' start epoch is derived, so neither is a field.
 
@@ -192,6 +192,7 @@ func unmarshalDefinitionV2(data []byte) (Definition, error) {
 
 type distValidatorJSONv2 struct {
 	PubKey      ethHex `json:"public_key"`
+	VRFRoot     ethHex `json:"vrf_root"`
 	CacheRoot   ethHex `json:"cache_root"`
 	CacheSHA256 ethHex `json:"cache_sha256"`
 	CacheSize   uint64 `json:"cache_size"`
@@ -207,7 +208,7 @@ type lockJSONv2 struct {
 func marshalLockV2(lock Lock, lockHash [32]byte) ([]byte, error) {
 	vals := make([]distValidatorJSONv2, 0, len(lock.Validators))
 	for _, v := range lock.Validators {
-		vals = append(vals, distValidatorJSONv2{PubKey: v.PubKey, CacheRoot: v.CacheRoot, CacheSHA256: v.CacheSHA256, CacheSize: v.CacheSize})
+		vals = append(vals, distValidatorJSONv2{PubKey: v.PubKey, VRFRoot: v.VRFRoot, CacheRoot: v.CacheRoot, CacheSHA256: v.CacheSHA256, CacheSize: v.CacheSize})
 	}
 
 	sigs := make([]ethHex, 0, len(lock.NodeSignatures))
@@ -245,7 +246,7 @@ func unmarshalLockV2(data []byte) (Lock, error) {
 
 	vals := make([]DistValidator, 0, len(lockJSON.Validators))
 	for _, v := range lockJSON.Validators {
-		vals = append(vals, DistValidator{PubKey: v.PubKey, CacheRoot: v.CacheRoot, CacheSHA256: v.CacheSHA256, CacheSize: v.CacheSize})
+		vals = append(vals, DistValidator{PubKey: v.PubKey, VRFRoot: v.VRFRoot, CacheRoot: v.CacheRoot, CacheSHA256: v.CacheSHA256, CacheSize: v.CacheSize})
 	}
 
 	sigs := make([][]byte, 0, len(lockJSON.NodeSignatures))
@@ -264,6 +265,10 @@ func unmarshalLockV2(data []byte) (Lock, error) {
 // verifyDistValidatorFieldLengthsV2 returns an error if a v2 validator's fixed size fields have invalid lengths.
 func verifyDistValidatorFieldLengthsV2(val DistValidator) error {
 	if err := checkBytesN(val.PubKey, sszLenXMSSPubKey, "public_key"); err != nil {
+		return err
+	}
+
+	if err := checkBytesN(val.VRFRoot, sszLenXMSSPubKey, "vrf_root"); err != nil {
 		return err
 	}
 
@@ -286,6 +291,10 @@ func (l Lock) verifySignaturesV2() error {
 	for i, val := range l.Validators {
 		if len(val.PubKey) != sszLenXMSSPubKey {
 			return errors.New("invalid leanXMSS public key length", z.Int("dv_index", i), z.Int("length", len(val.PubKey)))
+		}
+
+		if len(val.VRFRoot) != sszLenXMSSPubKey {
+			return errors.New("invalid VRF root length", z.Int("dv_index", i), z.Int("length", len(val.VRFRoot)))
 		}
 
 		if len(val.CacheRoot) != sszLenHash || len(val.CacheSHA256) != sszLenHash || val.CacheSize == 0 {

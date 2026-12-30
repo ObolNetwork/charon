@@ -80,6 +80,11 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		return Lock{}, err
 	}
 
+	vrfSlots, err := VRFSlots(def)
+	if err != nil {
+		return Lock{}, err
+	}
+
 	var password []byte
 	if conf.PasswordFile != "" {
 		if password, err = readPassword(conf.PasswordFile); err != nil {
@@ -103,6 +108,7 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		AnchorEpoch:    layout.AnchorEpoch,
 		StartEpoch:     max(layout.AnchorEpoch, defEpoch),
 		LifetimeEpochs: def.LifetimeEpochs,
+		VRFSlots:       vrfSlots,
 		FastKDF:        conf.TestConfig.FastKDF,
 	}
 
@@ -181,11 +187,17 @@ func dealValidator(spec dealSpec, nodeDirs []string, v int, password []byte) (Lo
 		return LockValidator{}, errors.Wrap(err, "stat cache")
 	}
 
+	if !res.HasVRFRoot {
+		return LockValidator{}, errors.New("the dealer reported no VRF root")
+	}
+
 	return LockValidator{
 		Scheme:      scheme,
 		Threshold:   spec.Threshold,
 		Operators:   spec.Operators,
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
+		VRFRoot:     "0x" + hex.EncodeToString(res.VRFRoot[:]),
+		VRFSlots:    spec.VRFSlots,
 		Leaves:      spec.Ranges,
 		Layout:      spec.Layout,
 		CacheSHA256: "0x" + hex.EncodeToString(res.CacheSHA256[:]),

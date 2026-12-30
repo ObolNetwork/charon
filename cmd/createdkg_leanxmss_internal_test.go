@@ -64,12 +64,23 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + uint32(start-izar), Last: 1<<24 + uint32(start-izar) + 7}}, ranges)
 }
 
-// TestCreateDKGNoIzar: charon create dkg refuses a network without an Izar fork epoch, rather than charon dkg later.
+// TestCreateDKGNoIzar: charon create dkg accepts a network that hasn't scheduled Izar (keys made for a migration
+// before the fork): the keys' window starts at the anchor, leaf A, whatever its epoch.
 func TestCreateDKGNoIzar(t *testing.T) {
+	dir := t.TempDir()
 	cmd := newCreateCmd(newCreateDKGCmd(runCreateDKG))
 	cmd.SetArgs([]string{
 		"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
-		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + t.TempDir(), "--network=hoodi",
+		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir, "--network=hoodi",
 	})
-	require.ErrorContains(t, cmd.Execute(), "Izar fork epoch is unknown")
+	require.NoError(t, cmd.Execute())
+
+	def, err := pq.LoadDefinition(t.Context(), pq.Config{
+		DefFile: filepath.Join(dir, "cluster-definition.json"), Log: log.DefaultConfig(),
+	})
+	require.NoError(t, err)
+
+	_, ranges, err := pq.KeyPlan(def)
+	require.NoError(t, err)
+	require.EqualValues(t, 1<<24, ranges[1].First)
 }

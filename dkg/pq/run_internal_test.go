@@ -34,6 +34,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
 	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
+	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -91,15 +92,57 @@ func TestKeyPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, lr(1<<24+225, 1<<24+228), ranges[1])
 
-	// A network without an Izar epoch can't place the leaves.
-	unknown := def
-	unknown.ForkVersion = []byte{0xde, 0xad, 0x00, 0x01}
-	_, _, err = KeyPlan(unknown)
-	require.ErrorContains(t, err, "Izar fork epoch is unknown")
+	// Izar later than the definition, or not scheduled yet (a migration at Heze): the window starts at leaf A, the same
+	// ranges whatever the epoch turns out to be.
+	future := later
+	future.ForkVersion = TestNetworkForT(t, 1000)
+	layout, ranges, err = KeyPlan(future)
+	require.NoError(t, err)
+	require.Equal(t, lr(1<<24, 1<<24+3), ranges[1])
+	require.EqualValues(t, 1000, layout.AnchorEpoch)
+
+	unscheduled := later
+	unscheduled.ForkVersion = testNetworkNoIzarForT(t)
+	_, ok := NetworkAnchor(unscheduled.ForkVersion)
+	require.False(t, ok)
+	_, unscheduledRanges, err := KeyPlan(unscheduled)
+	require.NoError(t, err)
+	require.Equal(t, ranges, unscheduledRanges)
+
+	// The VRF trees cover twice the lifetime from the definition epoch, from slot 0, whatever the network knows.
+	vrfSlots, err := VRFSlots(def)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*4*32, vrfSlots)
+
+	vrfSlots, err = VRFSlots(unscheduled)
+	require.NoError(t, err)
+	require.EqualValues(t, (225+2*4)*32, vrfSlots)
+
+	vrfFuture, err := VRFSlots(future)
+	require.NoError(t, err)
+	require.Equal(t, vrfSlots, vrfFuture)
 
 	// Only v2 definitions have a key plan.
 	_, _, err = KeyPlan(lock.Definition)
 	require.ErrorContains(t, err, "not a v2")
+}
+
+var registerNoIzar sync.Once
+
+// testNetworkNoIzarForT returns the fork version of a test network that hasn't scheduled Izar.
+func testNetworkNoIzarForT(t *testing.T) []byte {
+	t.Helper()
+
+	fork := []byte{0x9b, 0x9c, 0xff, 0xff}
+
+	registerNoIzar.Do(func() {
+		eth2util.AddTestNetwork(eth2util.Network{
+			ChainID: 0x9b9cffff, Name: "leanxmss-test-no-izar", GenesisForkVersionHex: fmt.Sprintf("%#x", fork),
+			GenesisTimestamp: testGenesis.Unix(), SlotDuration: 12,
+		})
+	})
+
+	return fork
 }
 
 func TestFrameRoundTrip(t *testing.T) {
@@ -162,6 +205,7 @@ func signedLock(t *testing.T, def cluster.Definition, keys []*k1.PrivateKey, val
 func testLockVals(b byte) []LockValidator {
 	return []LockValidator{{
 		XMSSPubKey:  "0x" + strings.Repeat(fmt.Sprintf("%02x", b), pqdv.PublicKeySize),
+		VRFRoot:     "0x" + strings.Repeat("07", vrfRootSize),
 		CacheSHA256: "0x" + strings.Repeat("03", 32),
 		CacheRoot:   "0x" + strings.Repeat("05", 32),
 		CacheSize:   4242,
@@ -524,7 +568,10 @@ func (fakeEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error) 
 	}
 
 	// A keystore-shaped file: its crypto section stands in for the encrypted share, sealed with the password.
-	ks, err := json.Marshal(map[string]any{"crypto": string(params.Password), "pubkey": hex.EncodeToString(pubkey[:])})
+	ks, err := json.Marshal(map[string]any{
+		"crypto": string(params.Password), "pubkey": hex.EncodeToString(pubkey[:]),
+		"vrf": map[string]any{"root": hex.EncodeToString(fakeVRFRoot(pubkey))},
+	})
 	if err != nil {
 		return pubkey, errors.Wrap(err, "marshal keystore")
 	}
@@ -1101,4 +1148,9 @@ func TestRunErasureOnDisk(t *testing.T) {
 
 func lr(first, last uint32) LeafRange {
 	return LeafRange{First: first, Last: last}
+}
+
+// fakeVRFRoot is the fake engine's VRF root of a key.
+func fakeVRFRoot(pubkey [pqdv.PublicKeySize]byte) []byte {
+	return pubkey[:vrfRootSize]
 }

@@ -750,8 +750,8 @@ func hashDefinitionV2(d Definition, hh sszutils.HashWalker, configOnly bool) err
 	return nil
 }
 
-// hashValidatorV2 hashes a v2 validator: its 40-byte leanXMSS group key and its public cache's root, SHA-256
-// and size.
+// hashValidatorV2 hashes a v2 validator: its 40-byte leanXMSS group key, its 40-byte VRF root and its public
+// cache's root, SHA-256 and size.
 func hashValidatorV2(v DistValidator, hh sszutils.HashWalker, _ string) error {
 	indx := hh.Index()
 
@@ -760,17 +760,22 @@ func hashValidatorV2(v DistValidator, hh sszutils.HashWalker, _ string) error {
 		return err
 	}
 
-	// Field (1) 'CacheRoot' Bytes32
+	// Field (1) 'VRFRoot' Bytes40
+	if err := putBytesN(hh, v.VRFRoot, sszLenXMSSPubKey, "vrf_root"); err != nil {
+		return err
+	}
+
+	// Field (2) 'CacheRoot' Bytes32
 	if err := putBytesN(hh, v.CacheRoot, sszLenHash, "cache_root"); err != nil {
 		return err
 	}
 
-	// Field (2) 'CacheSHA256' Bytes32
+	// Field (3) 'CacheSHA256' Bytes32
 	if err := putBytesN(hh, v.CacheSHA256, sszLenHash, "cache_sha256"); err != nil {
 		return err
 	}
 
-	// Field (3) 'CacheSize' uint64
+	// Field (4) 'CacheSize' uint64
 	hh.PutUint64(v.CacheSize)
 
 	hh.Merkleize(indx)

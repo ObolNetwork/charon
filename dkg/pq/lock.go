@@ -73,6 +73,11 @@ func newLock(def cluster.Definition, vals []LockValidator) (Lock, error) {
 			return Lock{}, err
 		}
 
+		vrfRoot, err := decodeHex(v.VRFRoot, vrfRootSize, "vrf_root")
+		if err != nil {
+			return Lock{}, err
+		}
+
 		root, err := decodeHex(v.CacheRoot, 32, "cache_root")
 		if err != nil {
 			return Lock{}, err
@@ -83,7 +88,7 @@ func newLock(def cluster.Definition, vals []LockValidator) (Lock, error) {
 			return Lock{}, err
 		}
 
-		cl.Validators = append(cl.Validators, cluster.DistValidator{PubKey: pubkey, CacheRoot: root, CacheSHA256: sum, CacheSize: v.CacheSize})
+		cl.Validators = append(cl.Validators, cluster.DistValidator{PubKey: pubkey, VRFRoot: vrfRoot, CacheRoot: root, CacheSHA256: sum, CacheSize: v.CacheSize})
 	}
 
 	cl, err := cl.SetLockHash()
@@ -103,6 +108,11 @@ func lockView(cl cluster.Lock) (Lock, error) {
 		return Lock{}, err
 	}
 
+	vrfSlots, err := VRFSlots(def)
+	if err != nil {
+		return Lock{}, err
+	}
+
 	var origin string
 	if def.IsDealer() {
 		origin = OriginDealer
@@ -116,6 +126,8 @@ func lockView(cl cluster.Lock) (Lock, error) {
 			Threshold:   def.Threshold,
 			Operators:   len(def.Operators),
 			XMSSPubKey:  "0x" + hex.EncodeToString(v.PubKey),
+			VRFRoot:     "0x" + hex.EncodeToString(v.VRFRoot),
+			VRFSlots:    vrfSlots,
 			Leaves:      slices.Clone(ranges),
 			Layout:      layout.Name,
 			Role:        dvlayout.RoleCore,

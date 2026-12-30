@@ -253,7 +253,8 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 	}
 
 	if conf.LeanXMSS {
-		// Refuse a network the keys can't anchor to now, not at charon dkg: the key plan needs its Izar fork epoch.
+		// Refuse a definition whose keys can't be planned now, not at charon dkg. A network that hasn't scheduled Izar is
+		// fine: the keys' window then starts at the anchor, whatever its epoch.
 		if conf.testnetConfig.IsNonZero() {
 			eth2util.AddTestNetwork(conf.testnetConfig)
 		}

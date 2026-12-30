@@ -81,7 +81,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	conf.layout, conf.ranges = layout.Name, ranges
+	vrfSlots, err := VRFSlots(def)
+	if err != nil {
+		return err
+	}
+
+	conf.layout, conf.ranges, conf.vrfSlots = layout.Name, ranges, vrfSlots
 
 	n := len(def.Operators)
 	t := def.Threshold
@@ -399,6 +404,7 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		Operators:       n,
 		Threshold:       t,
 		Ranges:          conf.ranges,
+		VRFSlots:        conf.vrfSlots,
 		Session:         uint32(v + 1),
 		StagingDir:      shareDir,
 		OutputDir:       dir,
@@ -536,8 +542,7 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		rv.ErasureFailed = true
 
 		// The key is complete, but MPC keys may survive in the staging dir. Export it only from RAM-backed staging, which
-		// is destroyed with the run; otherwise abandon the key rather than leave them on disk. An aborted result carries
-		// no VRF root; v2.0 keys have no VRF.
+		// is destroyed with the run; otherwise abandon the key rather than leave them on disk.
 		if !stagingRAMBacked {
 			_ = cleanupStaging()
 
@@ -649,11 +654,24 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, errors.Wrap(err, "stat cache")
 	}
 
+	// The VRF root comes from the exported keystore, which tlxmss writes from the staged seed; an aborted result carries
+	// none, and a complete one must agree.
+	vrfRoot, err := keystoreVRFRoot(keystore)
+	if err != nil {
+		return LockValidator{}, err
+	}
+
+	if res.HasVRFRoot && res.VRFRoot != vrfRoot {
+		return LockValidator{}, errors.New("exported VRF root differs from the ceremony")
+	}
+
 	return LockValidator{
 		Scheme:      scheme,
 		Threshold:   t,
 		Operators:   n,
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
+		VRFRoot:     "0x" + hex.EncodeToString(vrfRoot[:]),
+		VRFSlots:    conf.vrfSlots,
 		Leaves:      conf.ranges,
 		Layout:      conf.layout,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),
@@ -932,4 +950,32 @@ func fileSHA256(path string) ([32]byte, error) {
 	}
 
 	return [32]byte(h.Sum(nil)), nil
+}
+
+// keystoreVRFRoot returns the VRF root in a keystore's clear fields.
+func keystoreVRFRoot(keystore string) ([vrfRootSize]byte, error) {
+	b, err := os.ReadFile(keystore)
+	if err != nil {
+		return [vrfRootSize]byte{}, errors.Wrap(err, "read keystore")
+	}
+
+	var ks struct {
+		VRF *struct {
+			Root string `json:"root"`
+		} `json:"vrf"`
+	}
+	if err := json.Unmarshal(b, &ks); err != nil {
+		return [vrfRootSize]byte{}, errors.Wrap(err, "parse keystore")
+	}
+
+	if ks.VRF == nil {
+		return [vrfRootSize]byte{}, errors.New("keystore has no VRF tree")
+	}
+
+	root, err := decodeHex(ks.VRF.Root, vrfRootSize, "keystore vrf.root")
+	if err != nil {
+		return [vrfRootSize]byte{}, err
+	}
+
+	return [vrfRootSize]byte(root), nil
 }
