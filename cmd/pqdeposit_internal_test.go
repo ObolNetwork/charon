@@ -84,7 +84,7 @@ func TestOneOffRequestChecks(t *testing.T) {
 }
 
 // TestBLSLockPairing pairs the BLS lock's validators with the leanXMSS lock's by order: it needs as many validators
-// and no repeated BLS key, and nothing else of the two locks has to match.
+// and no repeated BLS key on the same network, and nothing else of the two locks has to match.
 func TestBLSLockPairing(t *testing.T) {
 	f := newFakeBatch(t, 3)
 	lock := f.lock(t)
@@ -104,14 +104,22 @@ func TestBLSLockPairing(t *testing.T) {
 		return path
 	}
 
-	// Another cluster's BLS lock of as many validators pairs: the definitions need not match.
-	other, _, _ := cluster.NewForT(t, 3, 2, 3, 9, rand.New(rand.NewSource(9)))
+	// A BLS lock of another network doesn't pair.
+	mainnet, _, _ := cluster.NewForT(t, 3, 2, 3, 9, rand.New(rand.NewSource(9)))
+	cfg.BLSLockFile = writeBLS(mainnet)
+	_, err = blsLockPubkeys(cfg, lock)
+	require.ErrorContains(t, err, "different networks")
+
+	sameNetwork := func(d *cluster.Definition) { d.ForkVersion = pq.TestNetworkForT(t, 0) }
+
+	// Another cluster's BLS lock on the same network with as many validators pairs: the definitions need not match.
+	other, _, _ := cluster.NewForT(t, 3, 2, 3, 9, rand.New(rand.NewSource(9)), sameNetwork)
 	cfg.BLSLockFile = writeBLS(other)
 	bls, err = blsLockPubkeys(cfg, lock)
 	require.NoError(t, err)
 	require.Equal(t, hx(other.Validators[2].PubKey), bls[2])
 
-	fewer, _, _ := cluster.NewForT(t, 2, 3, 4, 9, rand.New(rand.NewSource(9)))
+	fewer, _, _ := cluster.NewForT(t, 2, 3, 4, 9, rand.New(rand.NewSource(9)), sameNetwork)
 	cfg.BLSLockFile = writeBLS(fewer)
 	_, err = blsLockPubkeys(cfg, lock)
 	require.ErrorContains(t, err, "different numbers of validators")

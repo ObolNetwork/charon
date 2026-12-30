@@ -201,7 +201,7 @@ func TestOneOffBatchLocalCLI(t *testing.T) {
 	before, err := os.ReadFile(sidecar)
 	require.NoError(t, err)
 
-	other, _, _ := cluster.NewForT(t, 3, 3, 4, 9, rand.New(rand.NewSource(9)))
+	other, _, _ := cluster.NewForT(t, 3, 3, 4, 9, rand.New(rand.NewSource(9)), func(d *cluster.Definition) { d.ForkVersion = pq.TestNetworkForT(t, 0) })
 	b, err := json.Marshal(other)
 	require.NoError(t, err)
 

@@ -40,7 +40,9 @@ type oneOffFixture struct {
 func newOneOffV1(t *testing.T, root string, n int) (cluster.Lock, []*k1.PrivateKey, []string, string) {
 	t.Helper()
 
-	v1, keys, _ := cluster.NewForT(t, n, 3, 4, 7, rand.New(rand.NewSource(7)))
+	// The BLS lock is on the leanXMSS lock's test network: registration pairs only locks of one network.
+	fork := pq.TestNetworkForT(t, 0)
+	v1, keys, _ := cluster.NewForT(t, n, 3, 4, 7, rand.New(rand.NewSource(7)), func(d *cluster.Definition) { d.ForkVersion = fork })
 
 	b, err := json.Marshal(v1)
 	require.NoError(t, err)

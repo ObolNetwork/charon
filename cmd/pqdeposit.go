@@ -1225,8 +1225,8 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 }
 
 // blsLockPubkeys returns the BLS public keys of the v1 lock of --bls-lock-file, paired with the PQ lock's validators
-// by order. Nothing else links the two locks: it checks only that they have as many validators and that no BLS key
-// repeats.
+// by order. Nothing else links the two locks: it checks only that they're for the same network, have as many
+// validators, and that no BLS key repeats.
 func blsLockPubkeys(c pqDepositConfig, lock oneOffLock) ([]string, error) {
 	b, err := os.ReadFile(c.BLSLockFile)
 	if err != nil {
@@ -1240,6 +1240,11 @@ func blsLockPubkeys(c pqDepositConfig, lock oneOffLock) ([]string, error) {
 
 	if err := bl.VerifyHashes(); err != nil {
 		return nil, errors.Wrap(err, "BLS lock hashes")
+	}
+
+	if !bytes.Equal(bl.ForkVersion, lock.ForkVersion[:]) {
+		return nil, usageErr(errors.New("the BLS lock and the leanXMSS lock are for different networks",
+			z.Str("bls_fork_version", hx(bl.ForkVersion)), z.Str("leanxmss_fork_version", hx(lock.ForkVersion[:]))))
 	}
 
 	if len(bl.Validators) != len(lock.Validators) {
