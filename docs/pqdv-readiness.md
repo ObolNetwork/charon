@@ -12,8 +12,8 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
 
 ## What runs
 
-- **Keys.** The PQ DKG (`charon alpha pq dkg`, in process) makes `orbit-v0` core keys for 32 validators: the one-off
-  leaves, 8 attestation epochs and one leaf per class (27 leaves each, about 33 s for all 32).
+- **Keys.** The key ceremony (`charon dkg`'s, in process, of a v2 definition) makes `orbit-v0` keys for 32 validators:
+  the one-off leaves and 8 attestation epochs (24 leaves each), into the v2 lock and layout (design log 29).
 - **Beacon node.** The beaconmock has 32-slot epochs, gloas from genesis (attestations due at 2500 bps), Izar from the
   anchor epoch (consensus-specs v1.7.3, orbit included, as on orb-devnet-1) and its attesting set
   (`beaconmock.WithPQOrbitAttesterDuties`, with `CORE_SIZE` and `ORBIT_SIZE` scaled down in the spec):
@@ -85,7 +85,7 @@ What changes in this mode:
   silver-vc maps about 40 MiB of `/dev/shm` for its spine, under its own `XDG_DATA_HOME` (two clients sharing one
   would share queues). A container with the default 64 MiB `/dev/shm` fits one; a host with more runs all four
   (`-pq-silver-nodes=4`).
-- **The keys** are each node's published VC tree (`--dv-keys <node>/pq-validator-keys`), opened without the cache
+- **The keys** are each node's published VC tree (`--keystores-dir <node>/validator_keys`), opened without the cache
   (silver-vc is proof-only), with leaf records created on first start (`--init-leaf-records`). A silver-vc that
   exits early fails the test.
 - **Each node keeps one validator API address** across its restart, since a VC's beacon node URL is fixed.
@@ -211,7 +211,7 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
 
 ## Gaps
 
-- **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster --pq --dealer`, `tlxmss deal`), but
+- **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster --dealer`, `tlxmss deal`), but
   the test exercises the ceremony, which is the default.
 - **All keys are core-role.** The orbit shape comes only from the duties. Counted orbit attestations (class 4) aren't
   signed by charon yet.
@@ -245,15 +245,15 @@ The same scenario on [kurtosis-charon](https://github.com/ObolNetwork/kurtosis-c
    - `network_params`: Izar at genesis as on orb-devnet-1 (`izar_fork_epoch: 0`, or the package's name for it),
      `seconds_per_slot: 12`, 32-slot epochs;
    - a small attesting set (`CORE_SIZE`, `ORBIT_SIZE` overrides) so the cluster's validators are drawn.
-2. **Keys.** Run `charon alpha pq dkg` in a one-shot Kurtosis service before the charon nodes, with `--pq-layout
-   orbit-v0` and devnet lifetime, and mount each node's `pq/` directory. Put the keys in genesis: with Izar
+2. **Keys.** Run `charon dkg` of a v2 definition (devnet lifetime) in a one-shot Kurtosis service before the charon
+   nodes, and mount each node's lock, caches and participation mark into charon, and `validator_keys/` into its VC. Put the keys in genesis: with Izar
    at genesis, the generator needs each validator's XMSS key and VRF root (a PQ counterpart of
    `preregistered_validator_keys_mnemonic`). After genesis a key joins with an unsigned Izar deposit
    (`0x00×8 ‖ key`, the VRF root in the signature field), with the front-running guards of
    [pqdv.md](pqdv.md#consensus-specs-v173).
-3. **Charon.** `vc_type: charon` with `charon_node_count: 4` and a PQ image. `charon run` would take the cache and
-   public keystores, which isn't wired yet, the PQ routes on the normal validator API listener as for BLS, and a
-   persistent volume for `pq-fence.json`.
+3. **Charon.** `vc_type: charon` with `charon_node_count: 4` and a PQ image. `charon run` would take the lock and the caches,
+   which isn't wired yet, the PQ routes on the normal validator API listener as for BLS, and a
+   persistent volume for `participation.json`.
 4. **VC.** A PQ-capable VC per node, with its keystore share and leaf-record directory on a persistent volume. Until a
    client team ships one, the mock VC of this test can run as a small binary against charon's validator API.
 5. **Faults.** A `kurtosis service stop` or `start` of one charon node in the middle of an epoch, then a stop of another

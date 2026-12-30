@@ -32,7 +32,7 @@ func newCreateRegistrationCmd(runFunc func(context.Context, pqDepositConfig) err
 		Use:   "registration",
 		Short: "Create the experimental EIP-8483 post-quantum registration of an existing BLS cluster",
 		Long: `Create the EIP-8483 post-quantum registration of the validators of an existing BLS cluster, for its withdrawal
-addresses to send: each validator's post-quantum (threshold leanXMSS) key, from the PQ lock of charon alpha pq dkg,
+addresses to send: each validator's post-quantum (threshold leanXMSS) key, from the leanXMSS lock of charon dkg,
 signs the migration proof of possession over (chain id, BLS key, PQ key) at its fixed leaf 0, a canonical message that
 is safe to sign again. A validator listed in --consolidations gets a consolidation entry into its target instead,
 with no signature and no leaf used. It writes pq_registrations/pq_registration_data-<timestamp>.json in
@@ -48,7 +48,7 @@ real funds.
 
 ` + exitCodesHelp,
 		Example: `  # Register every validator with threshold many local shares of each key, as one JSON result.
-  charon create registration --lock-file .charon/pq/cluster-lock.json --bls-lock-file .charon/cluster-lock.json \
+  charon create registration --lock-file leanxmss/.charon/cluster-lock.json --bls-lock-file .charon/cluster-lock.json \
     --validator-private-keys op0/validator_0/keystore.json,op1/validator_0/keystore.json,op2/validator_0/keystore.json --json
 
   # Cold machines: write the request, sign it on each machine, combine.

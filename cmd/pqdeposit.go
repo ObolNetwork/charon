@@ -347,32 +347,30 @@ funds.
 ` + exitCodesHelp,
 		Example: `  # Blank keys now, withdrawal addresses later.
   # 1. Make the keys with no deposit binding: a key ceremony, run by every operator, never signs one.
-  charon alpha pq dkg --lock-file .charon/cluster-lock.json --pq-layout orbit-v0 --pq-role core --pq-vrf-slots 8192
+  charon create dkg ...; charon dkg --definition-file cluster-definition.json
   #    Or, for disposable keys, a trusted dealer that makes every operator's directory at once. A dealer sees every
   #    secret: every command that loads its lock needs --dealer, and refuses it without.
-  charon create cluster --dealer --pq-no-deposit --nodes 4 --threshold 3 --num-validators 2 \
-    --network hoodi --pq-layout orbit-v0 --pq-role core --pq-devnet-lifetime --pq-vrf-slots 8192 --cluster-dir dealt
-  #    Both write each share's one-off records (one_off_records/<operator>, bound to the lock's chain) and the one-off
-  #    round 1 (one_off_rho.json) next to its keystore, so nothing below needs an override or a round-1 exchange.
+  charon create cluster --dealer --nodes 4 --threshold 3 --num-validators 2 --network <izar network> --cluster-dir dealt
+  #    v2.0 output carries no one-off records or round 1 (design log 29): the steps below have no v2 input yet.
 
   # 2. Later, once the withdrawal addresses and the final contract address are known, sign every binding in one batch
   #    on a cold machine that holds threshold many shares of each key (no network). --withdrawal-addresses takes one
   #    address for all validators or one per validator in lock order. If the cluster lock already names withdrawal
   #    addresses, a different one also needs --` + unsafeCredsFlag + ` here (and on every signer and
   #    combine below). For the dealer's keys of step 1, with the shares of operators 0, 1 and 2:
-  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
-    --validator-private-keys "$(ls dealt/node0/pq/validator_*/keystore.json dealt/node1/pq/validator_*/keystore.json dealt/node2/pq/validator_*/keystore.json | paste -sd, -)" \
+  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
+    --validator-private-keys "$(ls dealt/node0/validator_keys/keystore-*.json dealt/node1/validator_keys/keystore-*.json dealt/node2/validator_keys/keystore-*.json | paste -sd, -)" \
     --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --output-dir out \
     --json > sign-result.json
   #    (keys of a key ceremony: drop --dealer and give each operator's pq/cluster-lock.json and keystores).
   #    Or, with each operator's share on its own cold machine, one bundle per machine. prepare takes each key's rho
   #    from the one_off_rho.json next to the lock:
-  charon alpha pq deposit prepare --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
+  charon alpha pq deposit prepare --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
     --withdrawal-addresses 0x...,0x... --deposit-contract 0x... --sweep-threshold 2048 --request request.json
   #    On the cold machine of each operator i (any threshold many), next to its own lock and shares:
-  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node<i>/pq/cluster-lock.json \
+  charon alpha pq deposit sign --offline --dealer --enable-dormant-one-offs --lock-file dealt/node<i>/cluster-lock.json \
     --request request.json --partials-dir .
-  charon alpha pq deposit combine --dealer --enable-dormant-one-offs --lock-file dealt/node0/pq/cluster-lock.json \
+  charon alpha pq deposit combine --dealer --enable-dormant-one-offs --lock-file dealt/node0/cluster-lock.json \
     --request request.json --output-dir out --json     # any order, any machine
 
   # 3. On an online machine: check each key is unused, then send the calldata with any wallet.
@@ -388,7 +386,7 @@ funds.
 
 func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
-	f.StringVar(&c.LockFile, "lock-file", ".charon/pq/cluster-lock.json", "PQ cluster lock (charon alpha pq dkg, v2.0.0). Each validator's public cache is read from validator_<index>/cache.ssz next to it.")
+	f.StringVar(&c.LockFile, "lock-file", ".charon/cluster-lock.json", "leanXMSS cluster lock (v2.0.0, charon dkg or create cluster --dealer). Each validator's public cache is read from caches/<0xkey>.ssz next to it.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id of the lock's network; required when charon does not know its fork version.")
 	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
@@ -446,7 +444,7 @@ func bindLeanXMSSFormatFlag(cmd *cobra.Command, c *pqDepositConfig) {
 
 func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
-	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_*/keystore.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
+	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_keys/keystore-*.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore. Never prompted for.")
 	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster --dealer write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
 }
@@ -1892,7 +1890,7 @@ func itemsOf(items []oneOffItem, xmss [pqreg.XMSSPubkeySize]byte) []oneOffItem {
 	return out
 }
 
-// lockCachePath is the public cache of a lock validator, as charon alpha pq dkg writes it.
+// lockCachePath is the public cache of a lock validator, as charon dkg writes it.
 func lockCachePath(lock oneOffLock, lockIdx int) string {
 	return pq.CacheFile(lock.Dir, lock.Validators[lockIdx].XMSSPubKey)
 }

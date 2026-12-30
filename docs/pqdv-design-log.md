@@ -312,8 +312,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       exact ceremony version, not merely matching charon versions, and a dealer's lock needs `--dealer` everywhere.
     - **The data layout is v1's.** `cluster-lock.json`, `caches/`, a fresh `participation.json` for charon;
       `validator_keys/keystore-<i>.json` and `.txt` for the VC, published in one rename after lock agreement. charon
-      derives its combiner's metadata from the lock, so there is no public keystore file to keep in step, and it
-      refuses to start with secrets readable in its data dir.
+      derives its combiner's metadata from the lock, so there is no public keystore file to keep in step. Whether
+      `charon run` refuses readable secrets in its data dir, given that `validator_keys/` sits there, is open.
     - **One CLI, leanXMSS only.** `charon create cluster --dealer`, `charon create dkg`, `charon dkg`; the definition
       carries what the `--pq-*` flags used to. A test network gives its slot duration and Izar fork epoch with
       `--testnet-slot-duration` and `--testnet-izar-fork-epoch`. BLS keys need charon v1.x.

@@ -279,7 +279,7 @@ groups, and nothing prompts.
 		Example: `  # Build, check and write the unsigned Izar deposits of every validator of a cluster, refusing keys that the beacon
   # node knows with another execution address; send them privately, a small first deposit before the rest.
   charon alpha test registration --request izar-deposit --lock-file .charon/cluster-lock.json \
-    --pq-lock-file .charon/pq/cluster-lock.json --amount 1 --deposit-contract 0x... \
+    --pq-lock-file leanxmss/.charon/cluster-lock.json --amount 1 --deposit-contract 0x... \
     --execution-endpoint http://localhost:8545 --beacon-endpoint http://localhost:5052 --write out --json
 
   # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
@@ -290,7 +290,7 @@ groups, and nothing prompts.
     --deposit-contract 0x... --execution-endpoint http://localhost:8545 --json
 
   # Check the registrations of validators 0 and 2 of a cluster from its locks, and write the checked ones.
-  charon alpha test registration --lock-file .charon/cluster-lock.json --pq-lock-file .charon/pq/cluster-lock.json \
+  charon alpha test registration --lock-file .charon/cluster-lock.json --pq-lock-file leanxmss/.charon/cluster-lock.json \
     --validator-indices 0,2 --signature ... --write out`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -348,7 +348,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all --keystore files; empty reads keystore.txt next to each keystore.")
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
 	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
-	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "PQ cluster lock (charon alpha pq dkg, v2.0.0) for the leanXMSS public key and VRF root.")
+	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "leanXMSS cluster lock (v2.0.0, charon dkg) for the leanXMSS public key and VRF root.")
 	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
@@ -1335,7 +1335,7 @@ func regKeyMaterialTest(_ context.Context, _ *testRegistrationConfig, r *regRequ
 		case !r.HasXMSS:
 			return failedTestResult(res, errors.New("no leanXMSS public key: --keystore, --pq-lock-file or --xmss-pubkey"))
 		case !r.HasVRF:
-			return failedTestResult(res, errors.New("no VRF root: a validator's pq_data needs one (a key made with --pq-vrf-slots)"))
+			return failedTestResult(res, errors.New("no VRF root: a validator's pq_data needs one (v2.0 keys have none)"))
 		}
 
 		res.Measurement = "pq_data " + shortHex(r.XMSSPubkey[:])

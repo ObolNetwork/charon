@@ -162,9 +162,9 @@ validator client's secrets never enter charon's container:
 - **charon derives its combiner from the lock** (`OpenCombiner`): the key, the shape, the ranges of the key plan and
   the cache digests. tlxmss checks the cache's header against them, so a lock whose plan differs from the cache is
   refused at the open, not later as failing proofs.
-- **charon refuses secrets in its data dir.** `CheckNoSecrets` fails if a keystore, a password or a leaf record is
-  readable there, as when `validator_keys/` is mounted into charon's container; `charon run` calls it once it runs
-  leanXMSS duties.
+- **Secrets outside charon's files.** `CheckNoSecrets` fails if a keystore, a password or a leaf record is readable
+  under a directory. `charon run` doesn't call it yet (step 5): on the whole data dir it would refuse the default
+  layout, where `validator_keys/` sits in `.charon/` readable by the same user, so where it applies is still open.
 - **No one-off files in v2.0.** Izar deposits are unsigned, exits go through the EL and leaf 0's proof of possession
   matters only for BLS migration (post-v2), so neither the ceremony nor the dealer leaves one-off records or
   precomputed round 1. The one-off leaves stay reserved in the layout.

@@ -67,7 +67,7 @@ import (
 const (
 	threshold     = 3
 	operators     = 4
-	anchorEpoch   = 1 // Not 0: --pq-start-epoch 0 derives the start from the definition.
+	anchorEpoch   = 1 // Not 0, to cover a network whose Izar fork is after genesis.
 	lifetime      = 8
 	maxRound      = 3
 	slotsPerEpoch = 16 // The beaconmock default.

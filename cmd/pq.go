@@ -32,7 +32,7 @@ func newPQTestCmd(runFunc func(context.Context, pq.CheckConfig, io.Writer) error
 	cmd := &cobra.Command{
 		Use:   "test",
 		Short: "Check the links to all operators before an experimental post-quantum key ceremony",
-		Long: `Check the links to all operators before a multi-hour post-quantum key ceremony (charon alpha pq dkg). All
+		Long: `Check the links to all operators before a multi-hour post-quantum key ceremony (charon dkg). All
 operators run this command at the same time, from the same cluster definition or lock and with the --pq-* flags they
 plan to use. Per peer, it measures the connection type (direct or relayed), the round-trip time, and the throughput in
 both directions with all links busy at once, using the framing and backpressure of the ceremony. It then estimates the
