@@ -3,62 +3,62 @@
 package pq
 
 import (
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/obolnetwork/charon/cluster"
 )
 
-// TestPublishValidatorKeys covers the split of a finished pq dir: the public keystore and the cache stay in charon's
-// tree, the secret files move to the VC's tree in one rename, with the lock hash; nothing secret is left in charon's
-// tree, and a second run refuses to overwrite either tree.
-func TestPublishValidatorKeys(t *testing.T) {
+// TestPublishOutput covers the move of a finished working dir: the caches, the lock and a fresh participation mark for
+// charon, the keystores and passwords to the VC's tree in one rename; nothing else survives, nothing secret is in
+// charon's files, and a second run refuses to overwrite the output.
+func TestPublishOutput(t *testing.T) {
+	cl, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
+	lock := signedLock(t, V2DefinitionForT(t, cl.Definition, 4, false), keys, testLockVals(1))
+
 	data := t.TempDir()
-	pqDir := filepath.Join(data, pqDirName)
-	vdir := filepath.Join(pqDir, "validator_0")
+	vdir := filepath.Join(data, workDirName, "validator_0")
 
 	require.NoError(t, os.MkdirAll(filepath.Join(vdir, OneOffRecordsDir, "0"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, keystoreName), []byte(`{"crypto":{"kdf":{}},"pubkey":"ab","index":0}`), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, passwordName), []byte("pass"), 0o400))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, cacheName), []byte("cache"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(vdir, OneOffRhoFile), []byte("{}"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, OneOffRecordsDir, "0", "leafguard-0"), []byte("r"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pqDir, lockFileName), []byte("{}"), 0o600))
 
-	require.ErrorContains(t, CheckNoSecrets(pqDir), "share secret")
-	require.NoError(t, publishValidatorKeys(pqDir, "0xabcd", 1))
+	require.ErrorContains(t, CheckNoSecrets(data), "share secret")
+	require.NoError(t, publishOutput(data, lock))
 
-	require.NoError(t, CheckNoSecrets(pqDir))
-	require.FileExists(t, filepath.Join(vdir, cacheName))
-	require.FileExists(t, filepath.Join(pqDir, lockFileName))
-
-	public, err := os.ReadFile(filepath.Join(vdir, PublicKeystoreName))
-	require.NoError(t, err)
-	require.JSONEq(t, `{"pubkey":"ab","index":0}`, string(public))
-
-	keys := ValidatorKeysDir(pqDir)
-	require.Equal(t, filepath.Join(data, ValidatorKeysDirName), keys)
-
-	for _, f := range []string{keystoreName, passwordName, OneOffRhoFile, filepath.Join(OneOffRecordsDir, "0", "leafguard-0")} {
-		require.FileExists(t, filepath.Join(keys, "validator_0", f))
-	}
-
-	lockHash, err := os.ReadFile(filepath.Join(keys, LockHashFile))
-	require.NoError(t, err)
-	require.Equal(t, "0xabcd\n", string(lockHash))
+	require.NoDirExists(t, filepath.Join(data, workDirName))
 	require.NoDirExists(t, filepath.Join(data, validatorKeysStaging))
+	require.FileExists(t, filepath.Join(data, lockFileName))
+	require.FileExists(t, filepath.Join(data, "participation.json"))
 
-	// The cache of a keystore in the VC's tree is in charon's tree.
-	require.Equal(t, filepath.Join(vdir, cacheName), CachePath(filepath.Join(keys, "validator_0", keystoreName)))
+	cache, err := os.ReadFile(CacheFile(data, lock.Validators[0].XMSSPubKey))
+	require.NoError(t, err)
+	require.Equal(t, "cache", string(cache))
 
-	// A second run refuses the existing trees.
-	require.Error(t, checkOutputDirs(pqDir))
-	require.NoError(t, os.RemoveAll(pqDir))
-	require.ErrorContains(t, checkOutputDirs(pqDir), "validator keys dir exists")
+	keysDir := filepath.Join(data, ValidatorKeysDirName)
+	keystore, password := KeystoreFiles(keysDir, 0)
+	require.FileExists(t, keystore)
+	require.FileExists(t, password)
+	require.Equal(t, password, PasswordFileOfKeystore(keystore))
+	require.Equal(t, CacheFile(data, "0xab"), CacheFileOfKeystore(keystore, "0xab"))
+
+	// charon's files hold no secret; the VC's tree does, so charon refuses a data dir that still holds it.
+	require.NoError(t, CheckNoSecrets(filepath.Join(data, CachesDirName)))
+	require.ErrorContains(t, CheckNoSecrets(data), "share secret")
+	require.NoError(t, os.RemoveAll(keysDir))
+	require.NoError(t, CheckNoSecrets(data))
+
+	// A second run refuses the existing output.
+	require.ErrorContains(t, checkOutputDirs(data), "earlier key generation")
 }
 
-// TestCheckNoSecretsMissingDir is fine with a missing pq dir.
+// TestCheckNoSecretsMissingDir is fine with a missing dir.
 func TestCheckNoSecretsMissingDir(t *testing.T) {
-	require.NoError(t, CheckNoSecrets(filepath.Join(t.TempDir(), "pq")))
+	require.NoError(t, CheckNoSecrets(filepath.Join(t.TempDir(), "missing")))
 }

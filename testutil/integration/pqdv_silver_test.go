@@ -222,7 +222,7 @@ func (s *pqSilver) start(t *testing.T, i int) {
 
 	dataHome := filepath.Join(s.dataDir[i], "xdg")
 
-	keysDir := filepath.Dir(filepath.Dir(s.h.vals[0].files[i].keystore))
+	keysDir := filepath.Dir(s.h.vals[0].files[i].keystore)
 
 	logFile, err := os.Create(s.logs[i])
 	require.NoError(t, err)
@@ -232,7 +232,7 @@ func (s *pqSilver) start(t *testing.T, i int) {
 		"--network", s.dir,
 		"--beacon-node", "http://"+s.addrs[i],
 		"--distributed",
-		"--dv-keys", keysDir,
+		"--keystores-dir", keysDir,
 		"--dv-attester-rounds", strconv.Itoa(pqRounds),
 		"--data-dir", s.dataDir[i],
 		"--init-leaf-records",

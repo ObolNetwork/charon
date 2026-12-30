@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -650,21 +649,9 @@ func createTestCluster(t *testing.T, numNodes, threshold, numValidators int) str
 
 	clusterDir := t.TempDir()
 
-	args := []string{
-		"create", "cluster",
-		"--cluster-dir", clusterDir,
-		"--nodes", strconv.Itoa(numNodes),
-		"--threshold", strconv.Itoa(threshold),
-		"--num-validators", strconv.Itoa(numValidators),
-		"--network", eth2util.Hoodi.Name,
-		"--fee-recipient-addresses", "0x0000000000000000000000000000000000000000",
-		"--withdrawal-addresses", "0x0000000000000000000000000000000000000000",
-	}
-
-	cmd := cmd.New()
-	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(t.Context())
-	require.NoError(t, err)
+	// The charon create cluster command makes leanXMSS clusters; these tests change v1 BLS clusters.
+	cmd.CreateBLSClusterForT(t, clusterDir, numNodes, threshold, numValidators, eth2util.Hoodi.Name,
+		"0x0000000000000000000000000000000000000000", "0x0000000000000000000000000000000000000000")
 
 	return clusterDir
 }

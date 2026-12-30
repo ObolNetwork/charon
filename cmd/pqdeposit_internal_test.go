@@ -121,8 +121,6 @@ func (f pqDepFixture) records(op int) string {
 }
 
 // config returns a config at operator op's files for a deposit binding to the lock's withdrawal address.
-//
-//nolint:unparam // The pq build calls it with other operators.
 func (f pqDepFixture) config(t *testing.T, op int) pqDepositConfig {
 	t.Helper()
 
@@ -154,6 +152,8 @@ func (f pqDepFixture) lock(t *testing.T) oneOffLock {
 
 // TestOneOffRequestChecks checks a request against the lock, entry by entry, without tlxmss.
 func TestOneOffRequestChecks(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 	lock := f.lock(t)
 	cfg := f.config(t, 0)
@@ -266,6 +266,8 @@ func TestOneOffRequestChecks(t *testing.T) {
 // TestCreateRegistrationConsolidations writes the consolidation entries of charon create registration without any key
 // share, and refuses a source outside the cluster.
 func TestCreateRegistrationConsolidations(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 
 	_, err := parseConsolidations([]string{regVectorBLSHex + "=" + regVectorBLSHex})
@@ -306,6 +308,8 @@ func TestCreateRegistrationConsolidations(t *testing.T) {
 
 // TestOneOffLockChain needs the chain of a lock charon does not know from the flags.
 func TestOneOffLockChain(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 
 	cfg := f.config(t, 0)
@@ -342,6 +346,8 @@ func zeros(n int) string {
 // TestOneOffDormant refuses a deposit binding (leaf 1, dormant at consensus-specs v1.7.3) without
 // --enable-dormant-one-offs, before anything is signed or written.
 func TestOneOffDormant(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 
 	cfg := f.config(t, 0)

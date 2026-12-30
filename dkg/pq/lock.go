@@ -3,8 +3,6 @@
 package pq
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -21,255 +19,148 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-const (
-	// lockVersion is the experimental major version of a PQ cluster lock. It is deliberately not a version that the
-	// cluster package accepts, so charon run and the normal lock loading paths refuse a PQ lock.
-	lockVersion = "v2.0.0"
-	// scheme is the PQ signature scheme id: the scheme of the tlxmss keystores and caches (format v0, leanXMSS at
-	// leanVM bindings-v0.26.0, the lean-xmss format: key P || root, big-endian leaf index, context leanXMSS:160-v1,
-	// cache parameter set leanXMSS:160-v1:h32w4T160).
-	scheme = "leanxmss-threshold-prawns-v0"
-)
+// scheme is the scheme of the tlxmss keystores and caches (format v0, leanXMSS at leanVM bindings-v0.26.0, the
+// lean-xmss format: key P || root, big-endian leaf index, context leanXMSS:160-v1, cache parameter set
+// leanXMSS:160-v1:h32w4T160).
+const scheme = "leanxmss-threshold-prawns-v0"
 
-// Lock is the experimental v2.0.0 cluster lock of a PQ key ceremony. It reuses the v1.11 shape: the definition the
-// ceremony ran from is embedded, the distributed validators carry the PQ fields, and node_signatures holds the k1 (ENR
-// key) signature of each operator over the lock hash, in operator order, as in v1.x locks. signature_aggregate stays
-// empty. It is identical at all operators.
-//
-// In JSON, cluster_definition.version is v2.0.0, so the normal lock loading paths (which pick their parser from it)
-// refuse the file; the version the definition was created with, which its hashes cover, is in definition_version.
+// Lock is a verified v2 cluster lock (cluster.Lock) with each validator's key plan: its ranges and layout come from
+// the definition and its network (KeyPlan), not from the file.
 type Lock struct {
-	Version     string             `json:"version"`
-	Definition  cluster.Definition `json:"cluster_definition"`
-	Validators  []LockValidator    `json:"distributed_validators"`
-	LockHash    string             `json:"lock_hash"`
-	SigAgg      string             `json:"signature_aggregate,omitempty"`
-	NodeSigs    []string           `json:"node_signatures,omitempty"`
-	Description string             `json:"pq_note"`
+	// Cluster is the v2 lock as written to cluster-lock.json.
+	Cluster cluster.Lock
+	// Definition is the lock's definition.
+	Definition cluster.Definition
+	// Validators are the lock's validators with their key plans, in lock order.
+	Validators []LockValidator
+	// LockHash is the 0x-prefixed lock hash.
+	LockHash string
 }
 
-// LockValidator is one PQ distributed validator.
+// LockValidator is a validator of a v2 lock with its key plan: what a signer or combiner pins.
 type LockValidator struct {
-	Scheme     string `json:"scheme"`
-	Threshold  int    `json:"t"`
-	Operators  int    `json:"n"`
-	XMSSPubKey string `json:"xmss_pubkey"`
-	VRFRoot    string `json:"vrf_root,omitempty"`
-	VRFSlots   uint32 `json:"vrf_slots"`
-	// Leaves are the inclusive ranges of leaves (one-time keys) of the key.
-	Leaves []LeafRange `json:"leaves"`
-	// Layout is the leaf layout of the key (gasper-v0 or orbit-v0), with its role under orbit-v0 (core or orbit) and
-	// its anchor epoch; empty for a key of the first leaves.
-	Layout      string        `json:"layout,omitempty"`
-	Role        dvlayout.Role `json:"role,omitempty"`
-	AnchorEpoch uint64        `json:"anchor_epoch,omitempty"`
-	CacheSHA256 string        `json:"cache_sha256"`
-	// CacheRoot is the SSZ hash_tree_root of the cache (the threshold keystore ERC's proposed cache.hash_tree_root),
-	// derived by each node from its own fully verified cache and signed by every node in the lock hash. A VC that
-	// never opens the cache verifies each leaf's commitment by proof against it.
-	CacheRoot string `json:"cache_root"`
-	// Origin is who made the key: empty for a key ceremony, "dealer" for a trusted dealer (charon create cluster --pq
-	// --dealer). It is covered by the lock hash and the node signatures, and every open pins it: tlxmss refuses a
-	// dealer's keystore under a ceremony's pin and the other way round.
-	Origin string `json:"origin,omitempty"`
+	Scheme      string
+	Threshold   int
+	Operators   int
+	XMSSPubKey  string
+	VRFRoot     string
+	VRFSlots    uint32
+	Leaves      []LeafRange
+	Layout      string
+	Role        dvlayout.Role
+	AnchorEpoch uint64
+	CacheSHA256 string
+	CacheRoot   string
+	CacheSize   uint64
+	// Origin is who made the key: empty for a key ceremony, OriginDealer for a trusted dealer (the definition's
+	// dkg_algorithm). Every open pins it: tlxmss refuses a dealer's keystore under a ceremony's pin and the other way.
+	Origin string
 }
 
-// OriginDealer is LockValidator.Origin of a key of a trusted dealer.
+// OriginDealer is the origin of a trusted dealer's key.
 const OriginDealer = "dealer"
 
-// LeafRange is an inclusive range of leaves (one-time keys) of a validator key.
+// LeafRange is an inclusive range of leaves.
 type LeafRange = dvlayout.Range
 
-// lockJSON is the JSON form of a Lock.
-type lockJSON struct {
-	Version           string          `json:"version"`
-	DefinitionVersion string          `json:"definition_version"`
-	Definition        json.RawMessage `json:"cluster_definition"`
-	Validators        []LockValidator `json:"distributed_validators"`
-	LockHash          string          `json:"lock_hash"`
-	SigAgg            string          `json:"signature_aggregate,omitempty"`
-	NodeSigs          []string        `json:"node_signatures,omitempty"`
-	Description       string          `json:"pq_note"`
-}
-
-// MarshalJSON writes the definition with version v2.0.0 and its own version in definition_version.
-func (l Lock) MarshalJSON() ([]byte, error) {
-	def, err := setDefinitionVersion(l.Definition, lockVersion)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := json.Marshal(lockJSON{
-		Version:           l.Version,
-		DefinitionVersion: l.Definition.Version,
-		Definition:        def,
-		Validators:        l.Validators,
-		LockHash:          l.LockHash,
-		SigAgg:            l.SigAgg,
-		NodeSigs:          l.NodeSigs,
-		Description:       l.Description,
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "marshal lock")
-	}
-
-	return resp, nil
-}
-
-// UnmarshalJSON restores the definition version from definition_version.
-func (l *Lock) UnmarshalJSON(data []byte) error {
-	var raw lockJSON
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return errors.Wrap(err, "unmarshal lock")
-	}
-
-	fields := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(raw.Definition, &fields); err != nil {
-		return errors.Wrap(err, "unmarshal definition fields")
-	}
-
-	version, err := json.Marshal(raw.DefinitionVersion)
-	if err != nil {
-		return errors.Wrap(err, "marshal version")
-	}
-
-	fields["version"] = version
-
-	b, err := json.Marshal(fields)
-	if err != nil {
-		return errors.Wrap(err, "marshal definition fields")
-	}
-
-	var def cluster.Definition
-	if err := json.Unmarshal(b, &def); err != nil {
-		return errors.Wrap(err, "unmarshal definition")
-	}
-
-	*l = Lock{
-		Version:     raw.Version,
-		Definition:  def,
-		Validators:  raw.Validators,
-		LockHash:    raw.LockHash,
-		SigAgg:      raw.SigAgg,
-		NodeSigs:    raw.NodeSigs,
-		Description: raw.Description,
-	}
-
-	return nil
-}
-
-// setDefinitionVersion returns the JSON of the definition with another version field.
-func setDefinitionVersion(def cluster.Definition, version string) (json.RawMessage, error) {
-	b, err := json.Marshal(def)
-	if err != nil {
-		return nil, errors.Wrap(err, "marshal definition")
-	}
-
-	fields := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(b, &fields); err != nil {
-		return nil, errors.Wrap(err, "unmarshal definition fields")
-	}
-
-	v, err := json.Marshal(version)
-	if err != nil {
-		return nil, errors.Wrap(err, "marshal version")
-	}
-
-	fields["version"] = v
-
-	resp, err := json.Marshal(fields)
-	if err != nil {
-		return nil, errors.Wrap(err, "marshal definition fields")
-	}
-
-	return resp, nil
-}
-
-const lockNote = "experimental post-quantum (threshold leanXMSS) lock of charon alpha pq dkg; not accepted by charon run"
-
-// newLock returns the lock of the validators with its lock hash.
+// newLock returns the v2 lock of the validators with its lock hash and no node signatures.
 func newLock(def cluster.Definition, vals []LockValidator) (Lock, error) {
-	lock := Lock{
-		Version:     lockVersion,
-		Definition:  def,
-		Validators:  vals,
-		Description: lockNote,
+	cl := cluster.Lock{Definition: def}
+
+	for _, v := range vals {
+		pubkey, err := decodeHex(v.XMSSPubKey, pqdv.PublicKeySize, "xmss_pubkey")
+		if err != nil {
+			return Lock{}, err
+		}
+
+		root, err := decodeHex(v.CacheRoot, 32, "cache_root")
+		if err != nil {
+			return Lock{}, err
+		}
+
+		sum, err := decodeHex(v.CacheSHA256, 32, "cache_sha256")
+		if err != nil {
+			return Lock{}, err
+		}
+
+		cl.Validators = append(cl.Validators, cluster.DistValidator{PubKey: pubkey, CacheRoot: root, CacheSHA256: sum, CacheSize: v.CacheSize})
 	}
 
-	hash, err := hashLock(lock)
+	cl, err := cl.SetLockHash()
 	if err != nil {
 		return Lock{}, err
 	}
 
-	lock.LockHash = "0x" + hex.EncodeToString(hash[:])
+	return lockView(cl)
+}
+
+// lockView returns the lock with each validator's key plan.
+func lockView(cl cluster.Lock) (Lock, error) {
+	def := cl.Definition
+
+	layout, ranges, err := KeyPlan(def)
+	if err != nil {
+		return Lock{}, err
+	}
+
+	var origin string
+	if def.IsDealer() {
+		origin = OriginDealer
+	}
+
+	lock := Lock{Cluster: cl, Definition: def, LockHash: "0x" + hex.EncodeToString(cl.LockHash)}
+
+	for _, v := range cl.Validators {
+		lock.Validators = append(lock.Validators, LockValidator{
+			Scheme:      scheme,
+			Threshold:   def.Threshold,
+			Operators:   len(def.Operators),
+			XMSSPubKey:  "0x" + hex.EncodeToString(v.PubKey),
+			Leaves:      slices.Clone(ranges),
+			Layout:      layout.Name,
+			Role:        dvlayout.RoleCore,
+			AnchorEpoch: layout.AnchorEpoch,
+			CacheSHA256: "0x" + hex.EncodeToString(v.CacheSHA256),
+			CacheRoot:   "0x" + hex.EncodeToString(v.CacheRoot),
+			CacheSize:   v.CacheSize,
+			Origin:      origin,
+		})
+	}
 
 	return lock, nil
 }
 
-// hashLock returns the sha256 of the JSON of the lock without its hash and signatures.
+// hashLock returns the lock hash.
 func hashLock(lock Lock) ([32]byte, error) {
-	lock.LockHash = ""
-	lock.SigAgg = ""
-	lock.NodeSigs = nil
-
-	b, err := json.Marshal(lock)
-	if err != nil {
-		return [32]byte{}, errors.Wrap(err, "marshal lock")
+	if len(lock.Cluster.LockHash) != 32 {
+		return [32]byte{}, errors.New("lock without a lock hash")
 	}
 
-	return sha256.Sum256(b), nil
+	return [32]byte(lock.Cluster.LockHash), nil
 }
 
 // setNodeSigs returns the lock with the operator signatures over its lock hash, in operator order.
 func setNodeSigs(lock Lock, sigs [][]byte) Lock {
-	lock.NodeSigs = nil
-	for _, sig := range sigs {
-		lock.NodeSigs = append(lock.NodeSigs, "0x"+hex.EncodeToString(sig))
-	}
+	lock.Cluster.NodeSignatures = slices.Clone(sigs)
 
 	return lock
 }
 
-// verifyLock checks the lock hash and the operator signatures of a lock read back from JSON.
+// verifyLock checks the lock's hashes and its node signatures: every operator's, with its ENR key.
 func verifyLock(lock Lock) error {
-	if lock.Version != lockVersion {
-		return errors.New("unsupported PQ lock version", z.Str("version", lock.Version))
+	if err := lock.Cluster.VerifyHashes(); err != nil {
+		return errors.Wrap(err, "verify lock hashes")
 	}
 
-	hash, err := hashLock(lock)
-	if err != nil {
-		return err
-	}
-
-	if lock.LockHash != "0x"+hex.EncodeToString(hash[:]) {
-		return errors.New("PQ lock hash mismatch")
-	}
-
-	peers, err := lock.Definition.Peers()
-	if err != nil {
-		return errors.Wrap(err, "lock operators")
-	}
-
-	if len(lock.NodeSigs) != len(peers) {
-		return errors.New("PQ lock needs a node signature of each operator", z.Int("signatures", len(lock.NodeSigs)), z.Int("operators", len(peers)))
-	}
-
-	for i, s := range lock.NodeSigs {
-		sig, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
-		if err != nil {
-			return errors.Wrap(err, "decode node signature", z.Int("operator", i))
-		}
-
-		if err := verifyLockSig(peers[i], hash, sig); err != nil {
-			return errors.Wrap(err, "PQ lock node signature", z.Int("operator", i))
-		}
+	if err := lock.Cluster.VerifySignatures(nil); err != nil {
+		return errors.Wrap(err, "verify lock signatures")
 	}
 
 	return nil
 }
 
 func writeLock(path string, lock Lock) error {
-	b, err := json.MarshalIndent(lock, "", " ")
+	b, err := json.MarshalIndent(lock.Cluster, "", " ")
 	if err != nil {
 		return errors.Wrap(err, "marshal lock")
 	}
@@ -288,64 +179,52 @@ func readLock(path string) (Lock, error) {
 		return Lock{}, errors.Wrap(err, "read lock", z.Str("path", path))
 	}
 
-	var lock Lock
-
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if err := dec.Decode(&lock); err != nil {
+	var cl cluster.Lock
+	if err := json.Unmarshal(b, &cl); err != nil {
 		return Lock{}, errors.Wrap(err, "unmarshal lock", z.Str("path", path))
+	}
+
+	if !cluster.IsV2(cl.Version) {
+		return Lock{}, errors.New("not a v2 (leanXMSS) cluster lock", z.Str("version", cl.Version), z.Str("path", path))
+	}
+
+	lock, err := lockView(cl)
+	if err != nil {
+		return Lock{}, err
 	}
 
 	return lock, verifyLock(lock)
 }
 
-// ImportMode is how the importer expects a PQ cluster lock to have been made. There is no inference from the lock
-// itself: a lock stripped of its signatures must not pass for one made another way, and a dealer's lock never passes
-// for a ceremony's.
+// ImportMode is how the importer expects a cluster lock's keys to have been made. There is no inference from the lock
+// itself: a dealer's lock never passes for a ceremony's.
 type ImportMode int
 
 const (
-	// ImportDKG expects a lock of a completed DKG, signed by every operator over its lock hash, whose keys are all of
-	// the ceremony (no origin). It is the default of every caller.
+	// ImportDKG expects a lock of a completed key ceremony (dkg_algorithm leanxmss-dkg/1), signed by every operator.
 	ImportDKG ImportMode = iota + 1
-	// ImportDealer expects a lock of a trusted dealer (charon create cluster --pq --dealer): every key's origin is
-	// "dealer", inside the lock hash and the operator signatures. The dealer made the operators' keys too, so the
-	// signatures show the lock is the dealer's, not that the operators agreed: callers take it only behind an explicit
-	// --dealer.
+	// ImportDealer expects a trusted dealer's lock (dkg_algorithm dealer/1). The dealer made the operators' keys too, so
+	// the signatures show the lock is the dealer's, not that the operators agreed: callers take it only behind an
+	// explicit --dealer.
 	ImportDealer
 )
 
-// ReadLock reads a PQ cluster lock made as mode expects and verifies it. It needs the lock hash and a valid signature
-// of every operator over it, so a failed ceremony's unsigned lock, or a signed lock with its signatures removed, is
-// refused. Under ImportDKG a lock with a dealer's key is refused, under ImportDealer a lock with any other key. Import
-// a key only with the pin of a lock read this way (LockValidator.Pin), which carries its origin to tlxmss.
+// ReadLock reads a v2 cluster lock made as mode expects and verifies its hashes and every operator's node signature,
+// so a failed ceremony's unsigned lock, or a signed lock with its signatures removed, is refused. Import a key only
+// with the pin of a lock read this way (LockValidator.Pin), which carries its origin to tlxmss.
 func ReadLock(path string, mode ImportMode) (Lock, error) {
-	var want string
-
-	switch mode {
-	case ImportDKG:
-	case ImportDealer:
-		want = OriginDealer
-	default:
-		return Lock{}, errors.New("PQ lock import needs an explicit mode", z.Int("mode", int(mode)))
-	}
-
 	lock, err := readLock(path)
 	if err != nil {
 		return Lock{}, err
 	}
 
-	for _, val := range lock.Validators {
-		switch {
-		case val.Origin == want:
-		case val.Origin == OriginDealer:
-			return Lock{}, errors.New("the PQ lock's keys were made by a trusted dealer, who saw every secret: give --dealer to accept them",
-				z.Str("xmss_pubkey", val.XMSSPubKey))
-		case mode == ImportDealer:
-			return Lock{}, errors.New("the PQ lock's keys were made by a key ceremony, not a dealer: drop --dealer",
-				z.Str("xmss_pubkey", val.XMSSPubKey), z.Str("origin", val.Origin))
-		default:
-			return Lock{}, errors.New("unknown key origin in PQ lock", z.Str("origin", val.Origin))
-		}
+	switch {
+	case mode == ImportDKG && lock.Definition.IsDealer():
+		return Lock{}, errors.New("the lock's keys were made by a trusted dealer, who saw every secret: give --dealer to accept them")
+	case mode == ImportDealer && !lock.Definition.IsDealer():
+		return Lock{}, errors.New("the lock's keys were made by a key ceremony, not a dealer: drop --dealer")
+	case mode != ImportDKG && mode != ImportDealer:
+		return Lock{}, errors.New("lock import needs an explicit mode", z.Int("mode", int(mode)))
 	}
 
 	return lock, nil
@@ -360,16 +239,15 @@ func ImportModeOf(dealer bool) ImportMode {
 	return ImportDKG
 }
 
-// NewDealerLock returns the lock of a trusted dealer's keys, each of origin "dealer", signed by every operator key
-// (the dealer made them all), in operator order.
+// NewDealerLock returns the lock of a trusted dealer's keys (the definition's dkg_algorithm is dealer/1), signed by
+// every operator key (the dealer made them all), in operator order.
 func NewDealerLock(def cluster.Definition, vals []LockValidator, keys []*k1.PrivateKey) (Lock, error) {
 	if len(keys) != len(def.Operators) {
 		return Lock{}, errors.New("a dealer lock needs every operator's key")
 	}
 
-	vals = slices.Clone(vals)
-	for i := range vals {
-		vals[i].Origin = OriginDealer
+	if !def.IsDealer() {
+		return Lock{}, errors.New("a dealer lock needs a definition with dkg_algorithm " + cluster.DKGAlgoDealer)
 	}
 
 	lock, err := newLock(def, vals)
@@ -398,7 +276,7 @@ func NewDealerLock(def cluster.Definition, vals []LockValidator, keys []*k1.Priv
 	return lock, verifyLock(lock)
 }
 
-// WriteLock writes a PQ lock, read-only, to a new file.
+// WriteLock writes a lock, read-only, to a new file.
 func WriteLock(path string, lock Lock) error {
 	return writeLock(path, lock)
 }
@@ -406,9 +284,9 @@ func WriteLock(path string, lock Lock) error {
 // mismatchReport is the diagnostic file of a ceremony whose lock differs from a peer's. It holds the unsigned lock
 // under a field, so it never parses as a lock and cannot be imported.
 type mismatchReport struct {
-	Note     string   `json:"note"`
-	Peers    []string `json:"mismatched_peers"`
-	Unsigned Lock     `json:"unsigned_lock"`
+	Note     string       `json:"note"`
+	Peers    []string     `json:"mismatched_peers"`
+	Unsigned cluster.Lock `json:"unsigned_lock"`
 }
 
 // writeMismatch writes the diagnostic file of a lock mismatch.
@@ -416,7 +294,7 @@ func writeMismatch(path string, lock Lock, peers []string) error {
 	b, err := json.MarshalIndent(mismatchReport{
 		Note:     "diagnostic only: the ceremony failed and this lock is unsigned; it cannot be imported",
 		Peers:    peers,
-		Unsigned: lock,
+		Unsigned: lock.Cluster,
 	}, "", " ")
 	if err != nil {
 		return errors.Wrap(err, "marshal mismatch report")
@@ -436,19 +314,19 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		return pqdv.Pin{}, errors.New("not a leanxmss-threshold-prawns-v0 key", z.Str("scheme", v.Scheme))
 	}
 
-	pubkey, err := hex.DecodeString(strings.TrimPrefix(v.XMSSPubKey, "0x"))
-	if err != nil || len(pubkey) != pqdv.PublicKeySize {
-		return pqdv.Pin{}, errors.New("invalid xmss_pubkey in lock")
+	pubkey, err := decodeHex(v.XMSSPubKey, pqdv.PublicKeySize, "xmss_pubkey")
+	if err != nil {
+		return pqdv.Pin{}, err
 	}
 
-	sum, err := hex.DecodeString(strings.TrimPrefix(v.CacheSHA256, "0x"))
-	if err != nil || len(sum) != 32 {
-		return pqdv.Pin{}, errors.New("invalid cache_sha256 in lock")
+	sum, err := decodeHex(v.CacheSHA256, 32, "cache_sha256")
+	if err != nil {
+		return pqdv.Pin{}, err
 	}
 
-	root, err := hex.DecodeString(strings.TrimPrefix(v.CacheRoot, "0x"))
-	if err != nil || len(root) != 32 {
-		return pqdv.Pin{}, errors.New("invalid cache_root in lock")
+	root, err := decodeHex(v.CacheRoot, 32, "cache_root")
+	if err != nil {
+		return pqdv.Pin{}, err
 	}
 
 	if len(v.Leaves) == 0 {
@@ -478,4 +356,14 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		AnchorEpoch: v.AnchorEpoch,
 		Origin:      origin,
 	}, nil
+}
+
+// decodeHex decodes 0x-prefixed hex of n bytes.
+func decodeHex(s string, n int, field string) ([]byte, error) {
+	b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
+	if err != nil || len(b) != n {
+		return nil, errors.New("invalid hex in lock", z.Str("field", field))
+	}
+
+	return b, nil
 }

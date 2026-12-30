@@ -290,7 +290,7 @@ type pqDepositConfig struct {
 	Unsafe           bool
 	// EnableDormant allows the dormant one-off leaves (--enable-dormant-one-offs).
 	EnableDormant bool
-	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --pq --dealer).
+	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --dealer).
 	Dealer bool
 	Log    log.Config
 
@@ -350,7 +350,7 @@ funds.
   charon alpha pq dkg --lock-file .charon/cluster-lock.json --pq-layout orbit-v0 --pq-role core --pq-vrf-slots 8192
   #    Or, for disposable keys, a trusted dealer that makes every operator's directory at once. A dealer sees every
   #    secret: every command that loads its lock needs --dealer, and refuses it without.
-  charon create cluster --pq --dealer --pq-no-deposit --nodes 4 --threshold 3 --num-validators 2 \
+  charon create cluster --dealer --pq-no-deposit --nodes 4 --threshold 3 --num-validators 2 \
     --network hoodi --pq-layout orbit-v0 --pq-role core --pq-devnet-lifetime --pq-vrf-slots 8192 --cluster-dir dealt
   #    Both write each share's one-off records (one_off_records/<operator>, bound to the lock's chain) and the one-off
   #    round 1 (one_off_rho.json) next to its keystore, so nothing below needs an override or a round-1 exchange.
@@ -391,7 +391,7 @@ func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f.StringVar(&c.LockFile, "lock-file", ".charon/pq/cluster-lock.json", "PQ cluster lock (charon alpha pq dkg, v2.0.0). Each validator's public cache is read from validator_<index>/cache.ssz next to it.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id of the lock's network; required when charon does not know its fork version.")
 	f.StringVar(&c.NetworkName, "network-name", "", "network_name of the output files; required when charon does not know the lock's fork version.")
-	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --pq --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
+	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
 	f.BoolVar(&c.EnableDormant, dormantOneOffsFlag, false, dormantOneOffsHelp)
 	bindLogFlags(f, &c.Log)
@@ -448,7 +448,7 @@ func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
 	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_*/keystore.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore. Never prompted for.")
-	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster --pq --dealer write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
+	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster --dealer write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -1894,7 +1894,7 @@ func itemsOf(items []oneOffItem, xmss [pqreg.XMSSPubkeySize]byte) []oneOffItem {
 
 // lockCachePath is the public cache of a lock validator, as charon alpha pq dkg writes it.
 func lockCachePath(lock oneOffLock, lockIdx int) string {
-	return filepath.Join(lock.Dir, fmt.Sprintf("validator_%d", lockIdx), "cache.ssz")
+	return pq.CacheFile(lock.Dir, lock.Validators[lockIdx].XMSSPubKey)
 }
 
 // readRhoFiles reads precomputed round-1 values: --rho-file if given, else every validator_*/one_off_rho.json in the
@@ -1904,7 +1904,7 @@ func readRhoFiles(path string, lock oneOffLock) (map[string]map[string]string, e
 		return readRhoFile(path)
 	}
 
-	files, err := filepath.Glob(filepath.Join(pq.ValidatorKeysDir(lock.Dir), "validator_*", pq.OneOffRhoFile))
+	files, err := filepath.Glob(filepath.Join(lock.Dir, pq.ValidatorKeysDirName, "validator_*", pq.OneOffRhoFile))
 	if err != nil {
 		return nil, errors.Wrap(err, "find rho files")
 	}
@@ -1959,7 +1959,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 	paths := c.Keystores
 	if len(paths) == 0 {
 		var err error
-		if paths, err = filepath.Glob(filepath.Join(pq.ValidatorKeysDir(lock.Dir), "validator_*", "keystore.json")); err != nil {
+		if paths, err = filepath.Glob(filepath.Join(lock.Dir, pq.ValidatorKeysDirName, "keystore-*.json")); err != nil {
 			return nil, errors.Wrap(err, "find keystores")
 		}
 	}
@@ -2010,7 +2010,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 
 		passFile := c.PasswordFile
 		if passFile == "" {
-			passFile = filepath.Join(dir, "keystore.txt")
+			passFile = pq.PasswordFileOfKeystore(path)
 		}
 
 		pass, err := os.ReadFile(passFile)
@@ -2020,7 +2020,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 
 		s.Password = bytes.TrimRight(pass, "\r\n")
 
-		if cache := pq.CachePath(path); fileExists(cache) {
+		if cache := pq.CacheFileOfKeystore(path, ks.Pubkey); fileExists(cache) {
 			s.Cache = cache
 		}
 

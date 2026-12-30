@@ -27,11 +27,11 @@ import (
 const refuseGrace = time.Second
 
 // errMismatch is the hint of a sync refusal: the peers signed another session hash.
-const errMismatch = "peer runs another PQ DKG: the definition and the --pq-* flags must match at all operators"
+const errMismatch = "peer runs another key ceremony: the definition and the charon version must match at all operators"
 
 // newSession returns the session hash that the operators agree on via dkg/sync and that binds the bcast messages: a
 // hash of the protocol, the definition hash and the digest of the PQ parameters. The sync protocol checks each peer's
-// signature over it, so a peer with another definition or another --pq-* flag is refused at connect, without a change to
+// signature over it, so a peer with another definition or ceremony parameters is refused at connect, without a change to
 // the sync wire format.
 func newSession(protoID string, defHash []byte, params [32]byte) []byte {
 	h := sha256.New()

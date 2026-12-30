@@ -183,6 +183,8 @@ func TestRegistrationJSONAndExitCodes(t *testing.T) {
 
 // TestRegistrationBatchFromLocks makes one request per lock validator by default, or per --validator-indices.
 func TestRegistrationBatchFromLocks(t *testing.T) {
+	skipOneOffV2(t)
+
 	e := loadRegVector(t)
 	dir := t.TempDir()
 

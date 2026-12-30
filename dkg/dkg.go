@@ -85,6 +85,29 @@ type Config struct {
 
 	Zipped   bool
 	Nickname string
+
+	// LeanXMSS configures the leanXMSS key ceremony of a v2 definition, which charon dkg runs instead of the BLS DKG.
+	LeanXMSS LeanXMSSConfig
+}
+
+// LeanXMSSConfig configures the leanXMSS key ceremony of a v2 definition.
+type LeanXMSSConfig struct {
+	// StagingDir is the base of the private directory for the unencrypted shares during each ceremony: RAM-backed
+	// (tmpfs) or encrypted storage outside the data dir. Empty uses /dev/shm if present.
+	StagingDir string
+	// Threads bounds the worker threads of a ceremony, 0 for the available parallelism.
+	Threads int
+	// BatchesInFlight bounds the MPC batches in flight of a ceremony.
+	BatchesInFlight int
+	// CeremonyTimeout bounds each validator's key ceremony.
+	CeremonyTimeout time.Duration
+	// PasswordFile holds the password of every keystore; empty generates a random one per keystore.
+	PasswordFile string
+	// ReportFile, if set, receives a JSON report of the ceremonies.
+	ReportFile string
+	// Testnet is the custom test network of the definition, when charon doesn't know it: its genesis, slot duration
+	// and Izar fork epoch place the keys' leaves.
+	Testnet eth2util.Network
 }
 
 // TestConfig defines additional test-only config for DKG.

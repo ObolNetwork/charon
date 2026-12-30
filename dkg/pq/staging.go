@@ -59,7 +59,7 @@ func newStaging(ctx context.Context, configured, dataDir string) (ReportStaging,
 	}
 
 	if within(resolved, data) {
-		return ReportStaging{}, errors.New("--pq-staging-dir must be outside the data dir and the PQ output: it holds unencrypted key shares",
+		return ReportStaging{}, errors.New("--staging-dir must be outside the data dir and the PQ output: it holds unencrypted key shares",
 			z.Str("staging_dir", resolved), z.Str("data_dir", data))
 	}
 
@@ -79,7 +79,7 @@ func newStaging(ctx context.Context, configured, dataDir string) (ReportStaging,
 		log.Info(ctx, "Staging unencrypted key shares in RAM-backed storage", z.Str("staging_dir", dir))
 	} else {
 		log.Warn(ctx, "PQ DKG staging dir is not on tmpfs: unless the file system is encrypted, unencrypted key shares "+
-			"may survive their removal on disk or in snapshots; set --pq-staging-dir to a tmpfs", nil, z.Str("staging_dir", dir))
+			"may survive their removal on disk or in snapshots; set --staging-dir to a tmpfs", nil, z.Str("staging_dir", dir))
 	}
 
 	return staging, nil

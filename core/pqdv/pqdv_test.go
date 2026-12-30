@@ -74,6 +74,21 @@ const (
 	valIdx        = 42
 )
 
+// orbitLayout returns the v2.0 layout of the test keys: orbit-v0 anchored at anchorEpoch, without rare-duty classes.
+func orbitLayout() dvlayout.Layout {
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch, dvlayout.DevnetLifetimeEpochs)
+	if err != nil {
+		panic(err)
+	}
+
+	layout, err = layout.WithClasses(dvlayout.MinClassLeaves)
+	if err != nil {
+		panic(err)
+	}
+
+	return layout
+}
+
 // keyFiles are the PQ key files of one operator: public is the keystore without its crypto section, all that
 // charon's combiner gets.
 type keyFiles struct {
@@ -119,8 +134,8 @@ func keys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]key
 	return sharedKeys.files, sharedKeys.pubkey
 }
 
-// generateKeys runs the PQ DKG (charon alpha pq dkg) of a 3-of-4 cluster with one tiny gasper-v0 key: the one-off
-// leaves, 8 attestation epochs from the anchor and one leaf per rare-duty class.
+// generateKeys runs the leanXMSS key ceremony (charon dkg of a v2 definition) of a 3-of-4 cluster with one tiny
+// orbit-v0 key: the one-off leaves and 8 attestation epochs from the anchor.
 func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*k1.PrivateKey) ([]keyFiles, [pqdv.PublicKeySize]byte) {
 	t.Helper()
 
@@ -128,6 +143,8 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 	defer cancel()
 
 	relayAddr := relay.StartRelay(ctx, t)
+
+	def = pq.V2DefinitionAtForT(t, def, lifetime, false, anchorEpoch)
 
 	var (
 		eg   errgroup.Group
@@ -158,12 +175,6 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 			DataDir:          dir,
 			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:              log.DefaultConfig(),
-			Layout:           dvlayout.GasperV0,
-			AnchorEpoch:      anchorEpoch,
-			AnchorEpochSet:   true,
-			StartEpoch:       anchorEpoch,
-			LifetimeEpochs:   lifetime,
-			ClassLeaves:      1,
 			Threads:          2,
 			CeremonyTimeout:  10 * time.Minute,
 			ProgressInterval: time.Minute,
@@ -195,22 +206,21 @@ func generateKeys(t *testing.T, root string, def cluster.Definition, p2pKeys []*
 	)
 
 	for _, dir := range dirs {
-		vdir := filepath.Join(dir, "pq", "validator_0")
-		password, err := os.ReadFile(filepath.Join(vdir, "keystore.txt"))
+		keystore, passwordFile := pq.KeystoreFiles(filepath.Join(dir, pq.ValidatorKeysDirName), 0)
+		password, err := os.ReadFile(passwordFile)
 		require.NoError(t, err)
 
 		// The pin comes from the operator-signed lock, verified on read.
-		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"), pq.ImportDKG)
+		lock, err := pq.ReadLock(filepath.Join(dir, "cluster-lock.json"), pq.ImportDKG)
 		require.NoError(t, err)
 
 		pin, err := lock.Validators[0].Pin()
 		require.NoError(t, err)
 
-		keystore := filepath.Join(vdir, "keystore.json")
 		files = append(files, keyFiles{
 			keystore: keystore,
 			password: password,
-			cache:    filepath.Join(vdir, "cache.ssz"),
+			cache:    pq.CacheFile(dir, lock.Validators[0].XMSSPubKey),
 			public:   publicKeystore(t, keystore),
 			pin:      pin,
 		})
@@ -332,8 +342,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 	bmock, err := beaconmock.New(t.Context(), beaconmock.WithGenesisTime(time.Time{}))
 	require.NoError(t, err)
 
-	layout, err := dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
-	require.NoError(t, err)
+	layout := orbitLayout()
 
 	tc := &testCluster{
 		pubkey: core.PubKey("0x" + hex.EncodeToString(xmss[:])),
@@ -1869,8 +1878,7 @@ func TestSignerOpenModes(t *testing.T) {
 	files, xmss := keys(t, lock.Definition, p2pKeys)
 	f := files[0]
 
-	layout, err := dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
-	require.NoError(t, err)
+	layout := orbitLayout()
 
 	// The boot epoch C: the epoch of the first trusted upper bound of the time at the RECOVER start.
 	const bootEpoch = anchorEpoch
@@ -1962,14 +1970,6 @@ func TestSignerOpenModes(t *testing.T) {
 	require.NoError(t, round1(s, fence))
 	require.ErrorIs(t, round1(s, leaf), pqdv.ErrRefused, "the fence survives the restart")
 	require.ErrorIs(t, round1(s, 1), pqdv.ErrRefused)
-
-	proposer, err := layout.RareLeaf(dvlayout.ClassProposer, 0)
-	require.NoError(t, err)
-	require.ErrorIs(t, round1(s, proposer), pqdv.ErrRefused)
-
-	state, err = s.GuardState(proposer)
-	require.NoError(t, err)
-	require.Equal(t, pqdv.GuardPending, state.Status)
 }
 
 // TestPinnedImport covers the pin from the signed lock: a replaced cache with a keystore rewritten to match it, and
@@ -2076,16 +2076,11 @@ func TestPinnedImport(t *testing.T) {
 	require.Equal(t, f.pin.CacheRoot, s.CacheRoot())
 	s.Close()
 
-	// A pinned layout must match the cluster's: its name, role and anchor epoch.
-	require.NoError(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs)))
-	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch+1, dvlayout.DevnetLifetimeEpochs)), "anchor epoch")
+	// A pinned layout must match the cluster's: its name and anchor epoch.
+	require.NoError(t, f.pin.CheckLayout(orbitLayout()))
 
-	core, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch, dvlayout.DevnetLifetimeEpochs)
+	later, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch+1, dvlayout.DevnetLifetimeEpochs)
 	require.NoError(t, err)
-	require.ErrorContains(t, f.pin.CheckLayout(core), "layout differs")
-
-	// A gasper-v0 key's one-offs and aggregate class cross the regions of orbit-v0.
-	orbitPin := f.pin
-	orbitPin.Layout, orbitPin.Role = dvlayout.OrbitV0, dvlayout.RoleCore
-	require.ErrorContains(t, orbitPin.CheckLayout(core), "do not fit the layout")
+	require.ErrorContains(t, f.pin.CheckLayout(later), "anchor epoch")
+	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs)), "layout differs")
 }

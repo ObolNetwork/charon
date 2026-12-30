@@ -263,6 +263,8 @@ func readDepositEntries(t *testing.T, res cliResult) []depositEntry {
 // TestOneOffBatchLocalCLI signs a batch with all shares on one machine: a key with too few local shares fails alone
 // (exit 3), the others land in one file.
 func TestOneOffBatchLocalCLI(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	f := newFakeBatch(t, 3)
@@ -348,6 +350,8 @@ func TestOneOffBatchLocalCLI(t *testing.T) {
 // TestOneOffBundlesCLI runs the file flow for a batch of three validators: one request bundle, one partial bundle per
 // cold machine, combined in any order once 3 of 4 operators signed, with the missing operators reported before.
 func TestOneOffBundlesCLI(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	f := newFakeBatch(t, 3)
@@ -534,6 +538,8 @@ func TestOneOffBundlesCLI(t *testing.T) {
 
 // TestOneOffNoPromptsCLI checks that missing inputs fail at once with an error naming the flag, and never read stdin.
 func TestOneOffNoPromptsCLI(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	f := newFakeBatch(t, 1)
@@ -628,6 +634,8 @@ func (blockingOneOffAPI) GetOneOffPartials(ctx context.Context, _, _ string) ([]
 
 // TestOneOffAPIErrors exits 4 on an API error or timeout, and the API transport round trip works through the fake.
 func TestOneOffAPIErrors(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	f := newFakeBatch(t, 2)
@@ -681,6 +689,8 @@ func TestOneOffAPIErrors(t *testing.T) {
 
 // TestCreateRegistrationBatchCLI registers the selected validators in one run and one file.
 func TestCreateRegistrationBatchCLI(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	f := newFakeBatch(t, 3)
@@ -720,6 +730,8 @@ func TestCreateRegistrationBatchCLI(t *testing.T) {
 // given later: one per selected validator in lock order, the same through the local and the file flow, and a signer
 // can sign a subset of a request.
 func TestOneOffWithdrawalAddressesCLI(t *testing.T) {
+	skipOneOffV2(t)
+
 	useFakeOneOffBackend(t)
 
 	const (

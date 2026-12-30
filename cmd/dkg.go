@@ -11,7 +11,11 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg"
+	"github.com/obolnetwork/charon/dkg/pq"
+	"github.com/obolnetwork/charon/eth2util"
 )
 
 const (
@@ -67,7 +71,55 @@ this command at the same time.`,
 	cmd.Flags().BoolVar(&config.Zipped, "zipped", false, "Create a tar archive compressed with gzip of the target directory after creation.")
 	cmd.Flags().StringVar(&config.Nickname, "nickname", "", "Human friendly peer nickname. Maximum 32 characters.")
 
+	flags := cmd.Flags()
+	flags.StringVar(&config.LeanXMSS.StagingDir, "staging-dir", "", "Directory for the unencrypted key shares during each leanXMSS key ceremony, until their encrypted export. It must be RAM-backed (tmpfs) or encrypted storage outside --data-dir; each run gets its own subdirectory, wiped when the run ends, also on failure. Empty uses /dev/shm if present.")
+	flags.IntVar(&config.LeanXMSS.Threads, "threads", 0, "Worker threads of each leanXMSS key ceremony; 0 uses all CPUs.")
+	flags.IntVar(&config.LeanXMSS.BatchesInFlight, "batches-in-flight", 96, "MPC batches in flight per leanXMSS key ceremony; more hide more round-trip latency at the cost of memory.")
+	flags.DurationVar(&config.LeanXMSS.CeremonyTimeout, "ceremony-timeout", 24*time.Hour, "Time limit of each validator's leanXMSS key ceremony.")
+	flags.StringVar(&config.LeanXMSS.PasswordFile, "keystore-password-file", "", "File with the password of every keystore; empty generates a random password per keystore (keystore-<i>.txt).")
+	flags.StringVar(&config.LeanXMSS.ReportFile, "report-file", "", "Write a JSON report of the key ceremonies (durations, bytes per peer, link info) to this file.")
+	flags.StringVar(&config.LeanXMSS.Testnet.Name, "testnet-name", "", "Name of the definition's custom test network.")
+	flags.StringVar(&config.LeanXMSS.Testnet.GenesisForkVersionHex, "testnet-fork-version", "", "Genesis fork version of the definition's custom test network (in hex).")
+	flags.Uint64Var(&config.LeanXMSS.Testnet.ChainID, "testnet-chain-id", 0, "Chain ID of the definition's custom test network.")
+	flags.Int64Var(&config.LeanXMSS.Testnet.GenesisTimestamp, "testnet-genesis-timestamp", 0, "Genesis timestamp of the definition's custom test network.")
+	bindTestnetPQFlags(flags, &config.LeanXMSS.Testnet)
+
 	return cmd
+}
+
+// runDKG runs the key ceremony of the definition: a leanXMSS key ceremony for a v2 definition. Charon v2 makes only
+// leanXMSS keys; BLS keys need charon v1.x.
+func runDKG(ctx context.Context, conf dkg.Config) error {
+	if conf.LeanXMSS.Testnet.IsNonZero() {
+		eth2util.AddTestNetwork(conf.LeanXMSS.Testnet)
+	}
+
+	pqConf := pq.Config{
+		DefFile:             conf.DefFile,
+		NoVerify:            conf.NoVerify,
+		DataDir:             conf.DataDir,
+		P2P:                 conf.P2P,
+		Log:                 conf.Log,
+		ExecutionEngineAddr: conf.ExecutionEngineAddr,
+		ReportFile:          conf.LeanXMSS.ReportFile,
+		BatchesInFlight:     conf.LeanXMSS.BatchesInFlight,
+		PasswordFile:        conf.LeanXMSS.PasswordFile,
+		StagingDir:          conf.LeanXMSS.StagingDir,
+		CeremonyTimeout:     conf.LeanXMSS.CeremonyTimeout,
+		Threads:             conf.LeanXMSS.Threads,
+		ProgressInterval:    30 * time.Second,
+	}
+
+	def, err := pq.LoadDefinition(ctx, pqConf)
+	if err != nil {
+		return err
+	}
+
+	if !cluster.IsV2(def.Version) {
+		return errors.New("this charon makes leanXMSS (v2) keys; a BLS definition needs charon v1.x", z.Str("version", def.Version))
+	}
+
+	return pq.Run(ctx, pqConf)
 }
 
 func bindKeymanagerFlags(flags *pflag.FlagSet, addr, authToken *string) {

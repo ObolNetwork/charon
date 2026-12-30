@@ -27,6 +27,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/dkg"
+	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/deposit"
 	"github.com/obolnetwork/charon/eth2util/keystore"
@@ -1219,6 +1220,7 @@ func TestClusterCLI(t *testing.T) {
 		feeRecipient  string
 		withdrawal    string
 		threshold     string
+		extra         []string
 		expectedErr   string
 	}{
 		{
@@ -1254,12 +1256,17 @@ func TestClusterCLI(t *testing.T) {
 		{
 			name:          "no threshold provided",
 			nodes:         "--nodes=3",
-			network:       "--network=hoodi",
+			network:       "--testnet-fork-version=0x9c9c0002",
 			numValidators: "--num-validators=1",
 			feeRecipient:  feeRecipientArg,
 			withdrawal:    withdrawalArg,
 			threshold:     "",
-			expectedErr:   "",
+			// A leanXMSS dealer on a test network with Izar at genesis, with tiny keys.
+			extra: []string{
+				"--dealer", "--insecure-keys", "--key-lifetime-epochs=1", "--testnet-name=cli-test", "--testnet-chain-id=39997",
+				"--testnet-genesis-timestamp=1700000000", "--testnet-izar-fork-epoch=0",
+			},
+			expectedErr: "",
 		},
 	}
 
@@ -1268,16 +1275,22 @@ func TestClusterCLI(t *testing.T) {
 			clusterDir := "--cluster-dir=" + t.TempDir()
 
 			cmd := newCreateCmd(newCreateClusterCmd(runCreateCluster))
+
+			args := []string{"cluster", clusterDir, test.nodes, test.feeRecipient, test.withdrawal, test.network, test.numValidators}
 			if test.threshold != "" {
-				cmd.SetArgs([]string{"cluster", clusterDir, test.nodes, test.feeRecipient, test.withdrawal, test.network, test.numValidators, test.threshold})
-			} else {
-				cmd.SetArgs([]string{"cluster", clusterDir, test.nodes, test.feeRecipient, test.withdrawal, test.network, test.numValidators})
+				args = append(args, test.threshold)
 			}
 
+			cmd.SetArgs(append(args, test.extra...))
+
 			err := cmd.Execute()
-			if test.expectedErr != "" {
+
+			switch {
+			case test.expectedErr != "":
 				require.ErrorContains(t, err, test.expectedErr)
-			} else {
+			case !pq.Supported:
+				require.ErrorIs(t, err, pq.ErrUnsupported, "leanXMSS keys need the pq build")
+			default:
 				require.NoError(t, err)
 			}
 		})
@@ -1422,15 +1435,13 @@ func TestCreateClusterProposerConfig(t *testing.T) {
 		defURL  = "https://definition.example.com"
 	)
 
-	// A definition holding a builder, created the way operators receive one.
+	// A BLS definition holding a builder (the charon create dkg command makes leanXMSS definitions in charon v2).
 	defDir := t.TempDir()
-	createDKG := newCreateCmd(newCreateDKGCmd(runCreateDKG))
-	createDKG.SetArgs([]string{
-		"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
-		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + defDir, "--network=goerli", "--name=test", "--target-gas-limit=60000000",
-		"--proposer-config-builder-urls=" + defURL,
-	})
-	require.NoError(t, createDKG.Execute())
+	require.NoError(t, runCreateDKG(t.Context(), createDKGConfig{
+		OutputDir: defDir, Name: "test", Threshold: 3, NumValidators: 1, OperatorENRs: testOperatorENRs,
+		FeeRecipientAddrs: []string{validEthAddr}, WithdrawalAddrs: []string{validEthAddr}, Network: "goerli",
+		DKGAlgo: "default", TargetGasLimit: 60_000_000, BuilderURLs: []string{defURL},
+	}))
 
 	conf := clusterConfig{
 		NumNodes:          4,

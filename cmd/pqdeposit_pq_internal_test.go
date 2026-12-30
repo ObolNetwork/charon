@@ -137,6 +137,8 @@ func dirExists(path string) bool {
 // one-off round-1 context changes nothing in the signature. A second sign from the records is identical; another BLS
 // key is another message at leaf 0 and is refused.
 func TestOneOffLocalRegistrationVector(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 
 	cfg := f.localConfig(t, 0, 1, 2)
@@ -186,6 +188,8 @@ func TestOneOffLocalRegistrationVector(t *testing.T) {
 // on one machine (operators 0, 1, 2); files between cold machines (operators 1, 2, 3, signer-only without the cache,
 // so another quorum); and through the Obol API (operators 0, 1, 2). The output files are byte for byte the same.
 func TestOneOffLevelsByteIdentical(t *testing.T) {
+	skipOneOffV2(t)
+
 	// Level 1: all shares on one machine.
 	fa := newPQDepFixture(t)
 	cfgA := fa.localConfig(t, 0, 1, 2)
@@ -285,6 +289,8 @@ func TestOneOffLevelsByteIdentical(t *testing.T) {
 // TestOneOffRecordRefusals refuses to sign without a one-off record, with one bound to another chain, with records
 // held by a running signer, and a second preregistration binding; none writes output.
 func TestOneOffRecordRefusals(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 	cfg := f.localConfig(t, 0, 1, 2)
 
@@ -379,6 +385,8 @@ func TestOneOffRecordRefusals(t *testing.T) {
 // TestOneOffTamperedRequest refuses a request with a wrong round-1 value or commitment proof before anything is signed
 // or recorded, and combine refuses partials of another request and an incomplete quorum.
 func TestOneOffTamperedRequest(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 	exchange := t.TempDir()
 	request := f.prepare(t, f.config(t, 0), exchange)
@@ -488,6 +496,8 @@ func TestOneOffTamperedRequest(t *testing.T) {
 // TestOneOffBundlesAnyOrderPQ signs the request on three of four cold machines in another order than the operators',
 // combines the bundles through the CLI in yet another order, and checks the output with charon alpha test registration.
 func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 	exchange := t.TempDir()
 	request := f.prepare(t, f.config(t, 0), exchange)

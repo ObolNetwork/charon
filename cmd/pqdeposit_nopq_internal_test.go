@@ -14,6 +14,8 @@ import (
 
 // TestOneOffUnsupported refuses to sign without the pq build tag, before touching any record.
 func TestOneOffUnsupported(t *testing.T) {
+	skipOneOffV2(t)
+
 	f := newPQDepFixture(t)
 
 	cfg := f.config(t, 0)

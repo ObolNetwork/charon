@@ -206,7 +206,7 @@ func TestPQDVReadiness(t *testing.T) {
 	h.waitParticipating(t, restarting, restartSlot)
 	time.Sleep(50 * time.Millisecond)
 
-	_, err = os.Stat(filepath.Join(h.dataDir[restarting], "pq-fence.json"))
+	_, err = os.Stat(filepath.Join(h.dataDir[restarting], pqdv.ParticipationFile))
 	require.NoError(t, err, "no participation fence on disk before the crash")
 	h.stop(restarting)
 	time.Sleep(500 * time.Millisecond)
@@ -239,15 +239,16 @@ func pqLeader(slot uint64, round int64) int {
 	return int((int64(slot) + int64(core.DutyAttester) + round) % pqOperators)
 }
 
-// pqKeyFiles are the PQ key files of one operator and validator.
+// pqKeyFiles are the PQ key files of one operator and validator, and the validator of the lock.
 type pqKeyFiles struct {
-	keystore, cache, public string
-	password                []byte
-	pin                     pqdv.Pin
+	keystore, cache string
+	password        []byte
+	pin             pqdv.Pin
+	val             pq.LockValidator
 }
 
-// pqKeys runs the PQ DKG of the cluster: orbit-v0 core keys with the one-off leaves, pqLifetime attestation epochs from
-// the anchor and one leaf per class. It returns the files by validator, then operator.
+// pqKeys runs the leanXMSS key ceremony of the cluster's v2 definition: orbit-v0 keys with the one-off leaves and
+// pqLifetime attestation epochs from the anchor. It returns the files by validator, then operator.
 func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anchor uint64) [][]pqKeyFiles {
 	t.Helper()
 
@@ -257,6 +258,8 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anch
 	defer cancel()
 
 	relayAddr := relay.StartRelay(ctx, t)
+
+	def = pq.V2DefinitionAtForT(t, def, pqLifetime, false, anchor)
 
 	var (
 		eg   errgroup.Group
@@ -287,15 +290,6 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anch
 			DataDir:          dir,
 			P2P:              p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:              log.DefaultConfig(),
-			Layout:           dvlayout.OrbitV0,
-			Role:             dvlayout.RoleCore,
-			AnchorEpoch:      anchor,
-			AnchorEpochSet:   true,
-			StartEpoch:       anchor,
-			StartEpochSet:    true,
-			LifetimeEpochs:   pqLifetime,
-			ClassLeaves:      1,
-			PTCLeaves:        1,
 			Threads:          2,
 			CeremonyTimeout:  10 * time.Minute,
 			ProgressInterval: time.Minute,
@@ -324,30 +318,29 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anch
 	resp := make([][]pqKeyFiles, pqValidators)
 
 	for _, dir := range dirs {
-		lock, err := pq.ReadLock(filepath.Join(dir, "pq", "cluster-lock.json"), pq.ImportDKG)
+		lock, err := pq.ReadLock(filepath.Join(dir, "cluster-lock.json"), pq.ImportDKG)
 		require.NoError(t, err)
 		require.Len(t, lock.Validators, pqValidators)
 
-		// charon's tree holds only public files; the VC's tree the share and its password.
-		require.NoError(t, pq.CheckNoSecrets(filepath.Join(dir, "pq")))
+		// charon's files are public; the VC's tree holds the shares and their passwords.
+		require.NoError(t, pq.CheckNoSecrets(filepath.Join(dir, pq.CachesDirName)))
+		require.FileExists(t, filepath.Join(dir, pqdv.ParticipationFile))
 
 		for v := range pqValidators {
-			name := fmt.Sprintf("validator_%d", v)
-			vcDir := filepath.Join(dir, pq.ValidatorKeysDirName, name)
-			charonDir := filepath.Join(dir, "pq", name)
+			keystore, passwordFile := pq.KeystoreFiles(filepath.Join(dir, pq.ValidatorKeysDirName), v)
 
-			password, err := os.ReadFile(filepath.Join(vcDir, "keystore.txt"))
+			password, err := os.ReadFile(passwordFile)
 			require.NoError(t, err)
 
 			pin, err := lock.Validators[v].Pin()
 			require.NoError(t, err)
 
 			resp[v] = append(resp[v], pqKeyFiles{
-				keystore: filepath.Join(vcDir, "keystore.json"),
+				keystore: keystore,
 				password: password,
-				cache:    filepath.Join(charonDir, "cache.ssz"),
-				public:   filepath.Join(charonDir, pq.PublicKeystoreName),
+				cache:    pq.CacheFile(dir, lock.Validators[v].XMSSPubKey),
 				pin:      pin,
+				val:      lock.Validators[v],
 			})
 		}
 	}
@@ -470,7 +463,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 	}
 
 	for v, files := range keys {
-		c, err := pqdv.OpenCombiner(files[0].public, files[0].cache, files[0].pin)
+		c, err := pq.OpenCombiner(files[0].val, files[0].cache)
 		require.NoError(t, err)
 
 		xmss := c.PublicKey()
@@ -709,7 +702,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	}
 	h.mu.Unlock()
 
-	fencePath := filepath.Join(h.dataDir[i], "pq-fence.json")
+	fencePath := filepath.Join(h.dataDir[i], pqdv.ParticipationFile)
 
 	mode := pqdv.FenceProvision
 	if _, err := os.Stat(fencePath); err == nil {
@@ -719,7 +712,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	keys := make(map[core.PubKey]pqdv.ValidatorKey)
 
 	for _, v := range h.vals {
-		c, err := pqdv.OpenCombiner(v.files[i].public, v.files[i].cache, v.files[i].pin)
+		c, err := pq.OpenCombiner(v.files[i].val, v.files[i].cache)
 		require.NoError(t, err)
 
 		n.combiners = append(n.combiners, c)

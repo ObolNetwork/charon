@@ -20,7 +20,6 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster/proposerconfig"
 	"github.com/obolnetwork/charon/cmd/relay"
-	"github.com/obolnetwork/charon/dkg"
 	"github.com/obolnetwork/charon/dkg/pq"
 )
 
@@ -52,7 +51,7 @@ func New() *cobra.Command {
 		newEnrCmd(runNewENR),
 		newRunCmd(app.Run, false),
 		newRelayCmd(relay.Run),
-		newDKGCmd(dkg.Run),
+		newDKGCmd(runDKG),
 		newCreateCmd(
 			newCreateDKGCmd(runCreateDKG),
 			newCreateEnrCmd(runCreateEnrCmd),
@@ -75,7 +74,6 @@ func New() *cobra.Command {
 				newValidatorKeysCmd(runValidatorKeys),
 			),
 			newPQCmd(
-				newPQDKGCmd(pq.Run),
 				newPQTestCmd(pq.RunCheck),
 				newPQDepositCmd(
 					newPQDepositSignCmd(runPQDepositSign),

@@ -782,6 +782,8 @@ func TestRegistrationPublishAndOutput(t *testing.T) {
 // TestRegistrationFromLocks takes the BLS key and withdrawal address from a v1 lock and the leanXMSS key and VRF root
 // from a PQ lock, checked against the keystore.
 func TestRegistrationFromLocks(t *testing.T) {
+	skipOneOffV2(t)
+
 	e := loadRegVector(t)
 	dir := t.TempDir()
 

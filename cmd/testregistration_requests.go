@@ -349,7 +349,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
 	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
 	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "PQ cluster lock (charon alpha pq dkg, v2.0.0) for the leanXMSS public key and VRF root.")
-	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --pq --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
+	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
@@ -1269,7 +1269,7 @@ func loadRegKeystore(path string, cfg *testRegistrationConfig) (regKeystore, [pq
 	if cfg.SignPoP {
 		passFile := cfg.PasswordFile
 		if passFile == "" {
-			passFile = filepath.Join(filepath.Dir(path), "keystore.txt")
+			passFile = pq.PasswordFileOfKeystore(path)
 		}
 
 		pass, err := os.ReadFile(passFile)
@@ -1281,7 +1281,7 @@ func loadRegKeystore(path string, cfg *testRegistrationConfig) (regKeystore, [pq
 
 		out.Cache = cfg.CacheFile
 		if out.Cache == "" {
-			out.Cache = pq.CachePath(path)
+			out.Cache = pq.CacheFileOfKeystore(path, "0x"+strings.TrimPrefix(ks.Pubkey, "0x"))
 		}
 
 		out.Records = filepath.Join(cfg.RecordsDir, strconv.Itoa(ks.Index))

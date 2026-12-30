@@ -39,7 +39,9 @@ import (
 )
 
 const (
-	pqDirName    = "pq"
+	// workDirName is the ceremony's working dir in the data dir: the keystores, passwords and caches of finished key
+	// ceremonies, until the lock is agreed and publishOutput moves them to their places.
+	workDirName  = ".keygen"
 	lockFileName = "cluster-lock.json"
 	// mismatchFileName is the diagnostic file of a ceremony whose lock differs from a peer's: never a lock.
 	mismatchFileName = "cluster-lock-mismatch-report.json"
@@ -74,22 +76,15 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	conf, err = resolveAnchor(conf, def)
+	layout, ranges, err := KeyPlan(def)
 	if err != nil {
 		return err
 	}
 
-	conf.ranges, err = keyRanges(conf, def)
-	if err != nil {
-		return err
-	}
+	conf.layout, conf.ranges = layout.Name, ranges
 
 	n := len(def.Operators)
-
 	t := def.Threshold
-	if conf.Threshold != 0 {
-		t = conf.Threshold
-	}
 
 	if err := checkShape(n, t); err != nil {
 		failuresCounter.WithLabelValues(reasonConfig).Inc()
@@ -97,12 +92,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 
 	numVals := def.NumValidators
-	if conf.Validators != 0 {
-		numVals = conf.Validators
-	}
-
 	if numVals <= 0 {
 		return errors.New("no validators to generate")
+	}
+
+	if def.IsDealer() {
+		return errors.New("the definition's keys come from a trusted dealer (charon create cluster --dealer), not a key ceremony")
 	}
 
 	peers, err := def.Peers()
@@ -110,14 +105,14 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	key, pID, self, unlock, err := loadKey(ctx, conf.DataDir, conf.TestConfig.P2PKey, def, "charon alpha pq dkg")
+	key, pID, self, unlock, err := loadKey(ctx, conf.DataDir, conf.TestConfig.P2PKey, def, "charon dkg")
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	pqDir := filepath.Join(conf.DataDir, pqDirName)
-	if err := checkOutputDirs(pqDir); err != nil {
+	pqDir := filepath.Join(conf.DataDir, workDirName)
+	if err := checkOutputDirs(conf.DataDir); err != nil {
 		return err
 	}
 
@@ -137,7 +132,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 		Threshold:      t,
 		Operators:      n,
 		Leaves:         uint32(dvlayout.Count(conf.ranges)),
-		VRFSlots:       conf.VRFSlots,
 		StartedAt:      time.Now().UTC(),
 		Host:           newReportHost(),
 		Validators:     []ReportValidator{},
@@ -202,9 +196,9 @@ func Run(ctx context.Context, conf Config) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			log.Warn(ctx, "PQ DKG failed: nothing was published for the validator client; the pq dir holds only encrypted "+
-				"keystores, public caches and keystore passwords of finished ceremonies, and no agreed lock; move it away before "+
-				"running again", nil, z.Str("pq_dir", pqDir))
+			log.Warn(ctx, "Key ceremony failed: nothing was published for the validator client; the working dir holds only "+
+				"encrypted keystores, public caches and keystore passwords of finished ceremonies, and no agreed lock; move it "+
+				"away before running again", nil, z.Str("working_dir", pqDir))
 		}
 	}()
 
@@ -227,7 +221,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 		z.Int("validators", numVals),
 		z.U64("leaves", dvlayout.Count(conf.ranges)),
 		z.Str("leaf_ranges", dvlayout.String(conf.ranges)),
-		z.U64("vrf_slots", uint64(conf.VRFSlots)),
 	)
 
 	p2pNode, shutdown, err := setupP2P(ctx, key, conf, peers, def.DefinitionHash, def.UUID)
@@ -247,7 +240,6 @@ func Run(ctx context.Context, conf Config) (err error) {
 	tr := newTransport(p2pNode, ProtocolID, self, peerIDs)
 	bcastComp := bcast.New(p2pNode, peerIDs, key, session)
 	lockSigCaster := newLockSigs(peers, self, bcastComp)
-	oneOffCaster := newOneOffRound1s(peers, self, bcastComp)
 
 	// Snapshot the links before the p2p node shuts down.
 	defer func() { report.Peers = tr.peerReports() }()
@@ -330,18 +322,12 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return fail(reasonConnect, errors.Wrap(err, "wait for peers to finish"))
 	}
 
-	// Leave the one-off files of a trusted dealer: provisioned one-off records and the precomputed round 1 of the
-	// one-off leaves, so a fresh key's first one-off needs no override and a single pass on a cold machine.
-	if err := writeOneOffs(ctx, eng, oneOffCaster, def.DefinitionHash, vals, pqDir, password, self, t, lockWait); err != nil {
-		return fail(reasonOneOffs, err)
-	}
-
 	sigs, mismatch, err := lockSigCaster.exchange(ctx, key, lockHash, lockWait)
 	if err != nil {
 		return fail(reasonLock, errors.Wrap(err, "exchange lock signatures"))
 	}
 
-	lockPath := filepath.Join(pqDir, lockFileName)
+	lockPath := filepath.Join(conf.DataDir, lockFileName)
 
 	if len(mismatch) > 0 {
 		var names []string
@@ -360,15 +346,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return fail(reasonLock, err)
 	}
 
-	if err := writeLock(lockPath, lock); err != nil {
-		return err
-	}
-
-	if err := writeOneOffSidecars(lock, pqDir, self); err != nil {
-		return fail(reasonOneOffs, err)
-	}
-
-	if err := publishValidatorKeys(pqDir, lock.LockHash, len(lock.Validators)); err != nil {
+	if err := publishOutput(conf.DataDir, lock); err != nil {
 		return fail(reasonExport, err)
 	}
 
@@ -411,7 +389,6 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 		Operators:       n,
 		Threshold:       t,
 		Ranges:          conf.ranges,
-		VRFSlots:        conf.VRFSlots,
 		Session:         uint32(v + 1),
 		StagingDir:      shareDir,
 		OutputDir:       dir,
@@ -550,17 +527,12 @@ func runValidator(ctx context.Context, conf Config, eng engine, tr *transport, v
 
 		// The key is complete, but MPC keys may survive in the staging dir. Export it only from RAM-backed staging, which
 		// is destroyed with the run; otherwise abandon the key rather than leave them on disk. An aborted result carries
-		// no VRF root, which the lock needs, so a key with VRF slots is abandoned too.
-		if conf.VRFSlots > 0 {
-			_ = cleanupStaging()
-			return LockValidator{}, rv, reasonErasure, errors.New("tlxmss could not erase the ceremony's MPC keys and " +
-				"reports no VRF root then: the key is abandoned")
-		}
-
+		// no VRF root; v2.0 keys have no VRF.
 		if !stagingRAMBacked {
 			_ = cleanupStaging()
+
 			return LockValidator{}, rv, reasonErasure, errors.New("tlxmss could not erase the ceremony's MPC keys and the " +
-				"staging dir is not RAM-backed: the key is abandoned; use a tmpfs --pq-staging-dir")
+				"staging dir is not RAM-backed: the key is abandoned; use a tmpfs --staging-dir")
 		}
 
 		log.Warn(ctx, "tlxmss could not erase the ceremony's MPC keys; exporting from RAM-backed staging, which is wiped "+
@@ -619,10 +591,11 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 			return LockValidator{}, err
 		}
 		defer clear(password)
+	}
 
-		if err := os.WriteFile(filepath.Join(dir, passwordName), password, 0o400); err != nil {
-			return LockValidator{}, errors.Wrap(err, "write keystore password")
-		}
+	// The VC reads each keystore's password next to it, as for BLS: keystore-<i>.txt.
+	if err := os.WriteFile(filepath.Join(dir, passwordName), password, 0o400); err != nil {
+		return LockValidator{}, errors.Wrap(err, "write keystore password")
 	}
 
 	keystore, cache := filepath.Join(dir, keystoreName), filepath.Join(dir, cacheName)
@@ -632,7 +605,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		Password:   password,
 		Keystore:   keystore,
 		Cache:      cache,
-		Layout:     conf.Layout,
+		Layout:     conf.layout,
 		FastKDF:    conf.TestConfig.FastKDF,
 	})
 	if err != nil {
@@ -661,28 +634,22 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		return LockValidator{}, err
 	}
 
-	val := LockValidator{
+	info, err := os.Stat(cache)
+	if err != nil {
+		return LockValidator{}, errors.Wrap(err, "stat cache")
+	}
+
+	return LockValidator{
 		Scheme:      scheme,
 		Threshold:   t,
 		Operators:   n,
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
-		VRFSlots:    conf.VRFSlots,
 		Leaves:      conf.ranges,
-		Layout:      conf.Layout,
-		Role:        conf.Role,
+		Layout:      conf.layout,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),
 		CacheRoot:   "0x" + hex.EncodeToString(cacheRoot[:]),
-	}
-
-	if conf.Layout != "" {
-		val.AnchorEpoch = conf.AnchorEpoch
-	}
-
-	if res.HasVRFRoot {
-		val.VRFRoot = "0x" + hex.EncodeToString(res.VRFRoot[:])
-	}
-
-	return val, nil
+		CacheSize:   uint64(info.Size()),
+	}, nil
 }
 
 // loadKey returns the p2p key of the operator (testKey if set, else from the data dir under the same private key lock as
@@ -728,9 +695,8 @@ func loadKey(ctx context.Context, dataDir string, testKey *k1.PrivateKey, def cl
 
 // paramsDigest is the digest of the parameters that all operators must share.
 func paramsDigest(conf Config, t, n, numVals int) [32]byte {
-	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%s layout=%s role=%s anchor=%d vrf_slots=%d batch=%d",
-		lockVersion, scheme, t, n, numVals, dvlayout.String(conf.ranges), conf.Layout, conf.Role, conf.AnchorEpoch, conf.VRFSlots,
-		conf.TestConfig.BatchSize))
+	return sha256.Sum256(fmt.Appendf(nil, "%s scheme=%s t=%d n=%d validators=%d leaves=%s layout=%s batch=%d",
+		cluster.VersionV2, scheme, t, n, numVals, dvlayout.String(conf.ranges), conf.layout, conf.TestConfig.BatchSize))
 }
 
 // checkPQDir refuses to overwrite the output of an earlier run.
@@ -785,6 +751,11 @@ func randomPassword() ([]byte, error) {
 	}
 
 	return hex.AppendEncode(nil, b[:]), nil
+}
+
+// LoadDefinition returns the definition of the config: from the lock file, or the definition file or URL.
+func LoadDefinition(ctx context.Context, conf Config) (cluster.Definition, error) {
+	return loadDefinition(ctx, conf)
 }
 
 // loadDefinition returns the definition of the lock file if given, else of the definition file or URL.

@@ -22,7 +22,7 @@ func TestWithin(t *testing.T) {
 func TestNewStagingRefusesDataDir(t *testing.T) {
 	data := t.TempDir()
 
-	for _, base := range []string{data, filepath.Join(data, pqDirName), filepath.Join(data, "x", "..", "pq")} {
+	for _, base := range []string{data, filepath.Join(data, workDirName), filepath.Join(data, "x", "..", "caches")} {
 		require.NoError(t, os.MkdirAll(base, 0o700))
 
 		_, err := newStaging(t.Context(), base, data)
