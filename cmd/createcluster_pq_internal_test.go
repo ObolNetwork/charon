@@ -61,6 +61,10 @@ func TestCreateClusterDealer(t *testing.T) {
 			keystore, password := pq.KeystoreFiles(filepath.Join(node(i), pq.ValidatorKeysDirName), v)
 			require.FileExists(t, keystore)
 			require.FileExists(t, password)
+
+			// The one-off record of leaf 0's proof of possession and its precomputed round 1.
+			require.DirExists(t, pq.OneOffRecords(pq.OneOffDir(keystore), i))
+			require.FileExists(t, filepath.Join(pq.OneOffDir(keystore), pq.OneOffRhoFile))
 		}
 
 		// charon opens each key's combiner from the lock and the cache alone.

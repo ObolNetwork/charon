@@ -15,7 +15,7 @@ import (
 )
 
 // TestPublishOutput covers the move of a finished working dir: the caches, the lock and a fresh participation mark for
-// charon, the keystores and passwords to the VC's tree in one rename; nothing else survives, nothing secret is in
+// charon, the keystores, passwords and one-off files to the VC's tree in one rename; nothing else survives, nothing secret is in
 // charon's files, and a second run refuses to overwrite the output.
 func TestPublishOutput(t *testing.T) {
 	cl, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
@@ -29,6 +29,7 @@ func TestPublishOutput(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, passwordName), []byte("pass"), 0o400))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, cacheName), []byte("cache"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(vdir, OneOffRecordsDir, "0", "leafguard-0"), []byte("r"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(vdir, OneOffRhoFile), []byte("{}"), 0o600))
 
 	require.ErrorContains(t, CheckNoSecrets(data), "share secret")
 	require.NoError(t, publishOutput(data, lock))
@@ -48,6 +49,10 @@ func TestPublishOutput(t *testing.T) {
 	require.FileExists(t, password)
 	require.Equal(t, password, PasswordFileOfKeystore(keystore))
 	require.Equal(t, CacheFile(data, "0xab"), CacheFileOfKeystore(keystore, "0xab"))
+
+	// The share's one-off records and precomputed round 1 move to its one-off dir in the VC's tree.
+	require.FileExists(t, filepath.Join(OneOffRecords(OneOffDir(keystore), 0), "leafguard-0"))
+	require.FileExists(t, filepath.Join(OneOffDir(keystore), OneOffRhoFile))
 
 	// charon's files hold no secret; the VC's tree does, so charon refuses a data dir that still holds it.
 	require.NoError(t, CheckNoSecrets(filepath.Join(data, CachesDirName)))

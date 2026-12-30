@@ -103,6 +103,9 @@ type engine interface {
 	// CheckKeystore loads a keystore with its cache, as a signer would, running the full cache check, and returns its
 	// public key and the cache's SSZ hash_tree_root, computed from the bytes that check verified.
 	CheckKeystore(keystore string, password []byte, cache string) ([pqdv.PublicKeySize]byte, [32]byte, error)
+	// OpenOneOffSigner opens an exported key share under its lock pin with fresh leaf records in records (the first
+	// open, TLXMSS_OPEN_PROVISION), for the one-off files written after the ceremonies.
+	OpenOneOffSigner(keystore string, password []byte, cache, records string, pin pqdv.Pin) (oneOffSigner, error)
 	// CleanupStaging wipes the staging dir of a ceremony after it is closed (and exported): the only step that removes
 	// its plaintext. It returns an error naming what may still hold secrets.
 	CleanupStaging(dir string) error

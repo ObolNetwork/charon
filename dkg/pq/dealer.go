@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 
@@ -123,7 +124,11 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		return Lock{}, err
 	}
 
-	for _, dir := range nodeDirs {
+	for i, dir := range nodeDirs {
+		if err := writeOneOffSidecars(lock, filepath.Join(dir, workDirName), i); err != nil {
+			return Lock{}, err
+		}
+
 		if err := publishOutput(dir, lock); err != nil {
 			return Lock{}, err
 		}
@@ -165,6 +170,10 @@ func dealValidator(spec dealSpec, nodeDirs []string, v int, password []byte) (Lo
 		if err := os.WriteFile(filepath.Join(dir, passwordName), passwords[i], 0o400); err != nil {
 			return LockValidator{}, errors.Wrap(err, "write keystore password")
 		}
+
+		if err := moveDealtRecords(dir, i); err != nil {
+			return LockValidator{}, err
+		}
 	}
 
 	info, err := os.Stat(filepath.Join(dirs[0], cacheName))
@@ -184,4 +193,25 @@ func dealValidator(spec dealSpec, nodeDirs []string, v int, password []byte) (Lo
 		CacheSize:   uint64(info.Size()),
 		Origin:      OriginDealer,
 	}, nil
+}
+
+// moveDealtRecords moves the records that tlxmss provisioned in dir/one_off_records to dir/one_off_records/<operator>,
+// where charon keeps each share's one-off records (OneOffRecords).
+func moveDealtRecords(dir string, operator int) error {
+	dealt := filepath.Join(dir, OneOffRecordsDir)
+	tmp := dealt + ".dealt"
+
+	if err := os.Rename(dealt, tmp); err != nil {
+		return errors.Wrap(err, "move dealt records")
+	}
+
+	if err := os.Mkdir(dealt, 0o700); err != nil {
+		return errors.Wrap(err, "create one-off records dir")
+	}
+
+	if err := os.Rename(tmp, filepath.Join(dealt, strconv.Itoa(operator))); err != nil {
+		return errors.Wrap(err, "move dealt records")
+	}
+
+	return nil
 }

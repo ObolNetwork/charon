@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -583,6 +584,83 @@ func (fakeEngine) CheckKeystore(_ string, _ []byte, cache string) ([pqdv.PublicK
 	return fakePubkey(mustValidator(string(b)) + 1), sha256.Sum256(append([]byte("root/"), b...)), nil
 }
 
+// OpenOneOffSigner provisions a stand-in one-off record and returns a fake signer over the gasper-v0-sized region of
+// a layout key (4 leaves here), whose round-1 parts XOR to rho.
+func (fakeEngine) OpenOneOffSigner(_ string, _ []byte, _, records string, pin pqdv.Pin) (oneOffSigner, error) {
+	if err := os.Mkdir(records, 0o700); err != nil {
+		return nil, errors.Wrap(err, "provision records") // A directory that exists is refused, as tlxmss does.
+	}
+
+	if err := os.WriteFile(filepath.Join(records, "leafguard-0"), pin.PublicKey[:], 0o600); err != nil {
+		return nil, errors.Wrap(err, "write record")
+	}
+
+	op, err := strconv.Atoi(filepath.Base(records)) // one_off_records/<operator>
+	if err != nil {
+		return nil, errors.Wrap(err, "records dir of no operator")
+	}
+
+	return &fakeOneOffSigner{pubkey: pin.PublicKey, op: op}, nil
+}
+
+type fakeOneOffSigner struct {
+	pubkey [pqdv.PublicKeySize]byte
+	op     int
+}
+
+func (*fakeOneOffSigner) OneOffLeaves() ([]uint32, error) { return []uint32{0, 1, 2, 3}, nil }
+
+// Round1Share is the operator's part for the quorum; the XOR of a quorum's parts is the same rho at every operator.
+func (s *fakeOneOffSigner) Round1Share(leaf uint32, quorum []int, _ [32]byte) ([pqdv.ShareSize]byte, error) {
+	return fakeRound1(s.pubkey, leaf, s.op, quorum), nil
+}
+
+func fakeRound1(pubkey [pqdv.PublicKeySize]byte, leaf uint32, op int, quorum []int) [pqdv.ShareSize]byte {
+	var resp [pqdv.ShareSize]byte
+
+	sum := sha256.Sum256(fmt.Appendf(nil, "%x/%d/%d/%v", pubkey, leaf, op, quorum))
+	copy(resp[:], sum[:])
+
+	return resp
+}
+
+func (*fakeOneOffSigner) CombineRound1(_ uint32, _ []int, shares [][pqdv.ShareSize]byte) ([pqdv.ShareSize]byte, error) {
+	var rho [pqdv.ShareSize]byte
+	for _, share := range shares {
+		for i := range rho {
+			rho[i] ^= share[i]
+		}
+	}
+
+	return rho, nil
+}
+
+func (s *fakeOneOffSigner) WriteOneOffRho(leaves []uint32, rhos [][pqdv.ShareSize]byte, path string) error {
+	m := make(map[string]string)
+	for i, leaf := range leaves {
+		m[strconv.FormatUint(uint64(leaf), 10)] = fmt.Sprintf("%#x", rhos[i])
+	}
+
+	b, err := json.Marshal(map[string]map[string]string{fmt.Sprintf("%#x", s.pubkey): m})
+	if err != nil {
+		return errors.Wrap(err, "marshal")
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Wrap(err, "create rho file")
+	}
+	defer f.Close()
+
+	if _, err := f.Write(b); err != nil {
+		return errors.Wrap(err, "write rho file")
+	}
+
+	return nil
+}
+
+func (*fakeOneOffSigner) Close() {}
+
 // fakePubkey is the public key of the fake engine for a session.
 func fakePubkey(session any) [pqdv.PublicKeySize]byte {
 	var resp [pqdv.PublicKeySize]byte
@@ -738,6 +816,12 @@ func requireSameLocks(t *testing.T, dirs []string, validators int) Lock {
 			keystore, password := KeystoreFiles(filepath.Join(dir, ValidatorKeysDirName), v)
 			require.FileExists(t, keystore)
 			require.FileExists(t, password)
+
+			// The provisioned one-off record and the precomputed round 1, bound to the lock by the sidecar.
+			sc, err := os.ReadFile(filepath.Join(OneOffRecords(OneOffDir(keystore), i), OneOffSidecarFile))
+			require.NoError(t, err)
+			require.Contains(t, string(sc), lock.LockHash)
+			require.FileExists(t, filepath.Join(OneOffDir(keystore), OneOffRhoFile))
 		}
 
 		require.NoError(t, CheckNoSecrets(filepath.Join(dir, CachesDirName)))

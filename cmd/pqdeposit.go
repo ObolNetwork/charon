@@ -1895,14 +1895,14 @@ func lockCachePath(lock oneOffLock, lockIdx int) string {
 	return pq.CacheFile(lock.Dir, lock.Validators[lockIdx].XMSSPubKey)
 }
 
-// readRhoFiles reads precomputed round-1 values: --rho-file if given, else every validator_*/one_off_rho.json in the
-// validator keys tree next to the lock's pq dir, which the key ceremony and the dealer write. Each value is checked against the cache before use.
+// readRhoFiles reads precomputed round-1 values: --rho-file if given, else every one_off/*/one_off_rho.json in the
+// validator keys tree next to the lock, which the key ceremony and the dealer write. Each value is checked against the cache before use.
 func readRhoFiles(path string, lock oneOffLock) (map[string]map[string]string, error) {
 	if path != "" {
 		return readRhoFile(path)
 	}
 
-	files, err := filepath.Glob(filepath.Join(lock.Dir, pq.ValidatorKeysDirName, "validator_*", pq.OneOffRhoFile))
+	files, err := filepath.Glob(filepath.Join(lock.Dir, pq.ValidatorKeysDirName, pq.OneOffDirName, "*", pq.OneOffRhoFile))
 	if err != nil {
 		return nil, errors.Wrap(err, "find rho files")
 	}
@@ -2004,8 +2004,6 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 			return nil, errors.New("two keystores of the same share", z.Str("keystore", path))
 		}
 
-		dir := filepath.Dir(path)
-
 		passFile := c.PasswordFile
 		if passFile == "" {
 			passFile = pq.PasswordFileOfKeystore(path)
@@ -2022,7 +2020,7 @@ func loadOneOffShares(c pqDepositConfig, lock oneOffLock) ([]oneOffShare, error)
 			s.Cache = cache
 		}
 
-		s.Records = pq.OneOffRecords(dir, s.Index)
+		s.Records = pq.OneOffRecords(pq.OneOffDir(path), s.Index)
 
 		shares = append(shares, s)
 	}

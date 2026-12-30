@@ -240,6 +240,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 	tr := newTransport(p2pNode, ProtocolID, self, peerIDs)
 	bcastComp := bcast.New(p2pNode, peerIDs, key, session)
 	lockSigCaster := newLockSigs(peers, self, bcastComp)
+	oneOffCaster := newOneOffRound1s(peers, self, bcastComp)
 
 	// Snapshot the links before the p2p node shuts down.
 	defer func() { report.Peers = tr.peerReports() }()
@@ -322,6 +323,11 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return fail(reasonConnect, errors.Wrap(err, "wait for peers to finish"))
 	}
 
+	// The one-off records and the precomputed round 1 of the one-off region (the EIP-8483 proof of possession at leaf 0).
+	if err := writeOneOffs(ctx, eng, oneOffCaster, def.DefinitionHash, vals, pqDir, password, self, t, lockWait); err != nil {
+		return fail(reasonOneOffs, err)
+	}
+
 	sigs, mismatch, err := lockSigCaster.exchange(ctx, key, lockHash, lockWait)
 	if err != nil {
 		return fail(reasonLock, errors.Wrap(err, "exchange lock signatures"))
@@ -344,6 +350,10 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	if err := verifyLock(lock); err != nil {
 		return fail(reasonLock, err)
+	}
+
+	if err := writeOneOffSidecars(lock, pqDir, self); err != nil {
+		return fail(reasonOneOffs, err)
 	}
 
 	if err := publishOutput(conf.DataDir, lock); err != nil {

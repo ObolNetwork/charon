@@ -20,7 +20,8 @@ import (
 //   - charon's files: cluster-lock.json (the v2 lock), caches/<0xpubkey>.ssz (each validator's public cache) and
 //     participation.json (a fresh restart-barrier mark). None of them is secret.
 //   - validator_keys/ is the validator client's: keystore-<i>.json (the encrypted share of validator i) and
-//     keystore-<i>.txt (its password), as for BLS. It appears in one rename, only after every operator signed the same
+//     keystore-<i>.txt (its password), as for BLS, and one_off/keystore-<i>/ (the share's one-off records and the
+//     precomputed round 1 of leaf 0's proof of possession). It appears in one rename, only after every operator signed the same
 //     lock, so a failed ceremony leaves nothing a VC can activate. Mount it into the VC only.
 const (
 	// ValidatorKeysDirName is the VC's tree.
@@ -116,6 +117,10 @@ func publishOutput(dataDir string, lock Lock) error {
 		if err := os.Rename(filepath.Join(src, passwordName), password); err != nil {
 			return errors.Wrap(err, "move keystore password", z.Int("validator", v))
 		}
+
+		if err := moveOneOffs(src, OneOffDir(keystore)); err != nil {
+			return errors.Wrap(err, "move one-off files", z.Int("validator", v))
+		}
 	}
 
 	if err := syncDir(staging); err != nil {
@@ -130,9 +135,32 @@ func publishOutput(dataDir string, lock Lock) error {
 		return err
 	}
 
-	// The working dir holds nothing anyone needs now: the ceremony's one-off material is not part of a v2 output.
+	// The working dir holds nothing anyone needs now.
 	if err := os.RemoveAll(workDir); err != nil {
 		return errors.Wrap(err, "remove key generation working dir")
+	}
+
+	return nil
+}
+
+// moveOneOffs moves a share's one-off records and precomputed round 1 from its working dir to its one-off dir in the
+// VC's tree, if it has any.
+func moveOneOffs(src, dst string) error {
+	records := filepath.Join(src, OneOffRecordsDir)
+	if _, err := os.Stat(records); os.IsNotExist(err) {
+		return nil
+	}
+
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return errors.Wrap(err, "create one-off dir")
+	}
+
+	if err := os.Rename(records, filepath.Join(dst, OneOffRecordsDir)); err != nil {
+		return errors.Wrap(err, "move one-off records")
+	}
+
+	if err := os.Rename(filepath.Join(src, OneOffRhoFile), filepath.Join(dst, OneOffRhoFile)); err != nil {
+		return errors.Wrap(err, "move one-off rho")
 	}
 
 	return nil
