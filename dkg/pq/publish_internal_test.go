@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/core/pqdv"
 )
 
 // TestPublishOutput covers the move of a finished working dir: the caches, the lock and a fresh participation mark for
@@ -54,8 +55,14 @@ func TestPublishOutput(t *testing.T) {
 	require.NoError(t, os.RemoveAll(keysDir))
 	require.NoError(t, CheckNoSecrets(data))
 
-	// A second run refuses the existing output.
+	// A second run refuses the existing output, before any ceremony: each part alone.
 	require.ErrorContains(t, checkOutputDirs(data), "earlier key generation")
+
+	for _, name := range []string{lockFileName, CachesDirName, pqdv.ParticipationFile, ValidatorKeysDirName} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+		require.ErrorContains(t, checkOutputDirs(dir), "earlier key generation", name)
+	}
 }
 
 // TestCheckNoSecretsMissingDir is fine with a missing dir.

@@ -59,7 +59,7 @@ func checkOutputDirs(dataDir string) error {
 		return err
 	}
 
-	for _, name := range []string{lockFileName, CachesDirName, ValidatorKeysDirName, validatorKeysStaging} {
+	for _, name := range []string{lockFileName, CachesDirName, pqdv.ParticipationFile, ValidatorKeysDirName, validatorKeysStaging} {
 		path := filepath.Join(dataDir, name)
 		if _, err := os.Stat(path); err == nil {
 			return errors.New("the data dir holds the output of an earlier key generation; move it away to make keys again", z.Str("path", path))
