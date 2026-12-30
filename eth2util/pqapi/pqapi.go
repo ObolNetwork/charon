@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -190,7 +189,7 @@ func (c Client) PTCDuties(ctx context.Context, epoch uint64, indices []uint64) (
 }
 
 // SubmitAttestations submits attestations with their leanXMSS signatures to the beacon node, with the fork name of
-// their slot as Eth-Consensus-Version (see ForkNameAt).
+// their slot as Eth-Consensus-Version (charon takes it from eth2wrap.ForkForkSchedule.ConsensusVersion).
 func (c Client) SubmitAttestations(ctx context.Context, consensusVersion string, atts []SingleAttestation) error {
 	if consensusVersion == "" {
 		return errors.New("attestation submit without a consensus version")
@@ -351,57 +350,4 @@ func errorMessage(b []byte) string {
 	}
 
 	return sb.String()
-}
-
-// forkOrder lists the forks whose name a beacon node accepts in Eth-Consensus-Version, oldest first, by the prefix of
-// their spec keys (GENESIS_FORK_VERSION is phase0).
-var forkOrder = []struct{ key, name string }{
-	{"GENESIS", "phase0"},
-	{"ALTAIR", "altair"},
-	{"BELLATRIX", "bellatrix"},
-	{"CAPELLA", "capella"},
-	{"DENEB", "deneb"},
-	{"ELECTRA", "electra"},
-	{"FULU", "fulu"},
-	{"GLOAS", "gloas"},
-	{"HEZE", "heze"},
-	{"IZAR", "izar"},
-}
-
-// ForkNameAt returns the name of the latest fork active at an epoch by the beacon node's spec (as go-eth2-client
-// parses it: fork epochs as uint64), for Eth-Consensus-Version. Phase0's epoch is GENESIS_EPOCH, 0 if absent. A fork
-// whose epoch key is missing or the far future is not scheduled.
-func ForkNameAt(spec map[string]any, epoch uint64) (string, error) {
-	resp := ""
-
-	for _, fork := range forkOrder {
-		key := fork.key + "_FORK_EPOCH"
-		if fork.key == "GENESIS" {
-			key = "GENESIS_EPOCH"
-		}
-
-		v, ok := spec[key]
-		if !ok {
-			if fork.key == "GENESIS" {
-				resp = fork.name
-			}
-
-			continue
-		}
-
-		forkEpoch, ok := v.(uint64)
-		if !ok {
-			return "", errors.New("fork epoch in spec is not a uint64", z.Str("key", key))
-		}
-
-		if forkEpoch != math.MaxUint64 && forkEpoch <= epoch {
-			resp = fork.name
-		}
-	}
-
-	if resp == "" {
-		return "", errors.New("no fork active at epoch", z.U64("epoch", epoch))
-	}
-
-	return resp, nil
 }

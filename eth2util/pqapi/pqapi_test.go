@@ -4,7 +4,6 @@ package pqapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -17,11 +16,9 @@ import (
 	"testing"
 	"time"
 
-	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
-	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/eth2util/pqapi"
 )
 
@@ -314,50 +311,6 @@ func mustData(t *testing.T, b []byte) []byte {
 	require.NoError(t, json.Unmarshal(b, &envelope))
 
 	return envelope.Data
-}
-
-// TestForkNameAt reads fork names from the spec as go-eth2-client parses Silver's answer: Gloas at genesis, Heze at
-// epoch 1, Izar at epoch 5.
-func TestForkNameAt(t *testing.T) {
-	files := map[string]string{
-		"/eth/v1/config/spec":    "spec.json",
-		"/eth/v1/node/syncing":   "node_syncing.json",
-		"/eth/v1/node/version":   "node_version.json",
-		"/eth/v1/beacon/genesis": "genesis.json",
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, ok := files[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-
-		_, _ = w.Write(fixture(t, name))
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	cl, err := eth2wrap.NewMultiHTTP(ctx, 5*time.Second, [4]byte{9}, nil, []string{srv.URL}, nil)
-	require.NoError(t, err)
-
-	spec, err := cl.Spec(ctx, &eth2api.SpecOpts{})
-	require.NoError(t, err)
-
-	for epoch, want := range map[uint64]string{0: "gloas", 1: "heze", 4: "heze", 5: "izar", 1 << 40: "izar"} {
-		got, err := pqapi.ForkNameAt(spec.Data, epoch)
-		require.NoError(t, err)
-		require.Equal(t, want, got, "epoch %d", epoch)
-	}
-
-	got, err := pqapi.ForkNameAt(map[string]any{}, 3)
-	require.NoError(t, err)
-	require.Equal(t, "phase0", got)
-
-	_, err = pqapi.ForkNameAt(map[string]any{"IZAR_FORK_EPOCH": "5"}, 5)
-	require.Error(t, err)
 }
 
 // TestOrbDevnet1Captures parses answers captured from a running orb-devnet-1 beacon node (Silver;
