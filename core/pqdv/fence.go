@@ -178,3 +178,14 @@ func writeFenceFile(path string, f fenceFile) error {
 
 	return nil
 }
+
+// ParticipationFile is the name of the consensus restart barrier's mark in charon's data dir.
+const ParticipationFile = "participation.json"
+
+// ProvisionFence writes a fresh participation mark, for the new identity of a node that never voted: the key ceremony
+// or the dealer writes it, so a new cluster's first start needs no recovery wait. It refuses an existing file.
+func ProvisionFence(path string) error {
+	_, _, err := openFence(path, FenceProvision, nil, 0)
+
+	return err
+}
