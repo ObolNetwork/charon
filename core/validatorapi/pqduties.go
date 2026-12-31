@@ -58,9 +58,23 @@ func NewPQBeaconDuties(bn PQBeaconClient, keys []izar.XMSSPubKey) PQDutySource {
 	return pqBeaconDuties{bn: bn, cluster: cluster}
 }
 
+// AttesterDutiesView returns the cluster's leanXMSS attester duties of an epoch from the scheduler's view
+// (scheduler.LeanXMSSAttesterDuties), so the VC is served the duties charon triggers.
+type AttesterDutiesView func(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error)
+
+// NewPQSchedulerDuties returns a PQDutySource whose attester duties come from the scheduler's view, and whose
+// validators, proposer and PTC duties come from the beacon node like NewPQBeaconDuties.
+func NewPQSchedulerDuties(bn PQBeaconClient, keys []izar.XMSSPubKey, attester AttesterDutiesView) PQDutySource {
+	d := NewPQBeaconDuties(bn, keys).(pqBeaconDuties)
+	d.attester = attester
+
+	return d
+}
+
 type pqBeaconDuties struct {
-	bn      PQBeaconClient
-	cluster map[izar.XMSSPubKey]bool
+	bn       PQBeaconClient
+	cluster  map[izar.XMSSPubKey]bool
+	attester AttesterDutiesView
 }
 
 func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []izar.XMSSPubKey, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.Validator], error) {
@@ -96,6 +110,28 @@ func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []i
 }
 
 func (d pqBeaconDuties) AttesterDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error) {
+	if d.attester != nil {
+		view, err := d.attester(ctx, epoch)
+		if err != nil {
+			return nil, err
+		}
+
+		asked := make(map[eth2p0.ValidatorIndex]bool, len(indices))
+		for _, i := range indices {
+			asked[i] = true
+		}
+
+		data := make([]*apiv1izar.AttesterDuty, 0, len(view.Data))
+
+		for _, duty := range view.Data {
+			if len(indices) == 0 || asked[duty.ValidatorIndex] {
+				data = append(data, duty)
+			}
+		}
+
+		return &eth2api.Response[[]*apiv1izar.AttesterDuty]{Data: data, Metadata: view.Metadata}, nil
+	}
+
 	resp, err := d.bn.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: epoch, Indices: indices})
 	if err != nil {
 		return nil, err

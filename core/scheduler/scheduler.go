@@ -116,6 +116,7 @@ type Scheduler struct {
 	builderEnabled             bool
 	schedSlotFunc              schedSlotFunc
 	epochResolved              map[uint64]chan struct{} // Notification channels for epoch resolution
+	lean                       *leanXMSS                // The cluster's leanXMSS validators, from the Izar fork; nil for BLS clusters.
 	eventTriggeredAttestations sync.Map                 // Track attestation duties triggered via sse head event (map[uint64]bool). TODO(post-gloas): remove.
 }
 
@@ -491,6 +492,17 @@ func (s *Scheduler) waitForEarlyFetchOrTimeout(ctx context.Context, slot core.Sl
 func (s *Scheduler) resolveDuties(ctx context.Context, slot core.Slot) error {
 	s.setResolvingEpoch(slot.Epoch())
 	defer s.setResolvingEpoch(math.MaxInt64)
+
+	if s.leanActive(slot.Epoch()) {
+		if err := s.resolveLeanXMSSDuties(ctx, slot); err != nil {
+			return errors.Wrap(err, "resolve leanXMSS duties")
+		}
+
+		s.setResolvedEpoch(slot.Epoch())
+		s.trimDuties(slot.Epoch() - trimEpochOffset)
+
+		return nil
+	}
 
 	vals, syncVals, err := resolveValidators(ctx, s.eth2Cl, s.metricSubmitter, slot.Epoch())
 	if err != nil {
