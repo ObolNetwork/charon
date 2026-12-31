@@ -313,6 +313,9 @@ func PubKeyFromBytes(bytes []byte) (PubKey, error) {
 	return pk, nil
 }
 
+// xmssPkLen is the length of a leanXMSS PubKey: 0x and 80 hex digits of a 40-byte key.
+const xmssPkLen = 2 + 2*len(izar.XMSSPubKey{})
+
 // PubKeyFromXMSS returns the core public key of a leanXMSS validator key: its 40 bytes, hex formatted.
 func PubKeyFromXMSS(key izar.XMSSPubKey) PubKey {
 	return PubKey(fmt.Sprintf("%#x", key[:]))
@@ -324,11 +327,14 @@ type PubKey string
 
 // String returns a concise logging friendly version of the public key, e.g. "b82_97f".
 func (k PubKey) String() string {
-	if len(k) != pkLen {
+	switch len(k) {
+	case pkLen:
+		return string(k[2:5]) + "_" + string(k[94:97])
+	case xmssPkLen:
+		return string(k[2:5]) + "_" + string(k[78:81])
+	default:
 		return "<invalid public key:" + string(k) + ">"
 	}
-
-	return string(k[2:5]) + "_" + string(k[94:97])
 }
 
 // Bytes returns the public key as raw bytes.

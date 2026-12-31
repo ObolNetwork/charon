@@ -35,7 +35,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/rs/zerolog"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
@@ -51,9 +50,9 @@ import (
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
 	"github.com/obolnetwork/charon/core/dutydb"
 	"github.com/obolnetwork/charon/core/fetcher"
-	coremocks "github.com/obolnetwork/charon/core/mocks"
 	"github.com/obolnetwork/charon/core/parsigex"
 	"github.com/obolnetwork/charon/core/pqdv"
+	"github.com/obolnetwork/charon/core/scheduler"
 	"github.com/obolnetwork/charon/core/validatorapi"
 	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
@@ -424,6 +423,7 @@ type pqNode struct {
 	combiners []*pqdv.Combiner
 	server    *httptest.Server
 	booted    time.Time
+	sched     *scheduler.Scheduler
 }
 
 func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock cluster.Lock, p2pKeys []*k1.PrivateKey,
@@ -751,9 +751,11 @@ func (h *pqHarness) start(t *testing.T, i int) {
 		h.onCombined(i, s)
 	})
 
-	deadliner := coremocks.NewDeadliner(t)
-	deadliner.On("Add", mock.Anything).Return(core.DeadlineScheduled).Maybe()
-	deadliner.On("C").Return((<-chan core.Duty)(make(chan core.Duty))).Maybe()
+	// charon's deadliners, as in charon run: from Izar a leanXMSS attester duty expires at its publication deadline.
+	deadlineFunc, err := core.NewDutyDeadlineFunc(ctx, h.bmock, forks)
+	require.NoError(t, err)
+
+	deadliner := core.NewDeadliner(ctx, "consensus", deadlineFunc)
 
 	gater := func(core.Duty) bool { return true }
 
@@ -764,7 +766,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	consensus, err := qbft.NewConsensus(ctx, h.bmock, forks, hst, sender, h.peers, h.p2pKeys[i], deadliner, gater, h.sniff, false)
 	require.NoError(t, err)
 
-	db := dutydb.NewMemDB(deadliner)
+	db := dutydb.NewMemDB(core.NewDeadliner(ctx, "dutydb", deadlineFunc))
 
 	h.mu.Lock()
 	restarted := h.started[i]
@@ -810,7 +812,14 @@ func (h *pqHarness) start(t *testing.T, i int) {
 		xmssKeys = append(xmssKeys, izar.XMSSPubKey(v.xmss))
 	}
 
-	duties := validatorapi.NewPQBeaconDuties(h.bmock, xmssKeys)
+	// charon's scheduler: it resolves the cluster's leanXMSS attester duties from the Izar routes and triggers them at
+	// slot start; the validator API serves the VC the same view.
+	sched, err := scheduler.New(ctx, nil, h.bmock, forks, false)
+	require.NoError(t, err)
+	sched.SetLeanXMSSKeys(xmssKeys)
+	n.sched = sched
+
+	duties := validatorapi.NewPQSchedulerDuties(h.bmock, xmssKeys, sched.LeanXMSSAttesterDuties)
 
 	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp, duties))
 	require.NoError(t, err)
@@ -820,6 +829,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	fetch, err := fetcher.New(ctx, h.bmock, nil, false, nil, forks, pqSlotsPerEpoch, nil, nil, false)
 	require.NoError(t, err)
 	fetch.Subscribe(consensus.Propose)
+	sched.SubscribeDuties(fetch.Fetch)
 
 	h.mu.Lock()
 	h.nodes[i] = n
@@ -832,35 +842,19 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	}
 	h.evMu.Unlock()
 
-	go h.schedule(ctx, fetch)
+	go func() { _ = sched.Run() }()
+	go h.headEvents(ctx, fetch)
 }
 
-// schedule is the scheduler of a node for PQ attester duties from gloas: at each slot start it fetches the duties of
-// the slot from the beacon node and triggers the fetcher, which waits for the slot's head event (sent at
-// 1/pqBlockDelay of the slot, as the block arrives) or the attestation due time, then proposes to consensus. On start
-// it triggers the current slot if its data isn't due yet.
-func (h *pqHarness) schedule(ctx context.Context, fetch *fetcher.Fetcher) {
-	trigger := func(slot uint64) {
-		duties, err := h.bmock.AttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(slot / pqSlotsPerEpoch)})
-		if err != nil {
-			return
-		}
-
-		defSet := make(core.DutyDefinitionSet)
-
-		for _, d := range duties.Data {
-			if uint64(d.Slot) == slot {
-				defSet[h.validator(d.ValidatorIndex).pubkey] = core.NewAttesterDefinition(d)
-			}
-		}
-
-		if len(defSet) == 0 {
-			return
-		}
-
-		go func() { _ = fetch.Fetch(ctx, core.NewAttesterDuty(slot), defSet) }()
-
+// headEvents stands in for the beacon node's event stream: at 1/pqBlockDelay of each slot, as the block arrives, it
+// sends the fetcher the slot's head event, which releases the slot's attestation data from gloas.
+func (h *pqHarness) headEvents(ctx context.Context, fetch *fetcher.Fetcher) {
+	for slot := h.currentSlot(); ; slot++ {
 		head := h.slotStart(slot).Add(h.slotDuration / pqBlockDelay)
+		if time.Now().After(head) {
+			continue
+		}
+
 		select {
 		case <-ctx.Done():
 			return
@@ -873,23 +867,6 @@ func (h *pqHarness) schedule(ctx context.Context, fetch *fetcher.Fetcher) {
 		}
 
 		fetch.HandleHeadEvent(ctx, eth2p0.Slot(slot), root, "bmock")
-	}
-
-	slot := h.currentSlot()
-	if time.Now().Before(h.slotStart(slot).Add(h.slotOffset(core.NewAttesterDuty(slot)))) {
-		go trigger(slot)
-	}
-
-	for {
-		slot++
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Until(h.slotStart(slot))):
-		}
-
-		go trigger(slot)
 	}
 }
 
@@ -905,6 +882,7 @@ func (h *pqHarness) stop(i int) {
 	}
 
 	h.urls[i].Store("http://127.0.0.1:1")
+	n.sched.Stop()
 	n.cancel()
 	// A VC's event stream never completes, and Close waits for every request in flight.
 	n.server.CloseClientConnections()
