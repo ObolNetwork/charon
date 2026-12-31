@@ -585,14 +585,40 @@ func TestParticipationFenceFailsClosed(t *testing.T) {
 
 	require.NoError(t, os.Remove(conf.FencePath))
 
-	// A missing file is not a first start: a resume refuses it, and no mode refuses too.
+	// A missing file is not a first start: an explicit resume refuses it.
 	_, err = New(conf)
 	require.ErrorContains(t, err, "fence missing")
 
-	bad = conf
-	bad.FenceMode = 0
-	_, err = New(bad)
-	require.ErrorContains(t, err, "explicit mode")
+	// The default mode recovers from a missing or an unreadable file, never a first start: the mark rises to the
+	// last slot before C + 3, durably.
+	auto := conf
+	auto.FenceMode = FenceAuto
+
+	for _, content := range []string{"", "{"} {
+		if content == "" {
+			require.NoError(t, os.RemoveAll(auto.FencePath))
+		} else {
+			require.NoError(t, os.WriteFile(auto.FencePath, []byte(content), 0o600))
+		}
+
+		ac, err := New(auto)
+		require.NoError(t, err, "content %q", content)
+
+		want := recoverMark(auto.CurrentSlot(), auto.SlotsPerEpoch)
+		mark, ok, exists, err := readFence(auto.FencePath)
+		require.NoError(t, err)
+		require.True(t, ok && exists)
+		require.Equal(t, want, mark)
+		require.True(t, ac.Observer(core.NewAttesterDuty(want)), "observes up to the recovery mark")
+		ac.Close()
+	}
+
+	// A readable file resumes in the default mode.
+	ac, err := New(auto)
+	require.NoError(t, err)
+	ac.Close()
+
+	require.NoError(t, os.Remove(conf.FencePath))
 
 	prov := conf
 	prov.FenceMode = FenceProvision

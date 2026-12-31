@@ -49,7 +49,7 @@ var supportedCompareDuties = []core.DutyType{core.DutyAttester}
 
 // newDefinition returns a qbft definition (this is constant across all consensus instances).
 func newDefinition(nodes int, subs func() []subscriber, roundTimer timer.RoundTimer,
-	decideCallback func(round int64), compareAttestations bool, pqHook PQHook,
+	decideCallback func(round int64), compareAttestations bool, attachment CommitAttachment,
 ) qbft.Definition[core.Duty, [32]byte, proto.Message] {
 	quorum := qbft.Definition[core.Duty, [32]byte, proto.Message]{Nodes: nodes}.Quorum()
 
@@ -81,9 +81,9 @@ func newDefinition(nodes int, subs func() []subscriber, roundTimer timer.RoundTi
 
 			decideCallback(round)
 
-			// The PQ hook combines the signing randomness before dutydb serves the value to the VC.
-			if pqHook != nil {
-				pqHook.Decided(ctx, duty, valueHash, value, round, decidedPQRound1(valueHash, round, qcommit))
+			// The commit attachment combines the signing randomness before dutydb serves the value to the VC.
+			if attachment != nil {
+				attachment.Decided(ctx, duty, valueHash, value, round, decidedPQRound1(valueHash, round, qcommit))
 			}
 
 			for _, sub := range subs() {
@@ -374,7 +374,7 @@ type Consensus struct {
 	metrics             metrics.ConsensusMetrics
 	compareAttestations bool
 	dutyStartFunc       func(core.Duty) time.Time
-	pqHook              PQHook
+	attachment          CommitAttachment
 
 	// Mutable state
 	mutable struct {
@@ -623,8 +623,8 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	}
 
 	// An instance this node may have voted in before a restart: observe it, never vote (PQ duties only, see
-	// PQHook.Observer).
-	observer := c.pqHook != nil && c.pqHook.Observer(duty)
+	// CommitAttachment.Observer).
+	observer := c.attachment != nil && c.attachment.Observer(duty)
 	if observer {
 		span.AddEvent("Restart barrier: observing only")
 		restartObserved.WithLabelValues(duty.Type.String()).Inc()
@@ -680,7 +680,7 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	}
 
 	// Create a new qbft definition for this instance.
-	def := newDefinition(len(c.peers), c.subscribers, roundTimer, decideCallback, c.compareAttestations, c.pqHook)
+	def := newDefinition(len(c.peers), c.subscribers, roundTimer, decideCallback, c.compareAttestations, c.attachment)
 	origLogRoundChange := def.LogRoundChange
 	origLogUponRule := def.LogUponRule
 
@@ -726,7 +726,7 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 
 	// Create a new transport that handles sending and receiving for this instance.
 	t := newTransport(c, c.privkey, inst.ValueCh, make(chan qbft.Msg[core.Duty, [32]byte, proto.Message]), newSniffer(int64(def.Nodes), peerIdx))
-	t.pqHook = c.pqHook
+	t.attachment = c.attachment
 	t.observer = observer
 
 	// Provide sniffed buffer to snifferFunc at the end.
@@ -840,9 +840,9 @@ func (c *Consensus) handle(ctx context.Context, _ peer.ID, req proto.Message) (p
 		return nil, false, errors.New("duty expired or exempt", z.Any("duty", duty), c.dropFilter)
 	}
 
-	if entries := pbMsg.GetMsg().GetPqRound1(); c.pqHook != nil && len(entries) > 0 {
+	if entries := pbMsg.GetMsg().GetPqRound1(); c.attachment != nil && len(entries) > 0 {
 		// verifyMsg checked the signature and that only a COMMIT carries round-1 shares.
-		c.pqHook.ObserveCommit(ctx, duty, msg.Source(), msg.Round(), msg.Value(), entries)
+		c.attachment.ObserveCommit(ctx, duty, msg.Source(), msg.Round(), msg.Value(), entries)
 	}
 
 	select {

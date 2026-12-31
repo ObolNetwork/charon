@@ -30,9 +30,9 @@ type transport struct {
 	privkey     *k1.PrivateKey
 	recvBuffer  chan qbft.Msg[core.Duty, [32]byte, proto.Message] // Instance inner receive buffer.
 	sniffer     *sniffer
-	pqHook      PQHook // Optional PQ signing hook, attaches round-1 shares to COMMITs.
+	attachment  CommitAttachment // Optional commit attachment (leanXMSS round-1 shares).
 	// observer drops every message this node would send, also to itself: it never votes in the instance, which it may
-	// have voted in before a restart (PQHook.Observer).
+	// have voted in before a restart (CommitAttachment.Observer).
 	observer bool
 
 	// Mutable state
@@ -101,8 +101,8 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 
 	// The persisted participation fence: recorded before the first message of any kind, PRE-PREPARE, PREPARE, COMMIT,
 	// ROUND-CHANGE or DECIDED, and before the self-delivery, so no vote exists without the record.
-	if t.pqHook != nil {
-		if err := t.pqHook.Participating(ctx, duty); err != nil {
+	if t.attachment != nil {
+		if err := t.attachment.Participating(ctx, duty); err != nil {
 			return errors.Wrap(err, "pq participation fence")
 		}
 	}
@@ -142,7 +142,7 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 	// round-1 shares of the round are released, under the COMMIT's signature.
 	var pqRound1 []*pbv1.QBFTPQRound1
 
-	if typ == qbft.MsgCommit && t.pqHook != nil {
+	if typ == qbft.MsgCommit && t.attachment != nil {
 		// The prepared value of the COMMIT: the hook releases shares only for the validators it lists.
 		prepared, ok := values[valueHash]
 		if !ok {
@@ -154,7 +154,7 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 			return errors.Wrap(err, "unmarshal pq commit value")
 		}
 
-		pqRound1, err = t.pqHook.CommitShares(ctx, duty, round, value)
+		pqRound1, err = t.attachment.CommitShares(ctx, duty, round, value)
 		if err != nil {
 			return errors.Wrap(err, "pq commit shares")
 		}
@@ -168,7 +168,7 @@ func (t *transport) Broadcast(ctx context.Context, typ qbft.MsgType, duty core.D
 	}
 
 	if len(pqRound1) > 0 {
-		t.pqHook.ObserveCommit(ctx, duty, peerIdx, round, valueHash, pqRound1)
+		t.attachment.ObserveCommit(ctx, duty, peerIdx, round, valueHash, pqRound1)
 	}
 
 	// Send to self (async since buffer is blocking).

@@ -359,4 +359,3 @@ func TestLeanXMSSAttesterDeadline(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, slotStart(before).Add(time.Duration(slotsPerEpoch)*slotDuration+slotDuration/12), deadline)
 }
-

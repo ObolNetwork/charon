@@ -97,6 +97,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_payloadex_served_total` | Counter | Total number of execution payload contents requests from peers, by result (found or missing) | `result` |
 | `core_payloadex_shared_total` | Counter | Total number of agreed self-built proposals whose execution payload contents this node shared with its peers |  |
 | `core_pqdv_round1_share_rejected_total` | Counter | Total count of slots in which a peer`s PQ round-1 shares failed their commitment while rho formed without them | `peer` |
+| `core_pqdv_restart_recovery_until_slot` | Gauge | First slot this node takes part in PQ duties after recovering a missing or unreadable participation fence, or 0 |  |
 | `core_scheduler_current_epoch` | Gauge | The current epoch |  |
 | `core_scheduler_current_slot` | Gauge | The current slot |  |
 | `core_scheduler_duty_total` | Counter | The total count of duties scheduled by type | `duty` |

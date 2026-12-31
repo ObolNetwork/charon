@@ -26,12 +26,12 @@ const (
 	maxPQRound1Shares = pqShareSize * 128
 )
 
-// PQHook is the post-quantum (threshold leanXMSS) signing hook of the consensus. A PRAWNS round-1 share opens the
-// signing randomness of a leaf; it is released only inside this node's COMMIT, which the node broadcasts only once it
-// holds a prepared certificate for the value in that round, and the COMMIT's signature covers it. On the decision the
-// hook gets the shares of the decided COMMITs, before the subscribers (dutydb) see the value. A nil hook (BLS
-// clusters) changes nothing.
-type PQHook interface {
+// CommitAttachment is a signature scheme's per-duty data carried on COMMITs: for threshold leanXMSS, the PRAWNS round-1
+// shares that open the signing randomness of a leaf. A share is released only inside this node's COMMIT, which the
+// node broadcasts only once it holds a prepared certificate for the value in that round, and the COMMIT's signature
+// covers it. On the decision the attachment gets the shares of the decided COMMITs, before the subscribers (dutydb)
+// see the value. No attachment (BLS clusters) changes nothing.
+type CommitAttachment interface {
 	// CommitShares returns the round-1 shares to attach to this node's COMMIT of the round of the duty, or nil. value
 	// is the prepared value the COMMIT is for: the hook attaches shares only for the validators whose entries it holds.
 	CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error)
@@ -60,7 +60,7 @@ type PQHook interface {
 }
 
 // restartObserved counts the instances this node observed without voting, since it may have voted in them before a
-// restart (PQHook.Observer).
+// restart (CommitAttachment.Observer).
 var restartObserved = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "core",
 	Subsystem: "consensus",
@@ -68,10 +68,10 @@ var restartObserved = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Total count of consensus instances by duty in which this node did not vote, only observed, since they may have started before it (re)started",
 }, []string{"duty"})
 
-// RegisterPQHook registers the PQ signing hook.
+// RegisterCommitAttachment registers the commit attachment: a signature scheme's per-duty data riding on COMMITs (leanXMSS round-1 shares).
 // Note: This is not thread safe and should only be called *before* Start.
-func (c *Consensus) RegisterPQHook(h PQHook) {
-	c.pqHook = h
+func (c *Consensus) RegisterCommitAttachment(h CommitAttachment) {
+	c.attachment = h
 }
 
 // verifyPQRound1 returns an error if a message carries round-1 shares but is not a COMMIT, or carries too many.

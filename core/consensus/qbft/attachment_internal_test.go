@@ -106,7 +106,7 @@ func TestObserverTransport(t *testing.T) {
 	}
 }
 
-// fenceHook is a PQ hook whose participation fence fails or records the duties it was asked for.
+// fenceHook is a commit attachment whose participation fence fails or records the duties it was asked for.
 type fenceHook struct {
 	err   error
 	calls *[]core.Duty
@@ -148,7 +148,7 @@ func TestParticipationFenceTransport(t *testing.T) {
 			hook.err = errors.New("disk full")
 		}
 
-		tr.pqHook = hook
+		tr.attachment = hook
 
 		value, err := anypb.New(&pbv1.Duty{Slot: 1})
 		require.NoError(t, err)
@@ -179,7 +179,7 @@ func TestParticipationFenceTransport(t *testing.T) {
 	var calls []core.Duty
 
 	tr := newTransport(new(countingBroadcaster), key, nil, make(chan qbft.Msg[core.Duty, [32]byte, proto.Message], 8), newSniffer(4, 0))
-	tr.pqHook = fenceHook{calls: &calls, err: errors.New("unused")}
+	tr.attachment = fenceHook{calls: &calls, err: errors.New("unused")}
 	tr.observer = true
 
 	require.NoError(t, tr.Broadcast(t.Context(), qbft.MsgPrepare, duty, 0, 1, [32]byte{}, 0, [32]byte{}, nil))

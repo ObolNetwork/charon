@@ -85,9 +85,9 @@ type Config struct {
 	// empty path or a missing directory, so PQ signing never runs without the fence. Keep it in the node's data
 	// directory, never shared between nodes or processes.
 	FencePath string
-	// FenceMode is how the fence file is opened (see fence.go): FenceProvision on a node's first start, FenceResume on
-	// every later one, FenceRecover after a wipe, restore or rollback. There is no default: a missing file is never
-	// taken as a first start.
+	// FenceMode is how the fence file is opened (see fence.go). The default, FenceAuto, needs no operator input: a
+	// readable file resumes, a missing or unreadable one recovers (no PQ vote before the first slot of C + 3). The key
+	// ceremony writes a fresh file, so a new cluster resumes at once. The explicit modes are for tests.
 	FenceMode FenceMode
 }
 
@@ -270,9 +270,19 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("pq participation fence directory does not exist", z.Str("path", conf.FencePath))
 	}
 
-	bootMark, hasBootMark, err := openFence(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch)
+	fence, err := openFenceAs(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch)
 	if err != nil {
 		return nil, err
+	}
+
+	bootMark, hasBootMark := fence.mark, fence.hasMark
+
+	recoveryUntil.Set(0)
+
+	if fence.recovered != "" {
+		recoveryUntil.Set(float64(bootMark + 1))
+		log.Warn(context.Background(), "PQ restart barrier: observing PQ duties until the earliest safe slot", nil,
+			z.Str("reason", fence.recovered), z.U64("earliest_participation_slot", bootMark+1), z.Str("path", conf.FencePath))
 	}
 
 	for typ, k := range conf.Rounds {
@@ -415,7 +425,7 @@ func (c *Component) fenced(duty core.Duty) bool {
 	return (c.hasBootMark && duty.Slot <= c.bootMark) || c.restarted(duty)
 }
 
-// Participating implements the consensus PQHook: the persisted participation fence. Before this node's first
+// Participating implements the consensus CommitAttachment: the persisted participation fence. Before this node's first
 // consensus message of a PQ duty at a slot above the recorded mark, it durably records the slot (one write per new
 // slot). An error stops the message, so no vote is ever sent unrecorded.
 func (c *Component) Participating(_ context.Context, duty core.Duty) error {
@@ -727,7 +737,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	return "", ""
 }
 
-// CommitShares implements the consensus PQHook: the round-1 shares of the round for this node's COMMIT of the
+// CommitShares implements the consensus CommitAttachment: the round-1 shares of the round for this node's COMMIT of the
 // prepared value, only for the DVs whose entries the value holds and that validate (members). No round of an instance
 // that may have run before a restart rides on a COMMIT.
 func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
@@ -808,7 +818,7 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 	return resp
 }
 
-// Observer implements the consensus PQHook: the restart barrier. This node does not vote in a PQ duty's instance that
+// Observer implements the consensus CommitAttachment: the restart barrier. This node does not vote in a PQ duty's instance that
 // a previous process may have voted in (fenced): at or below the persisted participation mark, or already running at
 // boot by the clock, whatever round; a second vote could equivocate. It still learns a decision it observes from the
 // peers' messages: a quorum of their COMMITs of its round, or a DECIDED. Peers end their instance once decided, so a
@@ -818,7 +828,7 @@ func (c *Component) Observer(duty core.Duty) bool {
 	return duty.Type == core.DutyAttester && c.fenced(duty)
 }
 
-// Decided implements the consensus PQHook. It installs the decision atomically: the value hash, and for each DV
+// Decided implements the consensus CommitAttachment. It installs the decision atomically: the value hash, and for each DV
 // whose entry in the decided value validates (members), its signing root and leaf. Only those DVs get a selection and
 // partial acceptance. It combines each one's rho from the round-1 shares of the decided COMMITs, plus the other COMMITs
 // of the decided round and value seen so far; a DV whose rho does not form waits for later COMMITs (ObserveCommit)
@@ -1117,7 +1127,7 @@ type commitKey struct {
 	valueHash [32]byte
 }
 
-// ObserveCommit stores the round-1 shares of a COMMIT of the duty (qbft.PQHook), the first per source and round, for
+// ObserveCommit stores the round-1 shares of a COMMIT of the duty (qbft.CommitAttachment), the first per source and round, for
 // the DVs of this cluster. Once the slot is decided, a COMMIT of the decided round and value retries rho for the DVs
 // still without it, so a quorum without a failing operator forms rho before RhoWait ends.
 func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {

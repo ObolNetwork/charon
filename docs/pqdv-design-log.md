@@ -399,3 +399,27 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       is gone. The fetcher clamps payload attestation data to Gloas, the last version go-eth2-client models it at.
     - The beaconmock keeps its raw Izar handlers (they emulate Silver's BN) and now uses the `spec/izar` types for keys,
       VRF roots and the attestation submit.
+35. **The normal scheduler and deadliner learn the scheme** (12-31, charon v2 step 3). There is no second scheduler
+    or deadliner.
+    - **Scheduler:** given the cluster's leanXMSS keys (from the v2 lock), from the Izar fork it resolves their indices
+      and attester duties through the typed Izar client, caches each epoch's duties, and triggers them at slot start as
+      it does gloas attestations. There is no aggregation, proposal, sync committee or PTC scheduling: the milestone is
+      attestation-only.
+    - **Orbit's lookahead:** E + 1's attesting set is fixed when E starts, so resolving E also fetches E + 1 for the
+      VC's round-1 post at slot 20. At the fork the first epochs are just in time or their first slots are skipped.
+    - **One view:** the validator API serves the VC the scheduler's cached duties (`NewPQSchedulerDuties`), not a
+      second beacon node answer.
+    - **Deadliner:** from Izar an attester duty expires at its publication deadline, 11/20 of the slot
+      (`core.LeanXMSSAttesterDeadline`, with no margin), and the PQ component's share cutoff stays SignBudget earlier.
+      BLS deadlines are unchanged.
+36. **The consensus attachment and an automatic restart barrier** (12-31, charon v2 step 4).
+    - **The attachment:** the QBFT hook is `CommitAttachment`, a scheme's per-duty data on COMMITs (leanXMSS round-1
+      shares). Wire messages and tags are unchanged.
+    - **The barrier needs no operator input** (`FenceAuto`, the default):
+      - a readable participation mark resumes;
+      - a missing or unreadable one recovers: the node observes every PQ instance up to the last slot before C + 3 and
+        logs why, and `core_pqdv_restart_recovery_until_slot` gives the earliest participation slot;
+      - it's never treated as a first use.
+
+      The key ceremony and the dealer write a fresh mark, so a new cluster resumes at once. The explicit modes remain
+      only for the ceremony and tests. BLS duties are unaffected.

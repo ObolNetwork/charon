@@ -7,7 +7,7 @@
 //   - The VC posts its PRAWNS round-1 shares for upcoming attestations (per leaf, per QBFT round 1..K, per quorum
 //     containing it) to POST /eth/v1/validator/distributed_validator_selections. charon keeps them in memory.
 //   - charon attaches the round-r shares (1 <= r <= K) only to its QBFT COMMIT of round r (core/consensus/qbft
-//     PQHook), under the COMMIT's signature. On the decision it combines rho from the COMMITs of the decided round and
+//     CommitAttachment), under the COMMIT's signature. On the decision it combines rho from the COMMITs of the decided round and
 //     value (the certificate's and any other seen) of one quorum, and checks it against the commitment c_e of the
 //     public cache.
 //   - If rho does not form (a round above K, missing or bad shares), charon waits for later COMMITs of the decided

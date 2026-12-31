@@ -289,7 +289,7 @@ func decidedTotal(t *testing.T, dutyType string) float64 {
 	return total
 }
 
-// observerHook is a PQ hook that marks every instance as one the node may have voted in before a restart.
+// observerHook is a commit attachment that marks every instance as one the node may have voted in before a restart.
 type observerHook struct {
 	decided chan [32]byte
 }
@@ -382,7 +382,7 @@ func TestQBFTConsensusObserver(t *testing.T) {
 		require.NoError(t, err)
 
 		if i == observer {
-			c.RegisterPQHook(hook)
+			c.RegisterCommitAttachment(hook)
 		}
 
 		c.Subscribe(func(_ context.Context, _ core.Duty, set core.UnsignedDataSet) error {

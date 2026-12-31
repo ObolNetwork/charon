@@ -19,19 +19,22 @@ import (
 // about when an instance can first send, which Propose and Participate do not bound (they start QBFT at once). The
 // clock-derived fence (Component.restarted) stays as a second layer for instances already running at boot.
 //
-// The file exists from the first start on: provisioning writes it with no slot. A missing file is never taken as a
-// first start, because a wiped, replaced or rolled-back data directory looks the same. The caller states the case
-// (FenceMode): FenceResume needs the file, FenceProvision makes it and refuses an existing one, and FenceRecover,
-// after a wipe or a restore, raises the mark to the last slot before BootFenceEpoch of the current epoch, durably,
-// before the component runs, so this node takes part in no PQ instance before that earliest participation time. A
-// file that does not parse refuses the start in every mode.
+// The file exists from the first start on: the key ceremony (or dealer) writes it with no slot (ProvisionFence). The
+// default mode (FenceAuto) needs no operator input: a readable file resumes; a missing or unreadable file is never
+// taken as a first start, because a wiped, replaced or rolled-back data directory looks the same, so it recovers:
+// the mark rises to the last slot before BootFenceEpoch of the current epoch, durably, before the component runs, and
+// this node takes part in no PQ instance before that earliest participation time (C + 3 epochs). The explicit modes
+// remain for the key ceremony and tests: FenceProvision makes the file and refuses an existing one, FenceResume needs
+// the file, FenceRecover always recovers.
 
-// FenceMode is how the component opens its participation fence file. There is no default: the zero value is refused.
+// FenceMode is how the component opens its participation fence file. The zero value, FenceAuto, is the default.
 type FenceMode int
 
 const (
+	// FenceAuto resumes from a readable fence file and recovers from a missing or unreadable one.
+	FenceAuto FenceMode = iota
 	// FenceProvision is the first start of a node: it writes a fresh fence file and refuses an existing one.
-	FenceProvision FenceMode = iota + 1
+	FenceProvision
 	// FenceResume is every later start: the fence file must exist.
 	FenceResume
 	// FenceRecover is a start after a wipe, a restore or a rollback of the data directory: the mark becomes at least
@@ -85,13 +88,53 @@ func readFence(path string) (uint64, bool, bool, error) {
 	return slot, true, true, nil
 }
 
+// fenceOpen is how a fence file was opened: the boot mark, whether there is one, and why it recovered, if it did.
+type fenceOpen struct {
+	mark      uint64
+	hasMark   bool
+	recovered string
+}
+
 // openFence opens the fence file in mode and returns the boot mark and whether there is one.
 func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (uint64, bool, error) {
+	o, err := openFenceAs(path, mode, currentSlot, slotsPerEpoch)
+
+	return o.mark, o.hasMark, err
+}
+
+// openFenceAs opens the fence file in mode. FenceAuto resumes from a readable file, and recovers, saying why, from a
+// missing or unreadable one: never a first start.
+func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (fenceOpen, error) {
 	mark, hasMark, exists, err := readFence(path)
-	if err != nil {
-		return 0, false, err
+
+	if mode == FenceAuto {
+		var reason string
+
+		switch {
+		case err != nil:
+			reason = "unreadable participation fence: " + err.Error()
+		case !exists:
+			reason = "missing participation fence"
+		default:
+			return fenceOpen{mark: mark, hasMark: hasMark}, nil
+		}
+
+		mark, hasMark, err := recoverFence(path, currentSlot, slotsPerEpoch, false, 0)
+
+		return fenceOpen{mark: mark, hasMark: hasMark, recovered: reason}, err
 	}
 
+	if err != nil {
+		return fenceOpen{}, err
+	}
+
+	m, h, err := openFenceMode(path, mode, mark, hasMark, exists, currentSlot, slotsPerEpoch)
+
+	return fenceOpen{mark: m, hasMark: h}, err
+}
+
+// openFenceMode opens the fence file in an explicit mode, given what it holds.
+func openFenceMode(path string, mode FenceMode, mark uint64, hasMark, exists bool, currentSlot func() uint64, slotsPerEpoch uint64) (uint64, bool, error) {
 	switch mode {
 	case FenceProvision:
 		if exists {
@@ -106,23 +149,28 @@ func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerE
 
 		return mark, hasMark, nil
 	case FenceRecover:
-		if currentSlot == nil || slotsPerEpoch == 0 {
-			return 0, false, errors.New("pq participation fence recovery needs the current slot")
-		}
-
-		earliest := recoverMark(currentSlot(), slotsPerEpoch)
-		if hasMark && mark >= earliest {
-			return mark, true, nil
-		}
-
-		if err := writeFence(path, earliest); err != nil {
-			return 0, false, err
-		}
-
-		return earliest, true, nil
+		return recoverFence(path, currentSlot, slotsPerEpoch, hasMark, mark)
 	default:
 		return 0, false, errors.New("pq participation fence needs an explicit mode", z.Int("mode", int(mode)))
 	}
+}
+
+// recoverFence raises the mark to recoverMark of the current slot, durably, keeping a higher existing mark.
+func recoverFence(path string, currentSlot func() uint64, slotsPerEpoch uint64, hasMark bool, mark uint64) (uint64, bool, error) {
+	if currentSlot == nil || slotsPerEpoch == 0 {
+		return 0, false, errors.New("pq participation fence recovery needs the current slot")
+	}
+
+	earliest := recoverMark(currentSlot(), slotsPerEpoch)
+	if hasMark && mark >= earliest {
+		return mark, true, nil
+	}
+
+	if err := writeFence(path, earliest); err != nil {
+		return 0, false, err
+	}
+
+	return earliest, true, nil
 }
 
 // writeFence durably replaces the fence file with the mark: a synced temporary file renamed over it, then a synced

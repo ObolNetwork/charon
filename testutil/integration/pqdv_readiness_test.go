@@ -618,10 +618,10 @@ func (p *pqHold) releaseOnce() {
 	}
 }
 
-// pqHook counts the messages of a node process and signals its first of each slot. The consensus calls Participating
+// pqAttachment counts the messages of a node process and signals its first of each slot. The consensus calls Participating
 // before every message, after the Observer check, so a fenced instance counts none. It also applies the harness's
 // hold.
-type pqHook struct {
+type pqAttachment struct {
 	*pqdv.Component
 
 	h         *pqHarness
@@ -630,7 +630,7 @@ type pqHook struct {
 	restarted bool
 }
 
-func (k pqHook) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
+func (k pqAttachment) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
 	if hold := k.h.hold; hold.release != nil && duty.Slot == hold.slot && k.idx != hold.node {
 		select {
 		case <-hold.release:
@@ -642,7 +642,7 @@ func (k pqHook) CommitShares(ctx context.Context, duty core.Duty, round int64, v
 	return k.Component.CommitShares(ctx, duty, round, value)
 }
 
-func (k pqHook) Observer(duty core.Duty) bool {
+func (k pqAttachment) Observer(duty core.Duty) bool {
 	resp := k.Component.Observer(duty)
 
 	if hold := k.h.hold; hold.release != nil && duty.Slot == hold.slot && k.idx == hold.node && resp && k.restarted {
@@ -658,7 +658,7 @@ func (k pqHook) Observer(duty core.Duty) bool {
 	return resp
 }
 
-func (k pqHook) Participating(ctx context.Context, duty core.Duty) error {
+func (k pqAttachment) Participating(ctx context.Context, duty core.Duty) error {
 	if err := k.Component.Participating(ctx, duty); err != nil {
 		return err
 	}
@@ -701,11 +701,14 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	}
 	h.mu.Unlock()
 
+	// The node's data directory starts with the key ceremony's fresh participation mark, as charon run's does, so the
+	// restart barrier resumes at once (FenceAuto); a later start resumes from the mark this process records.
 	fencePath := filepath.Join(h.dataDir[i], pqdv.ParticipationFile)
-
-	mode := pqdv.FenceProvision
-	if _, err := os.Stat(fencePath); err == nil {
-		mode = pqdv.FenceResume
+	if _, err := os.Stat(fencePath); errors.Is(err, os.ErrNotExist) {
+		dkgDir := filepath.Dir(filepath.Dir(h.vals[0].files[i].cache))
+		b, err := os.ReadFile(filepath.Join(dkgDir, pqdv.ParticipationFile))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(fencePath, b, 0o600))
 	}
 
 	keys := make(map[core.PubKey]pqdv.ValidatorKey)
@@ -743,7 +746,6 @@ func (h *pqHarness) start(t *testing.T, i int) {
 		CurrentSlot:  h.currentSlot,
 		SlotDuration: h.slotDuration,
 		FencePath:    fencePath,
-		FenceMode:    mode,
 	})
 	require.NoError(t, err)
 
@@ -773,7 +775,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	h.started[i] = true
 	h.mu.Unlock()
 
-	consensus.RegisterPQHook(pqHook{Component: n.comp, h: h, idx: i, booted: n.booted, restarted: restarted})
+	consensus.RegisterCommitAttachment(pqAttachment{Component: n.comp, h: h, idx: i, booted: n.booted, restarted: restarted})
 	consensus.Subscribe(db.Store)
 	consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
 		h.evMu.Lock()

@@ -324,7 +324,7 @@ func (tc *testCluster) sniff(inst *pbv1.SniffedConsensusInstance) {
 }
 
 // hookFunc returns the PQ hook a node registers with its consensus: the component itself, or a faulty wrapper.
-type hookFunc func(idx int, comp *pqdv.Component) qbft.PQHook
+type hookFunc func(idx int, comp *pqdv.Component) qbft.CommitAttachment
 
 func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hookFunc) *testCluster {
 	t.Helper()
@@ -466,9 +466,9 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 	n.db = dutydb.NewMemDB(deadliner)
 
 	if tc.hook != nil {
-		n.consensus.RegisterPQHook(tc.hook(i, n.comp))
+		n.consensus.RegisterCommitAttachment(tc.hook(i, n.comp))
 	} else {
-		n.consensus.RegisterPQHook(n.comp)
+		n.consensus.RegisterCommitAttachment(n.comp)
 	}
 
 	n.consensus.Subscribe(n.db.Store)
@@ -1512,7 +1512,7 @@ func TestAttesterByzantineCommitShare(t *testing.T) {
 	victim := (bad + 1) % operators
 	shared := &badShares{bySlot: make(map[uint64][]*pbv1.QBFTPQRound1)}
 
-	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.PQHook {
+	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.CommitAttachment {
 		switch idx {
 		case bad:
 			return byzantineHook{Component: comp, bad: bad, shared: shared}
@@ -1675,7 +1675,7 @@ func testAttesterRestart(t *testing.T, commit bool) {
 		decided    = make(chan [32]byte, 1)
 	)
 
-	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.PQHook {
+	tc := startCluster(t, ctx, nil, func(idx int, comp *pqdv.Component) qbft.CommitAttachment {
 		switch {
 		case idx != x:
 			// The peers hold their COMMITs until the node has restarted, so none decides before.
