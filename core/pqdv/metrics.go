@@ -25,4 +25,3 @@ var recoveryUntil = promauto.NewGauge(prometheus.GaugeOpts{
 	Name:      "restart_recovery_until_slot",
 	Help:      "First slot this node takes part in PQ duties after recovering a missing or unreadable participation fence, or 0",
 })
-

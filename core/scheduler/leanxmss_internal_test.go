@@ -30,6 +30,7 @@ func TestLeanXMSSDuties(t *testing.T) {
 
 	key := func(b byte) izar.XMSSPubKey {
 		var k izar.XMSSPubKey
+
 		k[0] = b
 
 		return k

@@ -17,6 +17,7 @@ import (
 // asking the beacon node.
 func TestPQSchedulerDuties(t *testing.T) {
 	var k1, k2 izar.XMSSPubKey
+
 	k1[0], k2[0] = 1, 2
 
 	calls := 0

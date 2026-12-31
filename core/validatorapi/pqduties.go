@@ -50,6 +50,10 @@ type PQBeaconClient interface {
 
 // NewPQBeaconDuties returns a PQDutySource that asks the beacon node and keeps the entries of the cluster's XMSS keys.
 func NewPQBeaconDuties(bn PQBeaconClient, keys []izar.XMSSPubKey) PQDutySource {
+	return newPQBeaconDuties(bn, keys)
+}
+
+func newPQBeaconDuties(bn PQBeaconClient, keys []izar.XMSSPubKey) pqBeaconDuties {
 	cluster := make(map[izar.XMSSPubKey]bool, len(keys))
 	for _, k := range keys {
 		cluster[k] = true
@@ -65,7 +69,7 @@ type AttesterDutiesView func(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.
 // NewPQSchedulerDuties returns a PQDutySource whose attester duties come from the scheduler's view, and whose
 // validators, proposer and PTC duties come from the beacon node like NewPQBeaconDuties.
 func NewPQSchedulerDuties(bn PQBeaconClient, keys []izar.XMSSPubKey, attester AttesterDutiesView) PQDutySource {
-	d := NewPQBeaconDuties(bn, keys).(pqBeaconDuties)
+	d := newPQBeaconDuties(bn, keys)
 	d.attester = attester
 
 	return d
