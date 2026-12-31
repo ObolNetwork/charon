@@ -104,7 +104,7 @@ func estimate(p EstimateParams, links []LinkMeasure) (Estimate, error) {
 		var ok bool
 		if perLeaf, ok = bytesPerLeaf[[2]int{p.Operators, p.Threshold}]; !ok {
 			return Estimate{}, errors.New("no traffic model for a " + strconv.Itoa(p.Threshold) + "-of-" + strconv.Itoa(p.Operators) +
-				" ceremony; set --pq-bytes-per-leaf (models exist for 2-of-3, 3-of-4 and 3-of-5)")
+				" ceremony; set --bytes-per-leaf (models exist for 2-of-3, 3-of-4 and 3-of-5)")
 		}
 	}
 

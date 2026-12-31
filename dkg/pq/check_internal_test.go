@@ -114,10 +114,11 @@ func TestQuantile(t *testing.T) {
 	require.InDelta(t, 0.0, quantile(nil, 0.5), 0)
 }
 
-// TestRunCheck runs charon alpha pq test for three operators over libp2p on localhost. Operator 0 has a budget that no
+// TestRunCheck runs charon alpha test dkg for three operators over libp2p on localhost. Operator 0 has a budget that no
 // ceremony fits, so it alone reports a no-go.
 func TestRunCheck(t *testing.T) {
 	lock, keys, _ := cluster.NewForT(t, 2, 2, 3, 0, rand.New(rand.NewSource(0)))
+	lock.Definition = V2DefinitionForT(t, lock.Definition, 64, false)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -141,7 +142,6 @@ func TestRunCheck(t *testing.T) {
 			P2P:                p2p.Config{Relays: []string{relayAddr}, TCPAddrs: []string{testutil.AvailableAddr(t).String()}},
 			Log:                log.DefaultConfig(),
 			ReportFile:         reports[i],
-			Leaves:             1 << 10,
 			TransferBytes:      4 << 20,
 			RelayTransferBytes: 2 << 20,
 			RTTSamples:         3,

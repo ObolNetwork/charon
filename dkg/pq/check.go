@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"math/bits"
 	"slices"
 	"sync"
 	"text/tabwriter"
@@ -27,10 +26,11 @@ import (
 	"github.com/obolnetwork/charon/app/z"
 	pb "github.com/obolnetwork/charon/dkg/dkgpb/v1"
 	"github.com/obolnetwork/charon/eth2util"
+	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/p2p"
 )
 
-// TestProtocolID is the libp2p protocol of the bulk transfers of `charon alpha pq test`. A transfer is one stream of
+// TestProtocolID is the libp2p protocol of the bulk transfers of `charon alpha test dkg`. A transfer is one stream of
 // length-delimited TlxmssFrame messages as in the ceremony, ending with a done frame and a half close, answered by
 // one length-delimited TlxmssTestResult of the receiver.
 const TestProtocolID protocol.ID = "/charon/dkg/tlxmss-test/0.1.0"
@@ -41,7 +41,7 @@ const (
 	checkStepWait   = 10 * time.Minute
 )
 
-// CheckConfig is the configuration of `charon alpha pq test`.
+// CheckConfig is the configuration of `charon alpha test dkg`.
 type CheckConfig struct {
 	DefFile             string
 	LockFile            string
@@ -52,11 +52,6 @@ type CheckConfig struct {
 	ExecutionEngineAddr string
 	MonitoringAddr      string
 	ReportFile          string
-
-	// Leaves, Validators and Threshold are the planned ceremony, as the --pq-* flags of charon alpha pq dkg.
-	Leaves     uint32
-	Validators int
-	Threshold  int
 
 	// TransferBytes is the bulk transfer size to each peer over a direct connection.
 	TransferBytes int64
@@ -82,7 +77,7 @@ type CheckConfig struct {
 	TestConfig TestConfig
 }
 
-// CheckReport is the JSON report of `charon alpha pq test`.
+// CheckReport is the JSON report of `charon alpha test dkg`.
 type CheckReport struct {
 	DefinitionHash string      `json:"definition_hash"`
 	OperatorIndex  int         `json:"operator_index"`
@@ -147,12 +142,8 @@ func (t transfer) rate() float64 {
 }
 
 func validateCheck(conf CheckConfig) error {
-	if conf.Leaves == 0 || bits.OnesCount32(conf.Leaves) != 1 {
-		return errors.New("--pq-leaves must be a power of two", z.U64("leaves", uint64(conf.Leaves)))
-	}
-
-	if conf.Threshold < 0 || conf.Validators < 0 || conf.BatchesInFlight < 0 || conf.ComputeMsPerLeaf < 0 || conf.MaxHours < 0 {
-		return errors.New("--pq-threshold, --pq-validators, --batches-in-flight, --compute-ms-per-leaf and --max-hours must not be negative")
+	if conf.BatchesInFlight < 0 || conf.ComputeMsPerLeaf < 0 || conf.MaxHours < 0 {
+		return errors.New("--batches-in-flight, --compute-ms-per-leaf and --max-hours must not be negative")
 	}
 
 	if conf.TransferBytes < 2*8*checkFrameWords || conf.RelayTransferBytes < 2*8*checkFrameWords {
@@ -195,25 +186,26 @@ func RunCheck(ctx context.Context, conf CheckConfig, w io.Writer) (err error) {
 	n := len(def.Operators)
 
 	t := def.Threshold
-	if conf.Threshold != 0 {
-		t = conf.Threshold
-	}
-
 	if err := checkShape(n, t); err != nil {
 		return err
 	}
 
 	numVals := def.NumValidators
-	if conf.Validators != 0 {
-		numVals = conf.Validators
+
+	// The planned keys of the definition: their leaves set the ceremony's size.
+	_, ranges, err := KeyPlan(def)
+	if err != nil {
+		return err
 	}
+
+	leaves := uint32(dvlayout.Count(ranges))
 
 	peers, err := def.Peers()
 	if err != nil {
 		return err
 	}
 
-	key, pID, self, unlock, err := loadKey(ctx, conf.DataDir, conf.TestConfig.P2PKey, def, "charon alpha pq test")
+	key, pID, self, unlock, err := loadKey(ctx, conf.DataDir, conf.TestConfig.P2PKey, def, "charon alpha test dkg")
 	if err != nil {
 		return err
 	}
@@ -228,7 +220,7 @@ func RunCheck(ctx context.Context, conf CheckConfig, w io.Writer) (err error) {
 		CharonVersion:  version.Version.String(),
 		Threshold:      t,
 		Operators:      n,
-		Leaves:         conf.Leaves,
+		Leaves:         leaves,
 		Validators:     numVals,
 		StartedAt:      time.Now().UTC(),
 		Host:           newReportHost(),
@@ -380,7 +372,7 @@ func RunCheck(ctx context.Context, conf CheckConfig, w io.Writer) (err error) {
 		est, err := estimate(EstimateParams{
 			Operators:        n,
 			Threshold:        t,
-			Leaves:           conf.Leaves,
+			Leaves:           leaves,
 			Validators:       numVals,
 			BytesPerLeaf:     conf.BytesPerLeaf,
 			ComputeMsPerLeaf: conf.ComputeMsPerLeaf,

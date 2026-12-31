@@ -114,7 +114,7 @@ The ceremony's confidentiality needs post-quantum key exchange. Its libp2p host 
 is, even under a test config with `p2p` `Config.MainlineSecurity`: TLS 1.3 under `/tls/1.0.0` with X25519MLKEM768 as the only
 group, no Noise, no QUIC, also for relay circuits, which the host upgrades with the same transport. A peer that cannot
 negotiate the group does not connect. Each frame stream, in both directions, passes `p2p.RequireHybrid` before any
-frame; a stream that fails it fails the run. The report and `alpha pq test` give the result per peer (`security`,
+frame; a stream that fails it fails the run. The report and `alpha test dkg` give the result per peer (`security`,
 `hybrid_pq`); a non-hybrid link is a no-go.
 
 Gaps: the evidence is the host, not the stream. libp2p exposes neither the TLS state of a connection
@@ -138,7 +138,7 @@ there too, 4,820 B per leaf: about 81 MB for a devnet key (`tlxmss_dkg_sizes`), 
 
 ## Pre-check
 
-`charon alpha pq test` runs with all operators at the same time, before a long ceremony, and needs no `pq` build tag.
+`charon alpha test dkg` runs with all operators at the same time, before a long ceremony, and needs no `pq` build tag.
 It syncs as above (its own session domain), tries to upgrade each peer link to a direct connection, samples the RTT
 (libp2p ping), then sends `--transfer-bytes` to all peers at once over `/charon/dkg/tlxmss-test/0.1.0`, with the
 frames and the bounded queue of the ceremony. The receiver times the transfer and answers with a `TlxmssTestResult`.
@@ -191,7 +191,7 @@ validator client's secrets never enter charon's container:
 - `sync.go`: the dkg/sync session of the run.
 - `transport.go`: the `/charon/dkg/tlxmss/0.1.0` libp2p protocol carrying the opaque tlxmss frames.
 - `locksig.go`, `lock.go`: the lock signature broadcast and the experimental v2.0.0 PQ cluster lock.
-- `check.go`, `estimate.go`: `charon alpha pq test` and its ceremony time model.
+- `check.go`, `estimate.go`: `charon alpha test dkg` and its ceremony time model.
 - `metrics.go`, `report.go`: Prometheus metrics and the JSON reports.
 - `staging.go`: the staging dir of the unencrypted key shares.
 - `tlxmss.go`, `signer.go` (tag `pq`): the cgo bindings; `stub.go` (no tag): the unsupported build.

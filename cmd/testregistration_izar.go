@@ -366,11 +366,11 @@ func izarKeyMaterialTest(_ context.Context, _ *testRegistrationConfig, r *regReq
 	case r.loadErr != nil:
 		return failedTestResult(res, r.loadErr)
 	case !r.HasXMSS:
-		return failedTestResult(res, errors.New("no leanXMSS public key: --keystore, --pq-lock-file or --xmss-pubkey"))
+		return failedTestResult(res, errors.New("no leanXMSS public key: --keystore, --lock-file or --xmss-pubkey"))
 	case !r.HasVRF:
-		return failedTestResult(res, errors.New("no VRF root: an Izar deposit carries it (v2.0 keys have none)"))
+		return failedTestResult(res, errors.New("no VRF root: an Izar deposit carries it"))
 	case !r.HasWithdrawal:
-		return failedTestResult(res, errors.New("no withdrawal address: --withdrawal-address or --lock-file"))
+		return failedTestResult(res, errors.New("no withdrawal address: --withdrawal-address, --lock-file or --bls-lock-file"))
 	}
 
 	if err := izarDepositOf(r).Check(); err != nil {

@@ -77,9 +77,6 @@ func New() *cobra.Command {
 				newValidatorConfigCmd(runValidatorConfig),
 				newValidatorKeysCmd(runValidatorKeys),
 			),
-			newPQCmd(
-				newPQTestCmd(pq.RunCheck),
-			),
 			newTestCmd(
 				newTestAllCmd(runTestAll),
 				newTestPeersCmd(runTestPeers),
@@ -88,6 +85,7 @@ func New() *cobra.Command {
 				newTestMEVCmd(runTestMEV),
 				newTestInfraCmd(runTestInfra),
 				newTestRegistrationCmd(runTestRegistration),
+				newTestDKGCmd(pq.RunCheck),
 			),
 		),
 		newExitCmd(

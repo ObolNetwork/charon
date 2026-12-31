@@ -239,15 +239,15 @@ groups, and nothing prompts.
 ` + exitCodesHelp,
 		Example: `  # Build, check and write the unsigned Izar deposits of every validator of a cluster, refusing keys that the beacon
   # node knows with another execution address; send them privately, a small first deposit before the rest.
-  charon alpha test registration --request izar-deposit --lock-file .charon/cluster-lock.json \
-    --pq-lock-file leanxmss/.charon/cluster-lock.json --amount 1 --deposit-contract 0x... \
+  charon alpha test registration --request izar-deposit --bls-lock-file .charon/cluster-lock.json \
+    --lock-file leanxmss/.charon/cluster-lock.json --amount 1 --deposit-contract 0x... \
     --execution-endpoint http://localhost:8545 --beacon-endpoint http://localhost:5052 --write out --json
 
   # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
   charon alpha test registration --groups keygen --lock-file .charon/cluster-lock.json --json
 
   # Check the registrations of validators 0 and 2 of a cluster from its locks, and write the checked ones.
-  charon alpha test registration --lock-file .charon/cluster-lock.json --pq-lock-file leanxmss/.charon/cluster-lock.json \
+  charon alpha test registration --bls-lock-file .charon/cluster-lock.json --lock-file leanxmss/.charon/cluster-lock.json \
     --validator-indices 0,2 --signature ... --write out`,
 		Args: cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -297,18 +297,18 @@ groups, and nothing prompts.
 func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f := cmd.Flags()
 	f.StringVar(&c.Request, "request", regKindRegistration, "Request to check: registration (EIP-8483 migration of an existing validator), consolidation (EIP-8483, into a registered target) or izar-deposit (the unsigned deposit of a new validator, consensus-specs v1.7.3).")
-	f.StringVar(&c.BLSPubkey, "bls-pubkey", "", "BLS public key of the validator (registration, consolidation); taken from --lock-file when empty.")
+	f.StringVar(&c.BLSPubkey, "bls-pubkey", "", "BLS public key of the validator (registration, consolidation); taken from --bls-lock-file when empty.")
 	f.StringVar(&c.TargetPubkey, "target-pubkey", "", "BLS public key of the consolidation target, which must have registered its own PQ key.")
-	f.StringVar(&c.XMSSPubkey, "xmss-pubkey", "", "leanXMSS public key (40 bytes hex); taken from --keystore or --pq-lock-file when empty.")
-	f.StringVar(&c.VRFRoot, "vrf-root", "", "VRF root of the key (40 bytes hex); taken from --keystore or --pq-lock-file when empty.")
+	f.StringVar(&c.XMSSPubkey, "xmss-pubkey", "", "leanXMSS public key (40 bytes hex); taken from --keystore or --lock-file when empty.")
+	f.StringVar(&c.VRFRoot, "vrf-root", "", "VRF root of the key (40 bytes hex); taken from --keystore or --lock-file when empty.")
 	f.StringSliceVar(&c.Keystores, "keystore", nil, "tlxmss keystores (key shares) of the key, comma separated. One gives the public key and VRF root; threshold many on this machine can sign the proof of possession with --sign-pop.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all --keystore files; empty reads keystore.txt next to each keystore.")
 	f.StringVar(&c.CacheFile, "cache", "", "Public cache of the key; empty reads cache.ssz next to each keystore.")
-	f.StringVar(&c.LockFile, "lock-file", "", "Cluster lock (v1.x) for the validator's BLS public key and withdrawal address, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
-	f.StringVar(&c.PQLockFile, "pq-lock-file", "", "leanXMSS cluster lock (v2.0.0, charon dkg) for the leanXMSS public key and VRF root.")
+	f.StringVar(&c.PQLockFile, "lock-file", "", "leanXMSS cluster lock (v2.0.0, charon dkg) for the leanXMSS public key and VRF root, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
+	f.StringVar(&c.LockFile, "bls-lock-file", "", "Cluster lock (v1.x) of the BLS validators, for each validator's BLS public key and withdrawal address. Validators pair with --lock-file's by order.")
 	bindTestnetFlags(f, &c.Testnet)
-	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --pq-lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
-	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --pq-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
+	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
+	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --bls-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
 	f.StringVar(&c.RecordsDir, "records-dir", "", "Directory of the leaf records of the --keystore shares for --sign-pop, one subdirectory per operator index. Use the shares' own one-off records: they refuse a second, different message at leaf 0.")
@@ -318,7 +318,7 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.Uint64Var(&c.AmountETH, "amount", 32, "Izar deposit: amount in whole ETH.")
 	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "0x02", "Withdrawal credentials prefix of a deposit: 0x01 or 0x02 (0x00 creates no Izar validator).")
 	f.StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format of the signature: leanxmss-160-v1, the lean-xmss format that charon's tlxmss pin signs (P ‖ root keys, big-endian leaf index). The leanVM 0.24 format is no longer supported.")
-	f.StringVar(&c.WithdrawalHex, "withdrawal-address", "", "Withdrawal address that sends the request; taken from --lock-file when empty.")
+	f.StringVar(&c.WithdrawalHex, "withdrawal-address", "", "Withdrawal address that sends the request; taken from --bls-lock-file when empty.")
 	f.StringVar(&c.Network, "network", "", "Network name (mainnet, hoodi, sepolia, ...) for the chain id and genesis fork version, and the network_name of a written file.")
 	f.Uint64Var(&c.ChainID, "chain-id", 0, "Chain id that the proof of possession signs; overrides --network. Checked against the execution node's.")
 	f.StringVar(&c.ExecutionEndpoint, "execution-endpoint", "", "Execution node JSON-RPC endpoint for the read-only simulation (eth_call, eth_estimateGas). Nothing is sent.")
@@ -721,7 +721,7 @@ func requestsFromFlags(ctx context.Context, cfg *testRegistrationConfig) ([]*reg
 		}
 
 		if len(idxs) > 1 && n == 0 {
-			return nil, usageErr(errors.New("--validator-indices needs --lock-file or --pq-lock-file"))
+			return nil, usageErr(errors.New("--validator-indices needs --lock-file or --bls-lock-file"))
 		}
 
 		if idxs, err = selectValidators(n, nil, idxs, nil); err != nil {
@@ -745,7 +745,7 @@ func requestsFromFlags(ctx context.Context, cfg *testRegistrationConfig) ([]*reg
 	return reqs, nil
 }
 
-// lockValidatorCount returns the number of validators of --pq-lock-file, else of --lock-file, else 0.
+// lockValidatorCount returns the number of validators of --lock-file, else of --bls-lock-file, else 0.
 func lockValidatorCount(cfg *testRegistrationConfig) (int, error) {
 	path := cfg.PQLockFile
 	if path == "" {
@@ -1136,17 +1136,17 @@ func regKeyMaterialTest(_ context.Context, _ *testRegistrationConfig, r *regRequ
 	case regKindRegistration:
 		switch {
 		case !r.HasBLS:
-			return failedTestResult(res, errors.New("no BLS public key: --bls-pubkey or --lock-file"))
+			return failedTestResult(res, errors.New("no BLS public key: --bls-pubkey or --bls-lock-file"))
 		case !r.HasXMSS:
-			return failedTestResult(res, errors.New("no leanXMSS public key: --keystore, --pq-lock-file or --xmss-pubkey"))
+			return failedTestResult(res, errors.New("no leanXMSS public key: --keystore, --lock-file or --xmss-pubkey"))
 		case !r.HasVRF:
-			return failedTestResult(res, errors.New("no VRF root: a validator's pq_data needs one (v2.0 keys have none)"))
+			return failedTestResult(res, errors.New("no VRF root: a validator's pq_data needs one"))
 		}
 
 		res.Measurement = "pq_data " + shortHex(r.XMSSPubkey[:])
 	case regKindConsolidation:
 		if !r.HasBLS {
-			return failedTestResult(res, errors.New("no BLS public key: --bls-pubkey or --lock-file"))
+			return failedTestResult(res, errors.New("no BLS public key: --bls-pubkey or --bls-lock-file"))
 		}
 
 		if r.TargetPubkey == [pqreg.BLSPubkeySize]byte{} {

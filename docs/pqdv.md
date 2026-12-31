@@ -116,7 +116,7 @@ on ethresear.ch.
 | Area | State |
 |---|---|
 | `charon create dkg` / `charon dkg`: a v2 definition (`scheme: leanxmss`, `layout: orbit-v0`, `lifetime_epochs`) and its dealerless key ceremony over charon's p2p; charon v2 makes only leanXMSS keys (a BLS definition needs charon v1.x) | works |
-| `charon alpha pq test`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
+| `charon alpha test dkg`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
 | Key plan from the definition and its network: `orbit-v0` anchored at the network's Izar fork epoch, the one-off leaves and an attestation window of `lifetime_epochs` from max(Izar epoch, epoch of the definition timestamp); before Izar is scheduled (or when it is later than the definition) the window starts at leaf 2^24; no rare-duty classes in v2.0; no overrides | works (`dkg/pq.KeyPlan`, design log 32) |
 | One group VRF seed per key from the ceremony or the dealer, its tree over slots 0 to the end of epoch (definition epoch + 2 × `lifetime_epochs`) − 1; the root in the lock (`vrf_root`), the keystore and the registration's `pq_data`. No proposal signing yet | works (design log 32) |
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |

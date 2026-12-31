@@ -218,7 +218,11 @@ func loadRegistrationCluster(ctx context.Context, cfg testRegistrationConfig) (o
 		return loadRegistrationDefinition(ctx, cfg.DefinitionFile)
 	}
 
-	lockFile := cfg.LockFile
+	lockFile := cfg.PQLockFile
+	if lockFile == "" {
+		lockFile = cfg.LockFile
+	}
+
 	if lockFile == "" {
 		lockFile = registrationDefaultLock
 	}
