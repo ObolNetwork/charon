@@ -7,7 +7,6 @@ package integration_test
 import (
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"maps"
@@ -26,6 +25,8 @@ import (
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2http "github.com/attestantio/go-eth2-client/http"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p"
@@ -33,6 +34,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
@@ -57,7 +59,6 @@ import (
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/eth2util/enr"
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/eth2util/signing"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -469,7 +470,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 
 		h.vals = append(h.vals, pqValidator{
 			index:  eth2p0.ValidatorIndex(pqFirstIndex + v),
-			pubkey: core.PubKey("0x" + hex.EncodeToString(xmss[:])),
+			pubkey: core.PubKeyFromXMSS(izar.XMSSPubKey(xmss)),
 			xmss:   xmss,
 			files:  files,
 		})
@@ -804,12 +805,12 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	vapi.RegisterAwaitAttestation(db.AwaitAttestation)
 
 	// The VC's validator lookups and duties come from charon: the cluster's validators only, no proposer or PTC duty.
-	xmssKeys := make([]pqapi.XMSSPubKey, 0, len(h.vals))
+	xmssKeys := make([]izar.XMSSPubKey, 0, len(h.vals))
 	for _, v := range h.vals {
-		xmssKeys = append(xmssKeys, v.xmss)
+		xmssKeys = append(xmssKeys, izar.XMSSPubKey(v.xmss))
 	}
 
-	duties := validatorapi.NewPQBeaconDuties(pqapi.New(h.bmock.Address(), 5*time.Second, nil), xmssKeys)
+	duties := validatorapi.NewPQBeaconDuties(h.bmock, xmssKeys)
 
 	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp, duties))
 	require.NoError(t, err)
@@ -927,23 +928,48 @@ func (h *pqHarness) stop(i int) {
 func (h *pqHarness) startVC(t *testing.T, i int) {
 	t.Helper()
 
-	// The node's current address: a restarted node has a new one.
-	charon := func() pqapi.Client { return pqapi.New(h.urls[i].Load().(string), 5*time.Second, nil) }
+	// charon returns a typed beacon API client of the node's current address (a restarted node has a new one), one per
+	// address.
+	var clients sync.Map
 
-	xmssKeys := make([]pqapi.XMSSPubKey, 0, len(h.vals))
-	for _, v := range h.vals {
-		xmssKeys = append(xmssKeys, v.xmss)
+	charon := func() (validatorapi.PQBeaconClient, error) {
+		url := h.urls[i].Load().(string)
+		if cl, ok := clients.Load(url); ok {
+			return cl.(validatorapi.PQBeaconClient), nil
+		}
+
+		cl, err := eth2http.New(h.ctx, eth2http.WithAddress(url), eth2http.WithTimeout(5*time.Second), eth2http.WithLogLevel(zerolog.Disabled))
+		if err != nil {
+			return nil, err
+		}
+
+		bn, ok := cl.(validatorapi.PQBeaconClient)
+		if !ok {
+			return nil, errors.New("no typed Izar routes")
+		}
+
+		clients.Store(url, bn)
+
+		return bn, nil
 	}
 
-	resolved, err := charon().Validators(h.ctx, "head", xmssKeys)
+	xmssKeys := make([]izar.XMSSPubKey, 0, len(h.vals))
+	for _, v := range h.vals {
+		xmssKeys = append(xmssKeys, izar.XMSSPubKey(v.xmss))
+	}
+
+	cl, err := charon()
 	require.NoError(t, err)
-	require.Len(t, resolved, len(h.vals))
 
-	xmssOf := make(map[eth2p0.ValidatorIndex]pqapi.XMSSPubKey)
+	resolved, err := cl.IzarValidators(h.ctx, &eth2api.IzarValidatorsOpts{State: "head", PubKeys: xmssKeys})
+	require.NoError(t, err)
+	require.Len(t, resolved.Data, len(h.vals))
 
-	for _, r := range resolved {
-		require.Equal(t, h.validator(eth2p0.ValidatorIndex(r.Index)).xmss, [pqdv.PublicKeySize]byte(r.PubKey), "validator %d", r.Index)
-		xmssOf[eth2p0.ValidatorIndex(r.Index)] = r.PubKey
+	xmssOf := make(map[eth2p0.ValidatorIndex]izar.XMSSPubKey)
+
+	for idx, r := range resolved.Data {
+		require.Equal(t, h.validator(idx).xmss, [pqdv.PublicKeySize]byte(r.Validator.PublicKey), "validator %d", idx)
+		xmssOf[idx] = r.Validator.PublicKey
 	}
 
 	var keys []validatormock.PQKey
@@ -969,12 +995,12 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 		validatormock.RunPQAttester(vcCtx, validatormock.PQAttesterConfig{
 			URL: func() string { return h.urls[i].Load().(string) },
 			Duties: func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error) {
-				idxs := make([]uint64, 0, len(indices))
-				for _, idx := range indices {
-					idxs = append(idxs, uint64(idx))
+				cl, err := charon()
+				if err != nil {
+					return nil, err
 				}
 
-				resp, err := charon().AttesterDuties(ctx, uint64(epoch), idxs)
+				resp, err := cl.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: epoch, Indices: indices})
 				if err != nil {
 					return nil, err
 				}
@@ -982,14 +1008,14 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 				duties := make([]*eth2v1.AttesterDuty, 0, len(resp.Data))
 				for _, d := range resp.Data {
 					// A duty is kept only if its key and index both match a local key, as Silver's VC does.
-					if key, ok := xmssOf[eth2p0.ValidatorIndex(d.ValidatorIndex)]; !ok || key != d.PubKey {
-						return nil, errors.New("attester duty for an unknown key or index", z.U64("validator_index", d.ValidatorIndex))
+					if key, ok := xmssOf[d.ValidatorIndex]; !ok || key != d.PubKey {
+						return nil, errors.New("attester duty for an unknown key or index", z.U64("validator_index", uint64(d.ValidatorIndex)))
 					}
 
 					duties = append(duties, &eth2v1.AttesterDuty{
-						Slot:                    eth2p0.Slot(d.Slot),
-						ValidatorIndex:          eth2p0.ValidatorIndex(d.ValidatorIndex),
-						CommitteeIndex:          eth2p0.CommitteeIndex(d.CommitteeIndex),
+						Slot:                    d.Slot,
+						ValidatorIndex:          d.ValidatorIndex,
+						CommitteeIndex:          d.CommitteeIndex,
 						CommitteeLength:         d.CommitteeLength,
 						CommitteesAtSlot:        d.CommitteesAtSlot,
 						ValidatorCommitteeIndex: d.ValidatorCommitteeIndex,

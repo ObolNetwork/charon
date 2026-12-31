@@ -3,42 +3,54 @@
 package validatorapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	eth2client "github.com/attestantio/go-eth2-client"
+	eth2api "github.com/attestantio/go-eth2-client/api"
+	apiv1izar "github.com/attestantio/go-eth2-client/api/v1/izar"
+	"github.com/attestantio/go-eth2-client/spec/izar"
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+
 	"github.com/obolnetwork/charon/app/errors"
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 )
 
-// PQDutySource answers the key-carrying beacon API routes of a PQ validator client for the cluster's PQ validators:
+// PQDutySource answers the key-carrying beacon API routes of a leanXMSS validator client for the cluster's validators:
 // validator lookups and attester, proposer and PTC duties. Every implementation returns entries of cluster validators
-// only, and passes the beacon node's entries on as they came (their Raw field), so the VC parses what its beacon node
-// would have sent. The router decides what it serves of them (see WithPQ).
+// only. The router decides what it serves of them (see WithPQ), re-encoded from the typed values.
 //
-// NewPQBeaconDuties asks the beacon node on every call. charon's PQ scheduler, once it exists, will answer from its
-// own view of the epoch instead, so that charon and its VC see the same duties.
+// NewPQBeaconDuties asks the beacon node on every call. charon's scheduler will answer from its own view of the epoch
+// instead, so that charon and its VC see the same duties.
 type PQDutySource interface {
-	// Validators returns the cluster validators among the XMSS keys and indices at a state. Ids of other validators
-	// are dropped.
-	Validators(ctx context.Context, stateID string, keys []pqapi.XMSSPubKey, indices []uint64) (pqapi.ValidatorSet, error)
+	// Validators returns the cluster validators among the XMSS keys and indices at a state, ordered by index. Ids of
+	// other validators are dropped.
+	Validators(ctx context.Context, stateID string, keys []izar.XMSSPubKey, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.Validator], error)
 	// AttesterDuties returns the cluster validators' attester duties among the indices in an epoch.
-	AttesterDuties(ctx context.Context, epoch uint64, indices []uint64) (pqapi.Duties[pqapi.AttesterDuty], error)
-	// ProposerDuties returns the cluster validators' proposer duties of an epoch, from the v1 route (dependent root at
-	// the end of the previous epoch) or the v2 route (dependent root one epoch earlier).
-	ProposerDuties(ctx context.Context, epoch uint64, v1 bool) (pqapi.Duties[pqapi.SlotDuty], error)
+	AttesterDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error)
+	// ProposerDuties returns the cluster validators' proposer duties of an epoch (the v2 route).
+	ProposerDuties(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.ProposerDuty], error)
 	// PTCDuties returns the cluster validators' payload timeliness committee duties among the indices in an epoch.
-	PTCDuties(ctx context.Context, epoch uint64, indices []uint64) (pqapi.Duties[pqapi.SlotDuty], error)
+	PTCDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.PTCDuty], error)
+}
+
+// PQBeaconClient is the part of the beacon node client a PQDutySource uses: the typed Izar routes.
+type PQBeaconClient interface {
+	eth2client.IzarValidatorsProvider
+	eth2client.IzarAttesterDutiesProvider
+	eth2client.IzarProposerDutiesProvider
+	eth2client.IzarPTCDutiesProvider
 }
 
 // NewPQBeaconDuties returns a PQDutySource that asks the beacon node and keeps the entries of the cluster's XMSS keys.
-func NewPQBeaconDuties(bn pqapi.Client, keys []pqapi.XMSSPubKey) PQDutySource {
-	cluster := make(map[pqapi.XMSSPubKey]bool, len(keys))
+func NewPQBeaconDuties(bn PQBeaconClient, keys []izar.XMSSPubKey) PQDutySource {
+	cluster := make(map[izar.XMSSPubKey]bool, len(keys))
 	for _, k := range keys {
 		cluster[k] = true
 	}
@@ -47,12 +59,12 @@ func NewPQBeaconDuties(bn pqapi.Client, keys []pqapi.XMSSPubKey) PQDutySource {
 }
 
 type pqBeaconDuties struct {
-	bn      pqapi.Client
-	cluster map[pqapi.XMSSPubKey]bool
+	bn      PQBeaconClient
+	cluster map[izar.XMSSPubKey]bool
 }
 
-func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []pqapi.XMSSPubKey, indices []uint64) (pqapi.ValidatorSet, error) {
-	var ours []pqapi.XMSSPubKey
+func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []izar.XMSSPubKey, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.Validator], error) {
+	var ours []izar.XMSSPubKey
 
 	for _, k := range keys {
 		if d.cluster[k] {
@@ -62,68 +74,63 @@ func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []p
 
 	// The beacon API answers an empty id list with every validator: nothing to ask then.
 	if len(ours) == 0 && len(indices) == 0 {
-		return pqapi.ValidatorSet{}, nil
+		return &eth2api.Response[[]*apiv1izar.Validator]{Data: []*apiv1izar.Validator{}}, nil
 	}
 
-	set, err := d.bn.ValidatorsByID(ctx, stateID, ours, indices)
+	resp, err := d.bn.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: stateID, PubKeys: ours, Indices: indices})
 	if err != nil {
-		return pqapi.ValidatorSet{}, err
+		return nil, err
 	}
 
-	kept := set.Data[:0:0]
+	data := make([]*apiv1izar.Validator, 0, len(resp.Data))
 
-	for _, v := range set.Data {
-		if d.cluster[v.PubKey] {
-			kept = append(kept, v)
+	for _, v := range resp.Data {
+		if v.Validator != nil && d.cluster[v.Validator.PublicKey] {
+			data = append(data, v)
 		}
 	}
 
-	set.Data = kept
+	slices.SortFunc(data, func(a, b *apiv1izar.Validator) int { return cmp.Compare(a.Index, b.Index) })
 
-	return set, nil
+	return &eth2api.Response[[]*apiv1izar.Validator]{Data: data, Metadata: resp.Metadata}, nil
 }
 
-func (d pqBeaconDuties) AttesterDuties(ctx context.Context, epoch uint64, indices []uint64) (pqapi.Duties[pqapi.AttesterDuty], error) {
-	duties, err := d.bn.AttesterDuties(ctx, epoch, indices)
+func (d pqBeaconDuties) AttesterDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error) {
+	resp, err := d.bn.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: epoch, Indices: indices})
 	if err != nil {
-		return pqapi.Duties[pqapi.AttesterDuty]{}, err
+		return nil, err
 	}
 
-	duties.Data = keepCluster(d.cluster, duties.Data, func(a pqapi.AttesterDuty) pqapi.XMSSPubKey { return a.PubKey })
+	resp.Data = keepCluster(d.cluster, resp.Data, func(a *apiv1izar.AttesterDuty) izar.XMSSPubKey { return a.PubKey })
 
-	return duties, nil
+	return resp, nil
 }
 
-func (d pqBeaconDuties) ProposerDuties(ctx context.Context, epoch uint64, v1 bool) (pqapi.Duties[pqapi.SlotDuty], error) {
-	get := d.bn.ProposerDuties
-	if v1 {
-		get = d.bn.ProposerDutiesV1
-	}
-
-	duties, err := get(ctx, epoch)
+func (d pqBeaconDuties) ProposerDuties(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.ProposerDuty], error) {
+	resp, err := d.bn.IzarProposerDuties(ctx, &eth2api.ProposerDutiesOpts{Epoch: epoch})
 	if err != nil {
-		return pqapi.Duties[pqapi.SlotDuty]{}, err
+		return nil, err
 	}
 
-	duties.Data = keepCluster(d.cluster, duties.Data, func(s pqapi.SlotDuty) pqapi.XMSSPubKey { return s.PubKey })
+	resp.Data = keepCluster(d.cluster, resp.Data, func(s *apiv1izar.ProposerDuty) izar.XMSSPubKey { return s.PubKey })
 
-	return duties, nil
+	return resp, nil
 }
 
-func (d pqBeaconDuties) PTCDuties(ctx context.Context, epoch uint64, indices []uint64) (pqapi.Duties[pqapi.SlotDuty], error) {
-	duties, err := d.bn.PTCDuties(ctx, epoch, indices)
+func (d pqBeaconDuties) PTCDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.PTCDuty], error) {
+	resp, err := d.bn.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: epoch, Indices: indices})
 	if err != nil {
-		return pqapi.Duties[pqapi.SlotDuty]{}, err
+		return nil, err
 	}
 
-	duties.Data = keepCluster(d.cluster, duties.Data, func(s pqapi.SlotDuty) pqapi.XMSSPubKey { return s.PubKey })
+	resp.Data = keepCluster(d.cluster, resp.Data, func(s *apiv1izar.PTCDuty) izar.XMSSPubKey { return s.PubKey })
 
-	return duties, nil
+	return resp, nil
 }
 
 // keepCluster returns the entries whose key is a cluster key.
-func keepCluster[T any](cluster map[pqapi.XMSSPubKey]bool, entries []T, key func(T) pqapi.XMSSPubKey) []T {
-	resp := entries[:0:0]
+func keepCluster[T any](cluster map[izar.XMSSPubKey]bool, entries []T, key func(T) izar.XMSSPubKey) []T {
+	resp := make([]T, 0, len(entries))
 
 	for _, e := range entries {
 		if cluster[key(e)] {
@@ -134,56 +141,65 @@ func keepCluster[T any](cluster map[pqapi.XMSSPubKey]bool, entries []T, key func
 	return resp
 }
 
-// pqValidatorsResponse is a validators answer of the PQ router: the beacon node's entries of cluster validators.
+// pqValidatorsResponse is a validators answer of the PQ router: the cluster validators.
 type pqValidatorsResponse struct {
-	ExecutionOptimistic bool              `json:"execution_optimistic"`
-	Finalized           bool              `json:"finalized"`
-	Data                []json.RawMessage `json:"data"`
+	ExecutionOptimistic bool                   `json:"execution_optimistic"`
+	Finalized           bool                   `json:"finalized"`
+	Data                []*apiv1izar.Validator `json:"data"`
 }
 
 // pqValidatorResponse is a single validator answer of the PQ router.
 type pqValidatorResponse struct {
-	ExecutionOptimistic bool            `json:"execution_optimistic"`
-	Finalized           bool            `json:"finalized"`
-	Data                json.RawMessage `json:"data"`
+	ExecutionOptimistic bool                 `json:"execution_optimistic"`
+	Finalized           bool                 `json:"finalized"`
+	Data                *apiv1izar.Validator `json:"data"`
 }
 
 // pqDutiesResponse is a duties answer of the PQ router.
-type pqDutiesResponse struct {
-	DependentRoot       string            `json:"dependent_root"`
-	ExecutionOptimistic bool              `json:"execution_optimistic"`
-	Data                []json.RawMessage `json:"data"`
+type pqDutiesResponse[T any] struct {
+	DependentRoot       root `json:"dependent_root"`
+	ExecutionOptimistic bool `json:"execution_optimistic"`
+	Data                []T  `json:"data"`
 }
 
-func newPQDutiesResponse(dependentRoot [32]byte, executionOptimistic bool, data []json.RawMessage) pqDutiesResponse {
-	if data == nil {
-		data = []json.RawMessage{} // An empty json array, not null.
+// newPQDutiesResponse returns a duties answer with the beacon node's dependent root and the entries (an empty json
+// array for none, not null).
+func newPQDutiesResponse[T any](metadata map[string]any, data []T) (pqDutiesResponse[T], error) {
+	dependentRoot, err := getDependentRootFromMetadata(metadata)
+	if err != nil {
+		return pqDutiesResponse[T]{}, err
 	}
 
-	return pqDutiesResponse{
-		DependentRoot:       fmt.Sprintf("%#x", dependentRoot),
-		ExecutionOptimistic: executionOptimistic,
-		Data:                data,
+	if data == nil {
+		data = []T{}
 	}
+
+	return pqDutiesResponse[T]{DependentRoot: dependentRoot, ExecutionOptimistic: metadataBool(metadata, "execution_optimistic"), Data: data}, nil
+}
+
+// metadataBool returns a boolean field of a beacon node answer's metadata, false if it's missing or not a boolean.
+func metadataBool(metadata map[string]any, key string) bool {
+	b, ok := metadata[key].(bool)
+	return ok && b
 }
 
 // pqBNError passes a beacon node's refusal on with its status (a 503 for duties asked too early stays a 503), and any
 // other error as is.
 func pqBNError(err error) error {
-	var bnErr pqapi.APIError
+	var bnErr *eth2api.Error
 	if !errors.As(err, &bnErr) {
 		return err
 	}
 
-	return apiError{StatusCode: bnErr.Status, Message: bnErr.Message, Err: err}
+	return apiError{StatusCode: bnErr.StatusCode, Message: string(bnErr.Data), Err: err}
 }
 
 // pqValidatorIDs parses validator ids: a decimal index, a 40-byte XMSS key, or a 48-byte key field holding one
 // (0x00×8 ‖ key, as Silver's validator client sends it). Anything else, a BLS key among them, is refused.
-func pqValidatorIDs(ids []string) ([]pqapi.XMSSPubKey, []uint64, error) {
+func pqValidatorIDs(ids []string) ([]izar.XMSSPubKey, []eth2p0.ValidatorIndex, error) {
 	var (
-		keys    []pqapi.XMSSPubKey
-		indices []uint64
+		keys    []izar.XMSSPubKey
+		indices []eth2p0.ValidatorIndex
 	)
 
 	for _, id := range ids {
@@ -198,7 +214,7 @@ func pqValidatorIDs(ids []string) ([]pqapi.XMSSPubKey, []uint64, error) {
 				return nil, nil, pqBadID(id)
 			}
 
-			indices = append(indices, idx)
+			indices = append(indices, eth2p0.ValidatorIndex(idx))
 
 			continue
 		}
@@ -208,17 +224,17 @@ func pqValidatorIDs(ids []string) ([]pqapi.XMSSPubKey, []uint64, error) {
 			return nil, nil, pqBadID(id)
 		}
 
-		const padding = 48 - pqapi.XMSSPubKeySize
+		const padding = izar.PaddedPublicKeyLength - izar.PublicKeyLength
 
 		switch {
-		case len(b) == pqapi.XMSSPubKeySize:
-		case len(b) == pqapi.XMSSPubKeySize+padding && [padding]byte(b[:padding]) == [padding]byte{}:
+		case len(b) == izar.PublicKeyLength:
+		case len(b) == izar.PaddedPublicKeyLength && [padding]byte(b[:padding]) == [padding]byte{}:
 			b = b[padding:]
 		default:
 			return nil, nil, pqBadID(id)
 		}
 
-		keys = append(keys, pqapi.XMSSPubKey(b))
+		keys = append(keys, izar.XMSSPubKey(b))
 	}
 
 	return keys, indices, nil
@@ -273,12 +289,11 @@ func pqGetValidators(src PQDutySource) handlerFunc {
 			return nil, nil, pqBNError(err)
 		}
 
-		data := make([]json.RawMessage, 0, len(set.Data))
-		for _, v := range set.Data {
-			data = append(data, v.Raw)
-		}
-
-		return pqValidatorsResponse{ExecutionOptimistic: set.ExecutionOptimistic, Finalized: set.Finalized, Data: data}, nil, nil
+		return pqValidatorsResponse{
+			ExecutionOptimistic: metadataBool(set.Metadata, "execution_optimistic"),
+			Finalized:           metadataBool(set.Metadata, "finalized"),
+			Data:                set.Data,
+		}, nil, nil
 	}
 }
 
@@ -300,7 +315,11 @@ func pqGetValidator(src PQDutySource) handlerFunc {
 		case 0:
 			return nil, nil, apiError{StatusCode: http.StatusNotFound, Message: "NotFound"}
 		case 1:
-			return pqValidatorResponse{ExecutionOptimistic: set.ExecutionOptimistic, Finalized: set.Finalized, Data: set.Data[0].Raw}, nil, nil
+			return pqValidatorResponse{
+				ExecutionOptimistic: metadataBool(set.Metadata, "execution_optimistic"),
+				Finalized:           metadataBool(set.Metadata, "finalized"),
+				Data:                set.Data[0],
+			}, nil, nil
 		default:
 			return nil, nil, errors.New("unexpected number of validators")
 		}
@@ -321,31 +340,51 @@ func pqAttesterDuties(src PQDutySource) handlerFunc {
 			return nil, nil, pqBNError(err)
 		}
 
-		data := make([]json.RawMessage, 0, len(duties.Data))
-		for _, d := range duties.Data {
-			data = append(data, d.Raw)
+		resp, err := newPQDutiesResponse(duties.Metadata, duties.Data)
+		if err != nil {
+			return nil, nil, err
 		}
 
-		return newPQDutiesResponse(duties.DependentRoot, duties.ExecutionOptimistic, data), nil, nil
+		return resp, nil, nil
 	}
 }
 
-// pqProposerDuties returns the handler of GET /eth/v{1,2}/validator/duties/proposer/{epoch}. charon doesn't run PQ
+// pqProposerDuties returns the handler of GET /eth/v2/validator/duties/proposer/{epoch}. charon doesn't run leanXMSS
 // proposals as a DV duty yet, so it serves no proposer duty for a cluster validator: the answer has the beacon node's
 // dependent root and an empty list, and the VC never tries to sign a block with its share (decision Q3, 12-27).
-func pqProposerDuties(src PQDutySource, v1 bool) handlerFunc {
+func pqProposerDuties(src PQDutySource) handlerFunc {
 	return func(ctx context.Context, params map[string]string, _ http.Header, _ url.Values, _ contentType, _ []byte) (any, http.Header, error) {
 		epoch, err := uintParam(params, "epoch")
 		if err != nil {
 			return nil, nil, err
 		}
 
-		duties, err := src.ProposerDuties(ctx, epoch, v1)
+		duties, err := src.ProposerDuties(ctx, eth2p0.Epoch(epoch))
 		if err != nil {
 			return nil, nil, pqBNError(err)
 		}
 
-		return newPQDutiesResponse(duties.DependentRoot, duties.ExecutionOptimistic, nil), nil, nil
+		resp, err := newPQDutiesResponse[*apiv1izar.ProposerDuty](duties.Metadata, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return resp, nil, nil
+	}
+}
+
+// errPQProposerDutiesV1 refuses the v1 proposer duties route: Izar validator clients use v2, whose dependent root the
+// typed client reads.
+var errPQProposerDutiesV1 = apiError{
+	StatusCode: http.StatusBadRequest,
+	Message:    "leanXMSS proposer duties are served on /eth/v2/validator/duties/proposer only",
+}
+
+// pqProposerDutiesV1 returns the handler of GET /eth/v1/validator/duties/proposer/{epoch}: a refusal (see
+// errPQProposerDutiesV1).
+func pqProposerDutiesV1() handlerFunc {
+	return func(context.Context, map[string]string, http.Header, url.Values, contentType, []byte) (any, http.Header, error) {
+		return nil, nil, errPQProposerDutiesV1
 	}
 }
 
@@ -363,11 +402,16 @@ func pqPTCDuties(src PQDutySource) handlerFunc {
 			return nil, nil, pqBNError(err)
 		}
 
-		return newPQDutiesResponse(duties.DependentRoot, duties.ExecutionOptimistic, nil), nil, nil
+		resp, err := newPQDutiesResponse[*apiv1izar.PTCDuty](duties.Metadata, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return resp, nil, nil
 	}
 }
 
-func pqEpochAndIndices(params map[string]string, typ contentType, body []byte) (uint64, []uint64, error) {
+func pqEpochAndIndices(params map[string]string, typ contentType, body []byte) (eth2p0.Epoch, []eth2p0.ValidatorIndex, error) {
 	epoch, err := uintParam(params, "epoch")
 	if err != nil {
 		return 0, nil, err
@@ -378,10 +422,10 @@ func pqEpochAndIndices(params map[string]string, typ contentType, body []byte) (
 		return 0, nil, err
 	}
 
-	indices := make([]uint64, 0, len(req))
+	indices := make([]eth2p0.ValidatorIndex, 0, len(req))
 	for _, idx := range req {
-		indices = append(indices, uint64(idx))
+		indices = append(indices, idx)
 	}
 
-	return epoch, indices, nil
+	return eth2p0.Epoch(epoch), indices, nil
 }

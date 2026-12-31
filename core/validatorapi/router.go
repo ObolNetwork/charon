@@ -435,9 +435,9 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 			case "attester_duties":
 				endpoints[i].Handler = pqAttesterDuties(o.pqDuties)
 			case "proposer_duties":
-				endpoints[i].Handler = pqProposerDuties(o.pqDuties, true)
+				endpoints[i].Handler = pqProposerDutiesV1()
 			case "proposer_duties_v2":
-				endpoints[i].Handler = pqProposerDuties(o.pqDuties, false)
+				endpoints[i].Handler = pqProposerDuties(o.pqDuties)
 			case "ptc_duties":
 				endpoints[i].Handler = pqPTCDuties(o.pqDuties)
 			default:

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p"
@@ -56,7 +57,6 @@ import (
 	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 	"github.com/obolnetwork/charon/eth2util/enr"
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/eth2util/signing"
 	"github.com/obolnetwork/charon/p2p"
 	"github.com/obolnetwork/charon/testutil"
@@ -340,7 +340,7 @@ func startCluster(t *testing.T, ctx context.Context, down map[int]bool, hook hoo
 	layout := orbitLayout()
 
 	tc := &testCluster{
-		pubkey: core.PubKey("0x" + hex.EncodeToString(xmss[:])),
+		pubkey: core.PubKeyFromXMSS(izar.XMSSPubKey(xmss)),
 		xmss:   xmss,
 		eth2Cl: bmock,
 		layout: layout,
@@ -496,7 +496,7 @@ func (tc *testCluster) startNode(t *testing.T, ctx context.Context, i int, vc *m
 	vapi.RegisterAwaitAttestation(n.db.AwaitAttestation)
 
 	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp,
-		validatorapi.NewPQBeaconDuties(pqapi.New(tc.eth2Cl.Address(), 5*time.Second, nil), nil)))
+		validatorapi.NewPQBeaconDuties(tc.eth2Cl, nil)))
 	require.NoError(t, err)
 
 	n.server = httptest.NewServer(router)

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/gorilla/mux"
 	"github.com/jonboulle/clockwork"
@@ -26,9 +27,8 @@ import (
 )
 
 const (
-	izarKeySize       = 40
-	izarPaddedKeySize = 48
-	izarSignatureSize = 2264
+	izarKeySize       = izar.PublicKeyLength
+	izarPaddedKeySize = izar.PaddedPublicKeyLength
 	izarPTCSize       = 2
 	farFutureEpoch    = "18446744073709551615"
 )
@@ -36,8 +36,8 @@ const (
 // IzarValidator is a validator of the mock's Izar registry.
 type IzarValidator struct {
 	Index   eth2p0.ValidatorIndex
-	PubKey  [izarKeySize]byte
-	VRFRoot [izarKeySize]byte
+	PubKey  izar.XMSSPubKey
+	VRFRoot izar.VRFRoot
 }
 
 // IzarHTTPConfig configures the mock's Izar HTTP routes (WithIzarHTTP).
@@ -54,7 +54,7 @@ type IzarAttestation struct {
 	CommitteeIndex   uint64
 	AttesterIndex    uint64
 	Data             eth2p0.AttestationData
-	Signature        [izarSignatureSize]byte
+	Signature        izar.XMSSSignature
 }
 
 // izarHTTP serves the Izar shapes of the beacon API routes that carry keys or leanXMSS signatures, as Silver's beacon
@@ -261,7 +261,7 @@ func (h *izarHTTP) resolve(id string) (IzarValidator, bool, error) {
 	}
 
 	for _, v := range h.conf.Validators {
-		if [izarKeySize]byte(b) == v.PubKey {
+		if izar.XMSSPubKey(b) == v.PubKey {
 			return v, true, nil
 		}
 	}
@@ -463,36 +463,21 @@ func (h *izarHTTP) handleSubmitAttestations(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var atts []struct {
-		CommitteeIndex string                 `json:"committee_index"`
-		AttesterIndex  string                 `json:"attester_index"`
-		Data           eth2p0.AttestationData `json:"data"`
-		Signature      string                 `json:"signature"`
-	}
-	if err := json.Unmarshal(b, &atts); err != nil || len(atts) == 0 {
+	// The typed decoding is as strict as Silver's beacon node: exact widths, every field present.
+	var atts []*izar.SingleAttestation
+	if err := json.Unmarshal(b, &atts); err != nil || len(atts) == 0 || slices.Contains(atts, nil) {
 		izarError(w, http.StatusBadRequest, "invalid SingleAttestation list")
 		return
 	}
 
 	parsed := make([]IzarAttestation, 0, len(atts))
-
 	for _, a := range atts {
-		committee, err1 := strconv.ParseUint(a.CommitteeIndex, 10, 64)
-		attester, err2 := strconv.ParseUint(a.AttesterIndex, 10, 64)
-		digits, isHex := strings.CutPrefix(a.Signature, "0x")
-		sig, err3 := hex.DecodeString(digits)
-
-		if err1 != nil || err2 != nil || !isHex || err3 != nil || len(sig) != izarSignatureSize {
-			izarError(w, http.StatusBadRequest, "invalid SingleAttestation")
-			return
-		}
-
 		parsed = append(parsed, IzarAttestation{
 			ConsensusVersion: r.Header.Get("Eth-Consensus-Version"),
-			CommitteeIndex:   committee,
-			AttesterIndex:    attester,
-			Data:             a.Data,
-			Signature:        [izarSignatureSize]byte(sig),
+			CommitteeIndex:   uint64(a.CommitteeIndex),
+			AttesterIndex:    uint64(a.AttesterIndex),
+			Data:             *a.Data,
+			Signature:        a.Signature,
 		})
 	}
 

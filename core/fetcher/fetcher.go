@@ -898,12 +898,9 @@ func (f *Fetcher) fetchPayloadAttestationDataOnce(ctx context.Context, slot uint
 	if errors.Is(err, eth2client.ErrNoPayloadAttestationData) {
 		// The beacon node has not seen a block for the slot. Propose the no payload data for it,
 		// so the cluster agrees on the no-block outcome like on any other value.
-		version := f.forkSchedule().DataVersion(eth2p0.Epoch(slot / f.slotsPerEpoch))
-		if version > eth2spec.DataVersionGloas {
-			// go-eth2-client models payload attestation data up to Gloas; Heze keeps its shape, and Izar's leanXMSS
-			// PTC duties aren't served yet.
-			version = eth2spec.DataVersionGloas
-		}
+		// go-eth2-client models payload attestation data up to Gloas; Heze keeps its shape, and Izar's leanXMSS PTC
+		// duties aren't served yet.
+		version := min(f.forkSchedule().DataVersion(eth2p0.Epoch(slot/f.slotsPerEpoch)), eth2spec.DataVersionGloas)
 
 		return core.NewNoPayloadAttestationData(version, eth2p0.Slot(slot))
 	} else if err != nil {

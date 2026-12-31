@@ -16,11 +16,13 @@ import (
 	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
+	eth2http "github.com/attestantio/go-eth2-client/http"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/testutil/beaconmock"
 )
 
@@ -31,7 +33,8 @@ const replaySlotsPerEpoch = 16
 // table of /workspace/reports/pq-silver-cl-compat.md §1), against the Izar beaconmock through charon's real component
 // and router. Every JSON answer is checked under silver-vc's parsing rules: decimal-string integers, exact byte widths
 // (a key is 40 bytes, or 48 with eight zero bytes first), required fields present, data an array. The key routes are
-// also parsed with pqapi, whose parsing is as strict and in which one malformed entry fails the list.
+// also parsed with go-eth2-client's typed Izar client, whose parsing is as strict and in which one malformed entry fails
+// the list.
 func TestPQSilverReplay(t *testing.T) {
 	ctx := t.Context()
 
@@ -40,12 +43,12 @@ func TestPQSilverReplay(t *testing.T) {
 
 	var (
 		registry []beaconmock.IzarValidator
-		cluster  []pqapi.XMSSPubKey
+		cluster  []izar.XMSSPubKey
 	)
 
 	for i := range 4 {
 		key := xmssKey(byte(1 + i))
-		registry = append(registry, beaconmock.IzarValidator{Index: eth2p0.ValidatorIndex(10 + i), PubKey: key, VRFRoot: xmssKey(byte(5 + i))})
+		registry = append(registry, beaconmock.IzarValidator{Index: eth2p0.ValidatorIndex(10 + i), PubKey: key, VRFRoot: izar.VRFRoot(xmssKey(byte(5 + i)))})
 
 		if i < 3 {
 			cluster = append(cluster, key)
@@ -76,7 +79,7 @@ func TestPQSilverReplay(t *testing.T) {
 
 	pq := new(fakePQ)
 
-	router, err := NewRouter(vapi, false, WithPQ(pq, NewPQBeaconDuties(pqapi.New(bmock.Address(), 5*time.Second, nil), cluster)))
+	router, err := NewRouter(vapi, false, WithPQ(pq, NewPQBeaconDuties(bmock, cluster)))
 	require.NoError(t, err)
 
 	srv := httptest.NewServer(router)
@@ -195,15 +198,19 @@ func TestPQSilverReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	require.Equal(t, 1, pq.submitted)
 
-	// The key routes parse with pqapi too, pointed at charon.
-	viaCharon := pqapi.New(srv.URL, 5*time.Second, nil)
-
-	got, err := viaCharon.Validators(ctx, "head", []pqapi.XMSSPubKey{xmssKey(1), xmssKey(4)})
+	// The key routes parse with go-eth2-client's typed Izar client too, pointed at charon.
+	cl, err := eth2http.New(ctx, eth2http.WithAddress(srv.URL), eth2http.WithLogLevel(zerolog.Disabled))
 	require.NoError(t, err)
-	require.Len(t, got, 1)
-	require.Equal(t, uint64(10), got[0].Index)
 
-	duties, err := viaCharon.AttesterDuties(ctx, current, []uint64{10, 11, 12, 13})
+	viaCharon, ok := cl.(PQBeaconClient)
+	require.True(t, ok)
+
+	got, err := viaCharon.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: "head", PubKeys: []izar.XMSSPubKey{xmssKey(1), xmssKey(4)}})
+	require.NoError(t, err)
+	require.Len(t, got.Data, 1)
+	require.Contains(t, got.Data, eth2p0.ValidatorIndex(10))
+
+	duties, err := viaCharon.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(current), Indices: []eth2p0.ValidatorIndex{10, 11, 12, 13}})
 	require.NoError(t, err)
 	require.NotEmpty(t, duties.Data)
 }
@@ -330,7 +337,7 @@ func silverKey(t *testing.T, obj map[string]json.RawMessage, field string) {
 	require.True(t, strings.HasPrefix(s, "0x"), field)
 
 	switch len(b) {
-	case pqapi.XMSSPubKeySize:
+	case izar.PublicKeyLength:
 	case 48:
 		require.Equal(t, make([]byte, 8), b[:8], "a 48-byte key is a padded XMSS key")
 	default:

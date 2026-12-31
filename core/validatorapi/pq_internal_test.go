@@ -12,14 +12,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
+	apiv1izar "github.com/attestantio/go-eth2-client/api/v1/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
+	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 )
 
 // fakePQ is a PQ handler that records the submitted attestations.
@@ -49,7 +49,28 @@ func (f *fakePQ) SubmitAttestations(_ context.Context, body []byte) error {
 
 // noDuties is a duty source for tests that don't call the duty routes: its beacon node is unreachable.
 func noDuties() PQDutySource {
-	return NewPQBeaconDuties(pqapi.New("http://127.0.0.1:1", time.Second, nil), nil)
+	return NewPQBeaconDuties(unreachableBN{}, nil)
+}
+
+// unreachableBN is a beacon node client whose every call fails.
+type unreachableBN struct{}
+
+var errUnreachable = errors.New("beacon node unreachable")
+
+func (unreachableBN) IzarValidators(context.Context, *eth2api.IzarValidatorsOpts) (*eth2api.Response[map[eth2p0.ValidatorIndex]*apiv1izar.Validator], error) {
+	return nil, errUnreachable
+}
+
+func (unreachableBN) IzarAttesterDuties(context.Context, *eth2api.AttesterDutiesOpts) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error) {
+	return nil, errUnreachable
+}
+
+func (unreachableBN) IzarProposerDuties(context.Context, *eth2api.ProposerDutiesOpts) (*eth2api.Response[[]*apiv1izar.ProposerDuty], error) {
+	return nil, errUnreachable
+}
+
+func (unreachableBN) IzarPTCDuties(context.Context, *eth2api.PTCDutiesOpts) (*eth2api.Response[[]*apiv1izar.PTCDuty], error) {
+	return nil, errUnreachable
 }
 
 // TestPQCarrier covers the PQ routes: every response is no-store (an empty 200, a 400, a 415 and a proxied response),

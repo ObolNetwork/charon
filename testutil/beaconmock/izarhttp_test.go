@@ -16,17 +16,19 @@ import (
 	"testing"
 	"time"
 
+	eth2api "github.com/attestantio/go-eth2-client/api"
+	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
-	"github.com/obolnetwork/charon/eth2util/pqapi"
 	"github.com/obolnetwork/charon/testutil/beaconmock"
 )
 
 const izarSlotsPerEpoch = 8
 
-func izarKey(b byte) [pqapi.XMSSPubKeySize]byte {
-	return [pqapi.XMSSPubKeySize]byte(bytes.Repeat([]byte{b}, pqapi.XMSSPubKeySize))
+func izarKey(b byte) izar.XMSSPubKey {
+	return izar.XMSSPubKey(bytes.Repeat([]byte{b}, izar.PublicKeyLength))
 }
 
 // newIzarMock returns a mock with 1 s slots, genesis two and a half epochs ago (epoch 2 current), an attesting set of
@@ -45,7 +47,7 @@ func newIzarMock(t *testing.T) (beaconmock.Mock, beaconmock.PQOrbitSet, time.Tim
 		vals = append(vals, beaconmock.IzarValidator{
 			Index:   eth2p0.ValidatorIndex(10 + i),
 			PubKey:  izarKey(byte(1 + i)),
-			VRFRoot: izarKey(byte(5 + i)),
+			VRFRoot: izar.VRFRoot(izarKey(byte(5 + i))),
 		})
 	}
 
@@ -63,83 +65,89 @@ func newIzarMock(t *testing.T) (beaconmock.Mock, beaconmock.PQOrbitSet, time.Tim
 	return bmock, set, genesis
 }
 
+// TestIzarHTTP drives the mock's Izar routes through go-eth2-client's typed Izar client, as charon does.
 func TestIzarHTTP(t *testing.T) {
 	bmock, set, genesis := newIzarMock(t)
-	cl := pqapi.New(bmock.Address(), 5*time.Second, nil)
 	ctx := t.Context()
 
 	current := uint64(time.Since(genesis)/time.Second) / izarSlotsPerEpoch
 
-	vals, err := cl.Validators(ctx, "head", []pqapi.XMSSPubKey{izarKey(3), izarKey(9)})
+	vals, err := bmock.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: "head", PubKeys: []izar.XMSSPubKey{izarKey(3), izarKey(9)}})
 	require.NoError(t, err)
-	require.Len(t, vals, 1, "unknown keys are dropped")
-	require.NotEmpty(t, vals[0].Raw)
-	vals[0].Raw = nil
-	require.Equal(t, pqapi.Validator{
-		Index:            12,
-		Status:           "active_ongoing",
-		PubKey:           izarKey(3),
-		VRFRoot:          izarKey(7),
-		EffectiveBalance: 32_000_000_000,
-		ExitEpoch:        ^uint64(0),
-	}, vals[0])
+	require.Len(t, vals.Data, 1, "unknown keys are dropped")
 
-	byIndex, err := cl.ValidatorsByIndex(ctx, "head", []uint64{12, 99})
+	v := vals.Data[12]
+	require.NotNil(t, v)
+	require.Equal(t, eth2v1.ValidatorStateActiveOngoing, v.Status)
+	require.Equal(t, izarKey(3), v.Validator.PublicKey)
+	require.Equal(t, izar.VRFRoot(izarKey(7)), v.Validator.VRFRoot)
+	require.Equal(t, eth2p0.Gwei(32_000_000_000), v.Validator.EffectiveBalance)
+	require.Equal(t, eth2p0.Epoch(^uint64(0)), v.Validator.ExitEpoch)
+
+	byIndex, err := bmock.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: "head", Indices: []eth2p0.ValidatorIndex{12, 99}})
 	require.NoError(t, err)
-	require.Len(t, byIndex, 1)
-	byIndex[0].Raw = nil
-	require.Equal(t, vals, byIndex)
+	require.Equal(t, vals.Data, byIndex.Data)
 
-	var dependent [32]byte
+	var dependent eth2p0.Root
 
 	for _, epoch := range []uint64{current, current + 1} {
-		duties, err := cl.AttesterDuties(ctx, epoch, []uint64{10, 11, 12, 13, 99})
+		duties, err := bmock.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(epoch), Indices: []eth2p0.ValidatorIndex{10, 11, 12, 13, 99}})
 		require.NoError(t, err)
 
 		want := set.Duties(eth2p0.Epoch(epoch), izarSlotsPerEpoch, nil)
 		require.Len(t, duties.Data, len(want), "core and orbit")
 
 		for i, d := range duties.Data {
-			require.Equal(t, uint64(want[i].ValidatorIndex), d.ValidatorIndex)
-			require.Equal(t, uint64(want[i].Slot), d.Slot)
-			require.Equal(t, izarKey(byte(d.ValidatorIndex-9)), [pqapi.XMSSPubKeySize]byte(d.PubKey))
+			require.Equal(t, want[i].ValidatorIndex, d.ValidatorIndex)
+			require.Equal(t, want[i].Slot, d.Slot)
+			require.Equal(t, izarKey(byte(d.ValidatorIndex-9)), d.PubKey)
 			require.EqualValues(t, 1, d.CommitteesAtSlot)
 		}
 
 		if epoch == current {
-			dependent = duties.DependentRoot
+			dependent = dependentRoot(t, duties.Metadata)
 		}
 	}
 
 	// The attesting set of the epoch after next isn't drawn, and a past epoch isn't served.
 	for _, epoch := range []uint64{current + 2, current - 1} {
-		_, err = cl.AttesterDuties(ctx, epoch, []uint64{10})
+		_, err = bmock.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(epoch), Indices: []eth2p0.ValidatorIndex{10}})
 
-		var apiErr pqapi.APIError
+		var apiErr *eth2api.Error
 		require.ErrorAs(t, err, &apiErr, "epoch %d", epoch)
-		require.Equal(t, http.StatusBadRequest, apiErr.Status)
+		require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	}
 
-	proposers, err := cl.ProposerDuties(ctx, current)
+	proposers, err := bmock.IzarProposerDuties(ctx, &eth2api.ProposerDutiesOpts{Epoch: eth2p0.Epoch(current)})
 	require.NoError(t, err)
 	require.Len(t, proposers.Data, izarSlotsPerEpoch)
-	require.Equal(t, dependent, proposers.DependentRoot)
+	require.Equal(t, dependent, dependentRoot(t, proposers.Metadata))
 
-	ptc, err := cl.PTCDuties(ctx, current, []uint64{10, 11, 12, 13})
+	ptc, err := bmock.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: eth2p0.Epoch(current), Indices: []eth2p0.ValidatorIndex{10, 11, 12, 13}})
 	require.NoError(t, err)
 	require.Len(t, ptc.Data, 2*izarSlotsPerEpoch)
-	require.Equal(t, dependent, ptc.DependentRoot)
+	require.Equal(t, dependent, dependentRoot(t, ptc.Metadata))
 
-	data := &eth2p0.AttestationData{Slot: 17, Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 2}}
-	att := pqapi.SingleAttestation{AttesterIndex: 12, Data: data, Signature: pqapi.Signature{1, 2, 3}}
-	require.NoError(t, cl.SubmitAttestations(ctx, "izar", []pqapi.SingleAttestation{att}))
+	data := &eth2p0.AttestationData{Slot: 17, BeaconBlockRoot: eth2p0.Root{1}, Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 2}}
+	att := &izar.SingleAttestation{AttesterIndex: 12, Data: data, Signature: izar.XMSSSignature{1, 2, 3}}
+	require.NoError(t, bmock.SubmitIzarAttestations(ctx, &eth2api.SubmitIzarAttestationsOpts{Attestations: []*izar.SingleAttestation{att}}))
 
 	got := bmock.IzarAttestations()
 	require.Len(t, got, 1)
 	require.Equal(t, "izar", got[0].ConsensusVersion)
 	require.EqualValues(t, 12, got[0].AttesterIndex)
 	require.Equal(t, *data, got[0].Data)
-	require.Equal(t, [pqapi.SignatureSize]byte(att.Signature), got[0].Signature)
+	require.Equal(t, att.Signature, got[0].Signature)
+}
+
+// dependentRoot returns the dependent root of a typed duties answer.
+func dependentRoot(t *testing.T, metadata map[string]any) eth2p0.Root {
+	t.Helper()
+
+	root, ok := metadata["dependent_root"].(eth2p0.Root)
+	require.True(t, ok, "dependent_root")
+
+	return root
 }
 
 type sseEvent struct {
@@ -194,7 +202,6 @@ func readEvents(t *testing.T, resp *http.Response, n int, timeout time.Duration)
 
 func TestIzarEvents(t *testing.T) {
 	bmock, _, genesis := newIzarMock(t)
-	cl := pqapi.New(bmock.Address(), 5*time.Second, nil)
 
 	// The topics Silver's validator client subscribes to, in one request.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, bmock.Address()+"/eth/v1/events?topics=head&topics=execution_payload_available", nil)
@@ -232,12 +239,13 @@ func TestIzarEvents(t *testing.T) {
 
 			epoch := slot / izarSlotsPerEpoch
 			for i, want := range []string{head.PreviousDutyDependentRoot, head.CurrentDutyDependentRoot} {
-				duties, err := cl.AttesterDuties(t.Context(), epoch+uint64(i), nil)
+				duties, err := bmock.IzarAttesterDuties(t.Context(), &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(epoch + uint64(i))})
 				if err != nil {
 					continue // The epoch turned between the event and the request.
 				}
 
-				require.Equal(t, want, "0x"+hex.EncodeToString(duties.DependentRoot[:]), "slot %d", slot)
+				root := dependentRoot(t, duties.Metadata)
+				require.Equal(t, want, "0x"+hex.EncodeToString(root[:]), "slot %d", slot)
 			}
 
 			// Later heads come HeadDelay (100 ms) into their slot. The first may be the head the mock publishes once

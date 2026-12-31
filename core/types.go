@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -310,6 +311,11 @@ func PubKeyFromBytes(bytes []byte) (PubKey, error) {
 	}
 
 	return pk, nil
+}
+
+// PubKeyFromXMSS returns the core public key of a leanXMSS validator key: its 40 bytes, hex formatted.
+func PubKeyFromXMSS(key izar.XMSSPubKey) PubKey {
+	return PubKey(fmt.Sprintf("%#x", key[:]))
 }
 
 // PubKey is the DV root public key, the identifier of a validator in the core workflow.
