@@ -156,7 +156,7 @@ func applyBuilder(b *Builder, d Delta) (*Builder, error) {
 		res = Builder{
 			MinBid:              "0",
 			BuilderBoostFactor:  strconv.FormatUint(DefaultBuilderBoostFactor, 10),
-			MaxExecutionPayment: "0",
+			MaxExecutionPayment: strconv.FormatUint(DefaultBuilderMaxExecutionPayment, 10),
 		}
 	}
 

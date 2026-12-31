@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -90,7 +91,7 @@ func TestCmdFlags(t *testing.T) {
 				PublishAddress:              "https://api.obol.tech/v1",
 				PublishTimeout:              5 * time.Minute,
 				ProposerConfigFile:          ".charon/vc-config/proposer-config.json",
-				ProposerConfigSeed:          proposerconfig.Seed{GasLimit: 200_000_000, BuilderBoostFactor: 100},
+				ProposerConfigSeed:          proposerconfig.Seed{GasLimit: 200_000_000, BuilderBoostFactor: 100, BuilderMaxExecutionPayment: math.MaxUint64},
 			},
 		},
 		{
@@ -146,7 +147,7 @@ func TestCmdFlags(t *testing.T) {
 				PublishAddress:              "https://api.obol.tech/v1",
 				PublishTimeout:              5 * time.Minute,
 				ProposerConfigFile:          ".charon/vc-config/proposer-config.json",
-				ProposerConfigSeed:          proposerconfig.Seed{GasLimit: 200_000_000, BuilderBoostFactor: 100},
+				ProposerConfigSeed:          proposerconfig.Seed{GasLimit: 200_000_000, BuilderBoostFactor: 100, BuilderMaxExecutionPayment: math.MaxUint64},
 				TestConfig: app.TestConfig{
 					P2PFuzz: true,
 				},
