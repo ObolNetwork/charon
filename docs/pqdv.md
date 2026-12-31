@@ -85,7 +85,7 @@ What runs on this branch today:
 - key rotation (EIP-8581, Draft).
 
 **What remains:**
-- `charon run` wiring: the PQ scheduler, deadlines and broadcast. The duty path itself is built.
+- `charon run` wiring and broadcast. The duty path, scheduler and deadlines are built.
 - A multi-host devnet, over real links and against a real beacon node.
 - Proposals and PTC.
 - Round timers that scale with the slot, in case slots shorten.
@@ -134,7 +134,7 @@ on ethresear.ch.
 | `charon alpha test registration`: checks a registration, consolidation or Izar deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
 | Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
 | Carrier hardening: `no-store` on every response, explicit rejection of malformed PQ submissions. The PQ routes ride the normal validator API listener, which, as for BLS, must not be exposed beyond the VC (selections aren't scoped per caller) | works |
-| Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, asking the beacon node per call (`NewPQBeaconDuties`) until the PQ scheduler exists |
+| Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, from the scheduler's cached view (`NewPQSchedulerDuties`) |
 | Izar beacon API shapes: Silver's answers as fixtures (`testutil/beaconmock/testdata/izar`), the typed Izar client in our go-eth2-client fork (`spec/izar`, `api/v1/izar`: validators by 40 B key or index, attester, proposer (v2) and PTC duties, the leanXMSS attestation submit), served to the VC re-encoded from the typed answers, and the beaconmock's Izar routes and event stream (`WithIzarHTTP`) | works; tested against the fixtures, which host captures of a running node will confirm |
 | charon's startup against an Izar beacon node (`TestIzarStartup`): Heze and Izar in the fork schedule (`ForkAt`, `ConsensusVersion` "izar"; go-eth2-client objects stay Gloas-shaped), an active fork unknown to charon is an error, and the event subscription drops topics the beacon node refuses (Silver serves no `chain_reorg` or `block_gossip`) and keeps `head` mandatory | works against the fixtures and the Izar beaconmock; `charon run` itself isn't wired for PQ yet |
 | `charon run` wiring, a devnet | not yet; real VCs (Silver, on all four nodes) run against charon in the readiness test |

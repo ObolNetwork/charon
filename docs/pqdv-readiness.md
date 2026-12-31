@@ -22,10 +22,12 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
   - duties are served up to the next epoch only, since that epoch's set is fixed from the start of the current one;
   - attestation data comes with a configurable latency (`beaconmock.WithAttestationDataLatency`).
 - **Charon nodes.** Each of the 4 nodes runs charon's fetcher, QBFT consensus with randomness shares on COMMIT, the PQ
-  component with its persisted participation fence, dutydb, parsigex and the PQ validator API router. A per-node slot
-  ticker stands in for the scheduler:
-  - it triggers attester duties at slot start, as charon does from gloas;
-  - it sends the head event 1/12 of a slot in.
+  component with its persisted participation fence (resumed from the key ceremony's mark), dutydb, parsigex, the PQ
+  validator API router, charon's scheduler and charon's deadliners:
+  - the scheduler resolves the cluster's leanXMSS attester duties from the Izar routes and triggers them at slot
+    start, as charon does from gloas, and the validator API serves the VC the same view;
+  - the deadliners expire an attester duty at its leanXMSS publication deadline (11/20 of the slot);
+  - a timed head event stands in for the beacon node's event stream, 1/12 of a slot in.
 
   Deadlines, the restart fence (`EarliestStartFunc` with the gloas round timer's lead) and the epoch checks all run
   on the wall clock.
@@ -197,7 +199,7 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
     with 48-byte padded keys, duties with 40-byte keys, the leanXMSS attestation submit, the
     `execution_payload_available` topic, and head events whose dependent roots match the duties (the BLS head producer
     draws them at random per slot). `WithIzarHTTP` serves them as Silver's beacon node does.
-- **simnet** can't run PQ: `charon run` isn't wired for it. The scheduler resolves duties by BLS keys.
+- **simnet** can't run PQ yet: `charon run` isn't wired for it (step 5).
 - **The `core/pqdv` cluster tests** use:
   - 16-slot epochs and a hand-set clock, with the deadline an hour away;
   - a nil fork schedule, so pre-gloas round timers;
@@ -218,12 +220,8 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
   and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: measured
   3.03 s at 8 s slots, against a 3.8 s cutoff. Derived, not measured: at 6 s it lands about 0.2 s before the
   cutoff, and below that after it. At 12 s it decides 4.03 s in, against a 6.0 s cutoff (measured 2026-12-29).
-- **Still stood in:**
-  - charon's scheduler, which keys duties by BLS pubkey;
-  - the head-event stream (a timed `HandleHeadEvent`);
-  - the deadliner (a mock that never expires, so instances end only on decision or shutdown);
-  - charon's PQ duty source asks the beaconmock on each VC call (`validatorapi.NewPQBeaconDuties`), not a scheduler's
-    view.
+- **Still stood in:** the head-event stream (a timed `HandleHeadEvent`), and the node assembly itself, which the
+  harness wires as `charon run` will (step 5).
 - **A restarted node loses its VC's in-memory round-1 shares** for the rest of the epoch. The VC posts once per
   epoch and doesn't know charon restarted. That node's COMMITs carry no shares, and rho forms from the others' COMMITs,
   or the duty is missed at nodes whose COMMITs hold no complete quorum. A restart after slot 20 also loses the next epoch's shares, so the node contributes none for two
