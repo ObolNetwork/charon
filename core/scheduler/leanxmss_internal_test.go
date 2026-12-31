@@ -45,10 +45,10 @@ func TestLeanXMSSDuties(t *testing.T) {
 			7: {Index: 7, Validator: &izar.Validator{PublicKey: ours2}},
 			9: {Index: 9, Validator: &izar.Validator{PublicKey: foreign}},
 		},
-	}, nil).Twice() // For this epoch and, ahead, the next.
+	}, nil).Times(3) // For this epoch, the next one too early, and the next one once fixed.
 	eth2Cl.On("IzarAttesterDuties", mock.Anything, mock.MatchedBy(func(opts *eth2api.AttesterDutiesOpts) bool {
 		return opts.Epoch == epoch+1
-	})).Return(&eth2api.Response[[]*apiv1izar.AttesterDuty]{Data: []*apiv1izar.AttesterDuty{}, Metadata: map[string]any{}}, nil).Once()
+	})).Return(&eth2api.Response[[]*apiv1izar.AttesterDuty]{Data: []*apiv1izar.AttesterDuty{}, Metadata: map[string]any{}}, nil).Twice()
 	eth2Cl.On("IzarAttesterDuties", mock.Anything, mock.MatchedBy(func(opts *eth2api.AttesterDutiesOpts) bool {
 		return opts.Epoch == epoch && len(opts.Indices) == 2 && opts.Indices[0] == 5 && opts.Indices[1] == 7
 	})).Return(&eth2api.Response[[]*apiv1izar.AttesterDuty]{
@@ -76,6 +76,9 @@ func TestLeanXMSSDuties(t *testing.T) {
 	require.False(t, s.leanActive(izarEpoch-1), "BLS rules before Izar")
 	require.True(t, s.leanActive(epoch))
 
+	// The scheduler resolves an epoch in the last slot of the one before.
+	s.lean.tick(epoch - 1)
+
 	slot := core.Slot{Slot: epoch * slotsPerEpoch, Time: time.Now(), SlotDuration: time.Second, SlotsPerEpoch: slotsPerEpoch}
 	require.NoError(t, s.resolveDuties(t.Context(), slot))
 	require.True(t, s.isEpochResolved(epoch))
@@ -93,4 +96,45 @@ func TestLeanXMSSDuties(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, resp.Data, 2)
 	require.Equal(t, "0x01", resp.Metadata["dependent_root"])
+
+	// E + 1's attesting set is not fixed before E starts: answered, not kept.
+	_, err = s.LeanXMSSAttesterDuties(t.Context(), epoch+1)
+	require.NoError(t, err)
+	require.NotContains(t, s.lean.duties, eth2p0.Epoch(epoch+1))
+
+	// Once E starts it is fetched ahead and kept; later slots of E don't fetch it again.
+	s.lean.tick(epoch)
+	s.prefetchLeanXMSS(t.Context(), slot)
+	require.Contains(t, s.lean.duties, eth2p0.Epoch(epoch+1))
+	s.prefetchLeanXMSS(t.Context(), slot.Next())
+
+	// A reorg drops the epochs after it.
+	s.lean.forget(epoch)
+	require.Contains(t, s.lean.duties, eth2p0.Epoch(epoch))
+	require.NotContains(t, s.lean.duties, eth2p0.Epoch(epoch+1))
+}
+
+// TestLeanXMSSDutiesLaggingHead does not keep an answer that resolved none of the cluster's keys: a head state that
+// lags their deposits is asked again.
+func TestLeanXMSSDutiesLaggingHead(t *testing.T) {
+	var ours, foreign izar.XMSSPubKey
+
+	ours[0], foreign[0] = 1, 9
+
+	eth2Cl := mocks.NewClient(t)
+	eth2Cl.On("IzarValidators", mock.Anything, mock.Anything).Return(&eth2api.Response[map[eth2p0.ValidatorIndex]*apiv1izar.Validator]{
+		Data: map[eth2p0.ValidatorIndex]*apiv1izar.Validator{9: {Index: 9, Validator: &izar.Validator{PublicKey: foreign}}},
+	}, nil).Twice()
+
+	s := &Scheduler{eth2Cl: eth2Cl}
+	s.SetLeanXMSSKeys([]izar.XMSSPubKey{ours})
+	s.lean.tick(3)
+
+	for range 2 {
+		resp, err := s.LeanXMSSAttesterDuties(t.Context(), 3)
+		require.NoError(t, err)
+		require.Empty(t, resp.Data)
+	}
+
+	require.Empty(t, s.lean.duties)
 }

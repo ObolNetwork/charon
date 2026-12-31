@@ -405,13 +405,20 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       and attester duties through the typed Izar client, caches each epoch's duties, and triggers them at slot start as
       it does gloas attestations. There is no aggregation, proposal, sync committee or PTC scheduling: the milestone is
       attestation-only.
-    - **Orbit's lookahead:** E + 1's attesting set is fixed when E starts, so resolving E also fetches E + 1 for the
-      VC's round-1 post at slot 20. At the fork the first epochs are just in time or their first slots are skipped.
+    - **Orbit's lookahead:** E + 1's attesting set is fixed when E starts, so from E's first slot the scheduler fetches
+      E + 1 for the VC's round-1 post at slot 20. At the fork the first epochs are just in time or their first slots
+      are skipped.
     - **One view:** the validator API serves the VC the scheduler's cached duties (`NewPQSchedulerDuties`), not a
-      second beacon node answer.
+      second beacon node answer. The cache keeps an epoch only once its set is fixed (at most one epoch ahead of the
+      ticked slot) and only an answer that resolved some of the cluster's keys (a lagging head is asked again). A chain
+      reorg drops the epochs after it, as it drops BLS duties.
+    - **Scheme, not fork:** a cluster's scheme comes from its lock. A v2 lock is leanXMSS-only (mixed migration
+      clusters are Q7, later), so from Izar the scheduler resolves only its leanXMSS duties. The leanXMSS deadline
+      applies only with `core.WithLeanXMSSAttesters()`, so a v1 BLS cluster keeps its deadlines after Izar.
     - **Deadliner:** from Izar an attester duty expires at its publication deadline, 11/20 of the slot
-      (`core.LeanXMSSAttesterDeadline`, with no margin), and the PQ component's share cutoff stays SignBudget earlier.
-      BLS deadlines are unchanged.
+      (`core.LeanXMSSAttesterDeadline`, with no margin). The share-release cutoff stays in the PQ component
+      (`pqdv.DeadlineFunc`, SignBudget earlier): it gates releasing shares, not the duty's expiry, so it isn't a
+      deadliner deadline. BLS deadlines are unchanged.
 36. **The consensus attachment and an automatic restart barrier** (12-31, charon v2 step 4).
     - **The attachment:** the QBFT hook is `CommitAttachment`, a scheme's per-duty data on COMMITs (leanXMSS round-1
       shares). Wire messages and tags are unchanged.

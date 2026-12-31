@@ -89,13 +89,26 @@ func NewDeadliner(ctx context.Context, label string, expiryFunc DeadlineFunc) De
 	return newDeadliner(ctx, label, expiryFunc, clockwork.NewRealClock())
 }
 
+// DeadlineOption configures NewDutyDeadlineFunc.
+type DeadlineOption func(*dutyTiming)
+
+// WithLeanXMSSAttesters gives the deadlines of a cluster of leanXMSS validators (a v2 lock): from the Izar fork an
+// attester duty expires at LeanXMSSAttesterDeadline. Without it (BLS clusters) the deadlines are unchanged.
+func WithLeanXMSSAttesters() DeadlineOption {
+	return func(t *dutyTiming) { t.leanXMSS = true }
+}
+
 // NewDutyDeadlineFunc returns the function that provides the deadlines by which duties are
 // submitted, or false if the duty never deadlines: until then the cluster spends on producing the
 // duty. Deadlines derived from gloas slot offsets follow the fork schedule at runtime.
-func NewDutyDeadlineFunc(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule) (DeadlineFunc, error) {
+func NewDutyDeadlineFunc(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule, opts ...DeadlineOption) (DeadlineFunc, error) {
 	timing, err := newDutyTiming(ctx, eth2Cl, forkSchedule)
 	if err != nil {
 		return nil, err
+	}
+
+	for _, opt := range opts {
+		opt(&timing)
 	}
 
 	return timing.expiryFunc(timing.deadline), nil
@@ -132,6 +145,7 @@ type dutyTiming struct {
 	slotsPerEpoch uint64
 	slotOffset    SlotOffsetFunc
 	forkSchedule  func() eth2wrap.ForkForkSchedule
+	leanXMSS      bool // The cluster's validators are leanXMSS (WithLeanXMSSAttesters).
 }
 
 // LeanXMSSAttesterDeadline is how long after the start of its slot a leanXMSS attestation (from the Izar fork) is
@@ -235,9 +249,9 @@ func (t dutyTiming) deadline(duty Duty) (time.Duration, bool) {
 	}
 }
 
-// izar returns whether the Izar fork is active at the duty's epoch.
+// izar returns whether the duty is a leanXMSS cluster's and the Izar fork is active at its epoch.
 func (t dutyTiming) izar(duty Duty) bool {
-	if t.forkSchedule == nil || t.slotsPerEpoch == 0 {
+	if !t.leanXMSS || t.forkSchedule == nil || t.slotsPerEpoch == 0 {
 		return false
 	}
 

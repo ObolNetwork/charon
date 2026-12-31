@@ -344,10 +344,18 @@ func TestLeanXMSSAttesterDeadline(t *testing.T) {
 
 	forkSchedule[eth2wrap.Izar] = eth2wrap.ForkSchedule{Epoch: izarEpoch}
 
-	deadlineFunc, err := core.NewDutyDeadlineFunc(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return forkSchedule })
+	forks := func() eth2wrap.ForkForkSchedule { return forkSchedule }
+
+	deadlineFunc, err := core.NewDutyDeadlineFunc(t.Context(), bmock, forks, core.WithLeanXMSSAttesters())
+	require.NoError(t, err)
+
+	blsDeadlineFunc, err := core.NewDutyDeadlineFunc(t.Context(), bmock, forks)
 	require.NoError(t, err)
 
 	slotStart := func(slot uint64) time.Time { return genesisTime.Add(time.Duration(slot) * slotDuration) }
+	blsDeadline := func(slot uint64) time.Time {
+		return slotStart(slot).Add(time.Duration(slotsPerEpoch)*slotDuration + slotDuration/12)
+	}
 
 	izarSlot := izarEpoch * slotsPerEpoch
 	deadline, ok := deadlineFunc(core.NewAttesterDuty(izarSlot))
@@ -357,5 +365,10 @@ func TestLeanXMSSAttesterDeadline(t *testing.T) {
 	before := izarSlot - 1
 	deadline, ok = deadlineFunc(core.NewAttesterDuty(before))
 	require.True(t, ok)
-	require.Equal(t, slotStart(before).Add(time.Duration(slotsPerEpoch)*slotDuration+slotDuration/12), deadline)
+	require.Equal(t, blsDeadline(before), deadline)
+
+	// A BLS cluster keeps its deadlines after Izar.
+	deadline, ok = blsDeadlineFunc(core.NewAttesterDuty(izarSlot))
+	require.True(t, ok)
+	require.Equal(t, blsDeadline(izarSlot), deadline)
 }

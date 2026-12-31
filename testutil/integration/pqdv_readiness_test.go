@@ -754,7 +754,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	})
 
 	// charon's deadliners, as in charon run: from Izar a leanXMSS attester duty expires at its publication deadline.
-	deadlineFunc, err := core.NewDutyDeadlineFunc(ctx, h.bmock, forks)
+	deadlineFunc, err := core.NewDutyDeadlineFunc(ctx, h.bmock, forks, core.WithLeanXMSSAttesters())
 	require.NoError(t, err)
 
 	deadliner := core.NewDeadliner(ctx, "consensus", deadlineFunc)

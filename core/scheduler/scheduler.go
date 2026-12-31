@@ -210,6 +210,10 @@ func (s *Scheduler) HandleChainReorgEvent(ctx context.Context, epoch eth2p0.Epoc
 			// Duties are to be resolved again in the next slot by scheduleSlot().
 			s.setResolvedEpoch(math.MaxInt64)
 
+			if s.lean != nil {
+				s.lean.forget(epoch)
+			}
+
 			log.Info(ctx, "Chain reorg event handled, duties trimmed", z.U64("reorg_epoch", uint64(epoch)), z.U64("resolved_epoch", resolvedEpoch))
 		}
 	} else {
@@ -349,6 +353,10 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 	resolveCtx, cancel := context.WithTimeout(ctx, slot.SlotDuration)
 	defer cancel()
 
+	if s.lean != nil {
+		s.lean.tick(slot.Epoch())
+	}
+
 	if s.getResolvedEpoch() != slot.Epoch() {
 		log.Debug(ctx, "Resolving duties for slot", z.U64("slot", slot.Slot), z.U64("epoch", slot.Epoch()))
 
@@ -417,6 +425,10 @@ func (s *Scheduler) scheduleSlot(ctx context.Context, slot core.Slot) {
 				}
 			}
 		}(duty, defSet)
+	}
+
+	if s.lean != nil {
+		s.prefetchLeanXMSS(resolveCtx, slot) // After the slot's duties are triggered.
 	}
 
 	if slot.LastInEpoch() {
