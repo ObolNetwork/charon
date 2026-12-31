@@ -65,21 +65,21 @@ What runs on this branch today:
   - charon combines (about 10 ms).
 - **At 1,000 validators on one node** (*derived*): about 31 duties a slot. That's about 0.8 s of CPU at the VC and
   0.3 s in charon per 12 s slot, spread over cores.
-- **Memory and disk**, per 3-year key at 3-of-4. These are computed from the structure sizes in
+- **Memory and disk**, per 3-year v2.0 key (246,560 leaves) at 3-of-4. These are computed from the structure sizes in
   [costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md), not measured on a running node.
 
   | | Today (unoptimised) | Planned | Further option |
   |---|---|---|---|
-  | charon RAM | ~29 MB: tree levels 12.5 MB, commitments 6.2 MB, proof tree 10 MB | ~6 MB, with the tree levels and proof tree memory-mapped | KBs, with the commitments on disk too |
-  | charon disk (public cache) | ~1.5 GB, read in order at 4.8 KB an epoch | shrinks over the key's life as records behind the current epoch are pruned: ~0.75 GB on average | an epoch-ahead window on local disk (a week is ~8 MB), the rest fetched from peers or cold storage and checked against the cache's SSZ root |
+  | charon RAM | ~23 MB: tree levels, commitments and proof tree | ~5 MB, with the tree levels and proof tree memory-mapped | KBs, with the commitments on disk too |
+  | charon disk (public cache) | ~1.2 GB, read in order at 4.8 KB an epoch | shrinks over the key's life as records behind the current epoch are pruned: ~0.6 GB on average | an epoch-ahead window on local disk (a week is ~8 MB), the rest fetched from peers or cold storage and checked against the cache's SSZ root |
   | VC or signer | no cache; 20 B commitments with proofs | the same | the same |
-  | 100 keys on one charon | ~2.9 GB RAM, ~150 GB disk | ~0.6 GB RAM, ~75 GB disk on average | under 0.1 GB RAM, ~1 GB disk |
+  | 100 keys on one charon | ~2.3 GB RAM, ~120 GB disk | ~0.5 GB RAM, ~60 GB disk on average | under 0.1 GB RAM, ~1 GB disk |
 
-  Shorter key lifetimes scale all of these down; an 8-week devnet key's cache is 80.6 MB. Only keys with live
+  Shorter key lifetimes scale all of these down; an 8-week devnet key's cache is 61 MB. Only keys with live
   validators need to be loaded.
 
 **The heavy cost is key generation,** once per key and before the key signs anything. A 3-year key sends about
-440 GB per operator at 3-of-4, roughly 31 minutes at 1 Gbps on low-latency links. Three things cut it:
+351 GB per operator at 3-of-4, roughly 25 minutes at 1 Gbps on low-latency links (scaled from a measured run). Three things cut it:
 - shorter key lifetimes;
 - consolidation entries, so one key covers many validators of one withdrawal address;
 - key rotation (EIP-8581, Draft).
@@ -170,8 +170,8 @@ Measured unless marked *derived*. Here, "one host" means one 12-core machine run
 | Verify (leanVM verifier) | 0.04 ms (BLS: 1.16 ms) | same; BLS from charon's `tbls` (herumi) benchmark on the same CPU |
 | Hot path once the VC has the data, PQ DV against BLS DV | ~53 ms against ~22 ms at 35 ms RTT; ~105 ms against ~74 ms at 140 ms (*derived* from the rows above and one network hop) | [pqdv costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md#signing-in-a-slot) |
 | Partial, signature | 2,264 B each (BLS: 96 B) | leanVM bindings-v0.26.0 |
-| charon RAM per loaded key | ~29 MB for a 3-year key; ~6 MB planned | sizes of its tree levels, commitments and proof tree ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
-| Public cache on disk | 4,820 B per leaf: 80.6 MB for an 8-week devnet key, ~1.5 GB for a 3-year key | same |
+| charon RAM per loaded key | ~23 MB for a 3-year key; ~5 MB planned | sizes of its tree levels, commitments and proof tree ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
+| Public cache on disk | 4,820 B per leaf: 61 MB for an 8-week devnet key, ~1.2 GB for a 3-year key | same |
 | Key generation traffic | 1.42 MB per leaf per operator at 3-of-4 | tlxmss bench ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
 | Key generation time, 3-year key | ~31 min at 1 Gbps and 3–15 ms RTT, ~1 h at 35 ms (*derived* from measured runs) | same |
 | PQ DKG of the test's 32 keys | 34 s | readiness test |
@@ -184,26 +184,19 @@ mainnet-sized keys loaded in charon, and proposals.
 
 The consensus target is moving. Orbit (EIP-8558: a capped attesting set of a core and an orbit, Gasper with
 leanXMSS, no aggregation) is now part of Izar in consensus-specs v1.7.3 (f6c55716, 12-23), which supersedes the
-`pq-orbit` branch; orb-devnet-1 runs it from genesis. The gasper `pq` branch this work started from is unchanged. See
+`pq-orbit` branch; orb-devnet-1 runs it from genesis. See
 [consensus-specs v1.7.3](#consensus-specs-v173) for what changed for us. We'll follow whichever runs first, in roughly
 this order:
 
-1. **Layouts named after their consensus.** Done: `dv-v1` is now `gasper-v0`, and `orbit-v0` is ported from tlxmss:
-   - a one-off region, 0 to 15 (255 in `gasper-v0`): the proof of possession at 0, the rest reserved with no signer;
-   - epoch-indexed attestations for core validators;
-   - a planned attestation class (class 4) for orbit validators, whose set is fixed one epoch ahead: at the start of
-     epoch E for E + 1. At the fork the upgrade epoch and the next are drawn late, so round 1 for them runs just in
-     time or the duty is skipped;
-   - no aggregation class.
+1. **Leaf layout.** Done: `orbit-v0`, ported from tlxmss, is the only layout:
+   - a one-off region, 0 to 15: the proof of possession at 0, the rest reserved with no signer;
+   - epoch-indexed attestations for every key, core or orbit role: a validator signs its epoch's leaf only when it is
+     selected. Orbit membership is fixed one epoch ahead, at the start of epoch E for E + 1. At the fork the upgrade
+     epoch and the next are drawn late, so round 1 for them runs just in time or the duty is skipped.
 
-   Each class covers a default count of leaves that scales with the key's lifetime: 16,384 for 3 years, 1,024 for the
-   devnet lifetime of 12,600 epochs. A devnet `orbit-v0` key is then 16,712 leaves (a `gasper-v0` one 16,952), and its
-   ceremony sends about leaves × 1.42 MB = 23.8 GB per operator at 3-of-4
-   ([sizes](../dkg/pq/README.md#ceremony-size)). Izar at v1.7.3 has `CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024, 8,192
-   attesters an epoch, which sizes the PTC class.
-
-   Still to do: charon signing the orbit role's planned attestations, and wiring the counters of the planned and
-   just-in-time classes (`Layout.Plan`, `Layout.Allocate`) into the duties that QBFT decides.
+   v2.0 keys have no rare-duty classes: proposals and PTC come with a later layout version. A devnet key is
+   16 + 12,600 = 12,616 leaves, and its ceremony sends about 18 GB per operator at 3-of-4
+   ([sizes](../dkg/pq/README.md#ceremony-size)).
 2. **Signature parameters.** Done for leanVM bindings-v0.26.0 (5693a0f, spec pin lean-xmss 3b90ffe, 160-bit
    leanXMSS, `N = 20`, `V = 80`, keystore and cache scheme `leanxmss-threshold-prawns-v0`): the format of
    ethereum/lean-xmss and of the EIP-8483 contracts of sys-asm#62 (merged at f5e68060). The key is `P ‖ root`, the
@@ -341,7 +334,7 @@ in `slashing_protection`) and the DV profile in
 | `core/consensus/qbft/` | randomness shares on COMMIT, observer mode after restart |
 | `core/consensus/timer/` | round-timer lead times used by the restart fence |
 | `core/validatorapi/` | the selections endpoint, header and PQ submit routing |
-| `eth2util/dvlayout/` | the `gasper-v0` and `orbit-v0` leaf layouts |
+| `eth2util/dvlayout/` | the `orbit-v0` leaf layout |
 | `p2p/hybrid.go` | the hybrid post-quantum TLS transport |
 | `testutil/validatormock/pqattest.go`, `testutil/beaconmock/pqorbit.go` | the mock PQ VC and Izar (core and orbit) duties for the readiness test |
 

@@ -285,7 +285,7 @@ func TestImportMode(t *testing.T) {
 	require.NotEqual(t, good.LockHash, dealer.LockHash)
 
 	dealerPath := filepath.Join(dir, "dealer.json")
-	require.NoError(t, WriteLock(dealerPath, dealer))
+	WriteLockForT(t, dealerPath, dealer)
 
 	_, err = ReadLock(dealerPath, ImportDKG)
 	require.ErrorContains(t, err, "give --dealer")

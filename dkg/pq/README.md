@@ -30,8 +30,7 @@ the header of leanXMSS at leanVM bindings-v0.26.0 (5693a0f, the ethereum/lean-xm
 cache parameter set `leanXMSS:160-v1:h32w4T160`, `N = 20`, `V = 80`): 40-byte public keys (`P ‖ root`), messages and
 VRF roots, 20-byte shares and ρ, 2,264-byte signatures (a 4-byte big-endian leaf index, then 2,260 bytes), and the v0 keystore and cache scheme `leanxmss-threshold-prawns-v0`,
 which the lock's `scheme` names too. The keystore follows the threshold keystore ERC (a nested `cache` of `sha256`
-and `size`, and `vrf` of `root` and `slots`), and a key of a leaf layout names it in `layout` (`gasper-v0` or
-`orbit-v0`). The formats change without migration until a key runs on a public devnet.
+and `size`, and `vrf` of `root` and `slots`), and a key names its leaf layout, `orbit-v0`, in `layout`. The formats change without migration until a key runs on a public devnet.
 
 ## Leaves
 
@@ -66,23 +65,17 @@ it yet.
 
 ### Ceremony size
 
-The ceremony cost is per leaf, wherever the leaves are. The table predates v2.0, whose keys have only the one-off
-leaves and the attestation window (16 + lifetime leaves). At leanVM bindings-v0.24.0-beta.1 (`N = 20`, `V = 80`; 0.26.0 changes no size) an
-operator sends about 1.42 MB per leaf at 3-of-4 (1,423,845 B measured by the tlxmss bench, 1.11 times bindings-v0.23.0)
-and about 1.13 MB at 2-of-3 (scaled by 80/72, not re-measured), so a ceremony sends about leaves × 1.42 MB per operator
-at 3-of-4. The public cache and the staged tree are 4,820 B per leaf. At the default class leaves of each lifetime:
+The ceremony cost is per leaf, wherever the leaves are. A v2.0 key has the 16 one-off leaves and one attestation leaf
+per epoch of its lifetime. An operator sends about 1.42 MB per leaf at 3-of-4 (1,423,845 B measured by the tlxmss
+bench) and about 1.13 MB at 2-of-3 (scaled by 80/72, not re-measured), so a ceremony sends about leaves × 1.42 MB per
+operator at 3-of-4. The public cache is 4,820 B per leaf.
 
 | Key | Leaves | Sent per operator at 3-of-4 |
 | --- | ---: | ---: |
-| `gasper-v0`, 3 years | 256 + 246,544 + 4 × 16,384 = 312,336 | about 445 GB |
-| `gasper-v0`, devnet (12,600 epochs) | 256 + 12,600 + 4 × 1,024 = 16,952 | about 24.1 GB |
-| `orbit-v0` (core or orbit), 3 years | 16 + 246,544 + 2 × 16,384 + 32,768 = 312,096 | about 444 GB |
-| `orbit-v0` (core or orbit), devnet | 16 + 12,600 + 2 × 1,024 + 2,048 = 16,712 | about 23.8 GB, an 80.6 MB cache |
+| 3 years (246,544 epochs) | 16 + 246,544 = 246,560 | about 351 GB, a 1.19 GB cache |
+| devnet (12,600 epochs) | 16 + 12,600 = 12,616 | about 18 GB, a 61 MB cache |
 
-Every `orbit-v0` key has the epoch window whatever its role; PTC has its own default size (2,048 for the devnet
-lifetime), as Izar caps the attesters of an epoch at 8,192 (`CORE_SIZE` 7,168 and `ORBIT_SIZE` 1,024 at
-v1.7.3). A devnet of few validators has more rare duties per validator than the default assumes, so size its
-classes for its validator count.
+Every key has the epoch window whatever its Izar role (core or orbit).
 
 `--batches-in-flight` (default 96) bounds the tlxmss batches in flight per ceremony; more batches hide more
 round-trip latency.

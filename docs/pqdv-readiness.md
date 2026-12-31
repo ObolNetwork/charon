@@ -213,8 +213,7 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
 
 - **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster --dealer`, `tlxmss deal`), but
   the test exercises the ceremony, which is the default.
-- **All keys are core-role.** The orbit shape comes only from the duties. Counted orbit attestations (class 4) aren't
-  signed by charon yet.
+- **All keys are core-role.** The orbit shape comes only from the duties; every key has the same epoch window.
 - **The gloas attester round timer is fixed in seconds, not scaled to the slot.** It anchors 3 s before the due time
   and ends round 1 1 s after it. A slot whose round-1 leader is offline decides at 25% of the slot plus 1 s: measured
   3.03 s at 8 s slots, against a 3.8 s cutoff. Derived, not measured: at 6 s it lands about 0.2 s before the

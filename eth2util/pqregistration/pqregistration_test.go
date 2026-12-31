@@ -72,12 +72,6 @@ func TestRegistrationCalldata(t *testing.T) {
 	require.Equal(t, []byte{0xe8, 0x03}, cd[128:130], "sweep threshold little-endian")
 	require.Equal(t, sigAt(0), cd[130:])
 
-	r, err := pqreg.DecodeRegistration(cd)
-	require.NoError(t, err)
-	require.Equal(t, uint16(1000), r.SweepThreshold)
-	require.Equal(t, bls, r.BLSPubkey)
-	require.Equal(t, sigAt(0), r.Signature)
-
 	_, err = pqreg.RegistrationCalldata(bls, pqData, 0, sigAt(7))
 	require.ErrorContains(t, err, "leaf 0")
 
@@ -130,16 +124,6 @@ func TestVerifierCalldata(t *testing.T) {
 	require.Equal(t, uint64(2264), word(0x124))
 	require.Equal(t, sigAt(0), cd[0x144:0x144+2264])
 	require.Equal(t, make([]byte, 8), cd[0xa1c:])
-}
-
-func TestExecutionCredentials(t *testing.T) {
-	creds, err := pqreg.ExecutionCredentials(0x02, [20]byte{0x41})
-	require.NoError(t, err)
-	require.Equal(t, byte(0x02), creds[0])
-	require.Equal(t, byte(0x41), creds[12])
-
-	_, err = pqreg.ExecutionCredentials(0x00, [20]byte{})
-	require.Error(t, err)
 }
 
 func TestFormatLeafIndex(t *testing.T) {

@@ -163,40 +163,6 @@ func ConsolidationCalldata(blsPubkey, targetPubkey [BLSPubkeySize]byte) ([]byte,
 	return out, nil
 }
 
-// Registration is a decoded EIP-8483 validator registration.
-type Registration struct {
-	BLSPubkey      [BLSPubkeySize]byte
-	PQData         [PQDataSize]byte
-	SweepThreshold uint16
-	Signature      []byte
-}
-
-// XMSSPubkey returns the leanXMSS public key, the first 40 bytes of pq_data.
-func (r Registration) XMSSPubkey() [XMSSPubkeySize]byte {
-	return [XMSSPubkeySize]byte(r.PQData[:XMSSPubkeySize])
-}
-
-// VRFRoot returns the VRF root, the last 40 bytes of pq_data.
-func (r Registration) VRFRoot() [VRFRootSize]byte {
-	return [VRFRootSize]byte(r.PQData[XMSSPubkeySize:])
-}
-
-// DecodeRegistration splits the calldata of a registration, refusing any other size.
-func DecodeRegistration(calldata []byte) (Registration, error) {
-	if len(calldata) != RegistrationSize {
-		return Registration{}, errors.New("registration calldata has the wrong size", z.Int("size", len(calldata)), z.Int("expected", RegistrationSize))
-	}
-
-	var r Registration
-
-	copy(r.BLSPubkey[:], calldata[:BLSPubkeySize])
-	copy(r.PQData[:], calldata[BLSPubkeySize:BLSPubkeySize+PQDataSize])
-	r.SweepThreshold = binary.LittleEndian.Uint16(calldata[BLSPubkeySize+PQDataSize:])
-	r.Signature = append([]byte(nil), calldata[BLSPubkeySize+PQDataSize+SweepThresholdSize:]...)
-
-	return r, nil
-}
-
 // VerifierCalldata returns the ABI call verify(pk, message, sig) on the leanXMSS verifier exactly as the sys-asm
 // EIP-8483 contracts encode it (VerifierCalldataSize bytes for a 2,264-byte signature): canonical offsets, then the
 // 40-byte key, the 40-byte message and the signature, each length-prefixed and zero-padded to words.
@@ -225,20 +191,6 @@ func VerifierCalldata(xmssPubkey [XMSSPubkeySize]byte, msg [MessageSize]byte, si
 	out = append(out, s...)
 
 	return out
-}
-
-// ExecutionCredentials returns the 32-byte withdrawal credentials of prefix (0x01 or 0x02) and an execution address.
-func ExecutionCredentials(prefix byte, address [20]byte) ([CredentialsSize]byte, error) {
-	if prefix != 0x01 && prefix != 0x02 {
-		return [CredentialsSize]byte{}, errors.New("execution withdrawal credentials take the prefix 0x01 or 0x02", z.Int("prefix", int(prefix)))
-	}
-
-	var c [CredentialsSize]byte
-
-	c[0] = prefix
-	copy(c[12:], address[:])
-
-	return c, nil
 }
 
 func isZero(b []byte) bool {

@@ -371,3 +371,19 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       binding-based flow can come back if a binding does. The BLS `charon deposit` commands are unchanged.
     - **Open:** the one-off region's other leaves still get a precomputed round 1 from tlxmss (`OneOffLeaves`); only
       leaf 0's is used. Trimming it is a tlxmss change.
+33. **One layout, no rare-duty machinery, no pq flags** (12-31, slop sweep for the attestation-only milestone).
+    - `eth2util/dvlayout` keeps `orbit-v0` only. Removed:
+      - `gasper-v0`, since nothing targets the consensus-specs `pq` branch now;
+      - the rare-duty classes and their counters (`Plan`, `Allocate`, `RareLeaf` and the class sizing), which no
+        signing path used. v2.0 keys have none.
+    - Proposals and PTC will bring classes back with a layout version, designed alongside VRF reveals rather than
+      revived from this code. tlxmss still knows both layouts and the classes; charon only produces and accepts
+      orbit-v0 one-off and attestation ranges.
+    - `charon alpha pq test` is now `charon alpha test dkg`. The ceremony's size comes from the definition's key plan,
+      so `--pq-leaves`, `--pq-threshold` and `--pq-validators` are gone, and `--pq-bytes-per-leaf` is
+      `--bytes-per-leaf`.
+    - The keygen bench (`alpha test registration --groups keygen`) times a v2.0 key, the one-off leaves plus the
+      attestation window, and loses `--layout` and `--role`.
+    - `alpha test registration` takes `--lock-file` for the leanXMSS lock and `--bls-lock-file` for the BLS lock, as
+      `create registration` does.
+    - Unused helpers are gone: `pqregistration.DecodeRegistration` and `ExecutionCredentials`, and `pq.WriteLock`.

@@ -288,11 +288,6 @@ func NewDealerLock(def cluster.Definition, vals []LockValidator, keys []*k1.Priv
 	return lock, verifyLock(lock)
 }
 
-// WriteLock writes a lock, read-only, to a new file.
-func WriteLock(path string, lock Lock) error {
-	return writeLock(path, lock)
-}
-
 // mismatchReport is the diagnostic file of a ceremony whose lock differs from a peer's. It holds the unsigned lock
 // under a field, so it never parses as a lock and cannot be imported.
 type mismatchReport struct {
