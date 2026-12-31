@@ -387,3 +387,15 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - `alpha test registration` takes `--lock-file` for the leanXMSS lock and `--bls-lock-file` for the BLS lock, as
       `create registration` does.
     - Unused helpers are gone: `pqregistration.DecodeRegistration` and `ExecutionCredentials`, and `pq.WriteLock`.
+34. **One beacon client: the typed Izar client** (12-31, charon v2 step 2).
+    - Our go-eth2-client fork carries Izar (`spec/izar`, `api/v1/izar`, five `Izar*` interfaces). charon's multi-BN
+      wrapper covers them, and `eth2util/pqapi` is deleted.
+    - The PQ router serves the VC typed answers re-encoded from that client, not the BN's raw JSON: one client, one
+      view. Validator records now carry 40 B keys where Silver's BN writes the padded 48 B form; Silver accepts both,
+      and charon still accepts both as lookup ids.
+    - Proposer duties for leanXMSS are served on `/eth/v2` only (empty for cluster keys); the v1 route answers 400,
+      since its dependent root differs and no Izar VC calls it.
+    - `ForkAt`, `ConsensusVersion` and `DataVersion` report Heze and Izar as themselves; the "report Gloas" workaround
+      is gone. The fetcher clamps payload attestation data to Gloas, the last version go-eth2-client models it at.
+    - The beaconmock keeps its raw Izar handlers (they emulate Silver's BN) and now uses the `spec/izar` types for keys,
+      VRF roots and the attestation submit.

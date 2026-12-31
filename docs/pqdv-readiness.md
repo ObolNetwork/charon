@@ -32,7 +32,7 @@ CGO_LDFLAGS="-L$TLXMSS_LIB_DIR" go test -tags pq ./testutil/integration/ -run Te
 - **Validator clients.** Each operator has a mock PQ VC (`validatormock.RunPQAttester`) holding its tlxmss shares of
   all 32 keys, opened without the cache (commitments come by proof). The VC:
   - looks up its validators' indices by 40-byte key and fetches its duties at its node's Izar routes, through
-    `eth2util/pqapi`. charon's PQ router answers them from the beaconmock's Izar routes (`beaconmock.WithIzarHTTP`)
+    go-eth2-client's typed Izar client. charon's PQ router answers them from the beaconmock's Izar routes (`beaconmock.WithIzarHTTP`)
     for the cluster's validators only. The VC keeps a duty only if its key and index both match, as Silver's VC does;
   - posts next epoch's round-1 shares for QBFT rounds 1..3 at slot 20;
   - verifies the commitment proofs of the reply;
