@@ -111,7 +111,7 @@ func TestIzarStartup(t *testing.T) {
 	require.Equal(t, eth2wrap.Izar, latest)
 	require.Equal(t, "izar", forks.ConsensusVersion(5))
 	require.Equal(t, "heze", forks.ConsensusVersion(4))
-	require.Equal(t, eth2spec.DataVersionGloas, forks.DataVersion(5))
+	require.Equal(t, eth2spec.DataVersionIzar, forks.DataVersion(5))
 	require.NotEqual(t, uint64(math.MaxUint64), uint64(forks[eth2wrap.Gloas].Epoch))
 
 	// Silver schedules no fork charon doesn't know.

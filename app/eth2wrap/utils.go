@@ -55,10 +55,9 @@ func (s ForkForkSchedule) ConsensusVersion(epoch eth2p0.Epoch) string {
 	return strings.ToLower(fork.String())
 }
 
-// DataVersion returns the version of the go-eth2-client objects of the provided epoch: that of the latest active fork
-// that go-eth2-client models, phase0 if none is. go-eth2-client models no Heze or Izar objects, so their epochs report
-// Gloas: charon builds Gloas-shaped BLS objects there, and PQ attestation duties carry unversioned attestation data.
-// Use ForkAt or ConsensusVersion for the fork itself.
+// DataVersion returns the go-eth2-client data version of the latest fork active at the provided epoch, phase0 if none
+// is. Heze and Izar report their own versions; callers that build BLS objects go-eth2-client models only up to Gloas
+// handle that themselves.
 func (s ForkForkSchedule) DataVersion(epoch eth2p0.Epoch) eth2spec.DataVersion {
 	for fork := latestFork(); ; fork-- {
 		if s.Active(fork, epoch) {
@@ -81,10 +80,9 @@ const (
 	Electra
 	Fulu
 	Gloas
-	// Heze has no go-eth2-client data version: see DataVersion.
 	Heze
 	// Izar (consensus-specs v1.7.3) is the post-quantum fork: leanXMSS validator keys and signatures, and the orbit
-	// attesting set. It has no go-eth2-client data version: see DataVersion.
+	// attesting set.
 	Izar
 )
 
@@ -97,6 +95,8 @@ var forkDataVersions = map[Fork]eth2spec.DataVersion{
 	Electra:   eth2spec.DataVersionElectra,
 	Fulu:      eth2spec.DataVersionFulu,
 	Gloas:     eth2spec.DataVersionGloas,
+	Heze:      eth2spec.DataVersionHeze,
+	Izar:      eth2spec.DataVersionIzar,
 }
 
 // latestFork returns the most recent fork with a go-eth2-client data version.

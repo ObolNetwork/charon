@@ -175,10 +175,10 @@ func TestParseSlotTimingConfig(t *testing.T) {
 func TestForkDataVersions(t *testing.T) {
 	for fork := range forkLabels {
 		_, ok := forkDataVersions[fork]
-		require.Equal(t, fork != Heze && fork != Izar, ok, "fork %s", fork)
+		require.True(t, ok, "fork %s", fork)
 	}
 
-	require.Equal(t, Gloas, latestFork())
+	require.Equal(t, Izar, latestFork())
 	require.Equal(t, eth2spec.DataVersionGloas, ForkForkSchedule{Gloas: {Epoch: 0}}.DataVersion(0))
 
 	schedule := ForkForkSchedule{
@@ -188,9 +188,10 @@ func TestForkDataVersions(t *testing.T) {
 		Izar:   {Epoch: 5},
 	}
 
+	versions := map[string]eth2spec.DataVersion{"gloas": eth2spec.DataVersionGloas, "heze": eth2spec.DataVersionHeze, "izar": eth2spec.DataVersionIzar}
 	for epoch, want := range map[eth2p0.Epoch]string{0: "gloas", 1: "heze", 4: "heze", 5: "izar", 99: "izar"} {
 		require.Equal(t, want, schedule.ConsensusVersion(epoch), "epoch %d", epoch)
-		require.Equal(t, eth2spec.DataVersionGloas, schedule.DataVersion(epoch), "epoch %d", epoch)
+		require.Equal(t, versions[want], schedule.DataVersion(epoch), "epoch %d", epoch)
 	}
 
 	fork, ok := schedule.ForkAt(5)
