@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
@@ -130,6 +131,14 @@ type dutyTiming struct {
 	slotDuration  time.Duration
 	slotsPerEpoch uint64
 	slotOffset    SlotOffsetFunc
+	forkSchedule  func() eth2wrap.ForkForkSchedule
+}
+
+// LeanXMSSAttesterDeadline is how long after the start of its slot a leanXMSS attestation (from the Izar fork) is
+// published by: 11/20 of the slot (6.6 s at 12 s slots). Its share-release cutoff comes SignBudget earlier
+// (core/pqdv). The deadliner expires the duty at exactly this time, with no margin, since nothing is published later.
+func LeanXMSSAttesterDeadline(slotDuration time.Duration) time.Duration {
+	return slotDuration * 11 / 20
 }
 
 // newDutyTiming returns the slot timing of the network fetched from the beacon node.
@@ -154,6 +163,7 @@ func newDutyTiming(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule fun
 		slotDuration:  slotDuration,
 		slotsPerEpoch: slotsPerEpoch,
 		slotOffset:    newSlotOffsetFunc(slotDuration, slotsPerEpoch, timing, forkSchedule),
+		forkSchedule:  forkSchedule,
 	}, nil
 }
 
@@ -198,6 +208,12 @@ func (t dutyTiming) deadline(duty Duty) (time.Duration, bool) {
 	case DutySyncMessage, DutySyncContribution:
 		return t.slotDuration, true
 	case DutyAttester, DutyAggregator:
+		// From Izar an attestation is a leanXMSS duty, with no aggregation and nothing published after its
+		// deadline: expiryFunc's margin is taken off so the duty expires exactly then.
+		if duty.Type == DutyAttester && t.izar(duty) {
+			return LeanXMSSAttesterDeadline(t.slotDuration) - t.slotDuration/marginFactor, true
+		}
+
 		// Attestations and aggregations are kept for a full epoch so late partial signatures are not dropped.
 		return time.Duration(t.slotsPerEpoch) * t.slotDuration, true
 	case DutyPrepareAggregator, DutyPrepareSyncContribution:
@@ -217,6 +233,15 @@ func (t dutyTiming) deadline(duty Duty) (time.Duration, bool) {
 	default:
 		return t.slotDuration, true
 	}
+}
+
+// izar returns whether the Izar fork is active at the duty's epoch.
+func (t dutyTiming) izar(duty Duty) bool {
+	if t.forkSchedule == nil || t.slotsPerEpoch == 0 {
+		return false
+	}
+
+	return t.forkSchedule().Active(eth2wrap.Izar, eth2p0.Epoch(duty.Slot/t.slotsPerEpoch))
 }
 
 // retention returns how long after the start of its slot the duty's data is retained for other

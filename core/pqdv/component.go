@@ -104,7 +104,7 @@ const SignBudget = 600 * time.Millisecond
 // slot duration (11/20 of a slot).
 func DeadlineFunc(genesis time.Time, slotDuration time.Duration) func(core.Duty) time.Time {
 	return func(duty core.Duty) time.Time {
-		return genesis.Add(slotDuration * time.Duration(duty.Slot)).Add(slotDuration * 11 / 20)
+		return genesis.Add(slotDuration * time.Duration(duty.Slot)).Add(core.LeanXMSSAttesterDeadline(slotDuration))
 	}
 }
 

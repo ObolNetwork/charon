@@ -324,3 +324,39 @@ func TestNewDutyStartFunc(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, zeroFunc(core.NewAttesterDuty(10)).IsZero())
 }
+
+// TestLeanXMSSAttesterDeadline checks that from the Izar fork an attester duty expires at its leanXMSS publication
+// deadline, 11/20 of the slot with no margin, and before it as for BLS.
+func TestLeanXMSSAttesterDeadline(t *testing.T) {
+	bmock, err := beaconmock.New(t.Context())
+	require.NoError(t, err)
+
+	genesisTime, err := eth2wrap.FetchGenesisTime(t.Context(), bmock)
+	require.NoError(t, err)
+
+	slotDuration, slotsPerEpoch, err := eth2wrap.FetchSlotsConfig(t.Context(), bmock)
+	require.NoError(t, err)
+
+	forkSchedule, err := eth2wrap.FetchForkConfig(t.Context(), bmock)
+	require.NoError(t, err)
+
+	const izarEpoch = 10
+
+	forkSchedule[eth2wrap.Izar] = eth2wrap.ForkSchedule{Epoch: izarEpoch}
+
+	deadlineFunc, err := core.NewDutyDeadlineFunc(t.Context(), bmock, func() eth2wrap.ForkForkSchedule { return forkSchedule })
+	require.NoError(t, err)
+
+	slotStart := func(slot uint64) time.Time { return genesisTime.Add(time.Duration(slot) * slotDuration) }
+
+	izarSlot := izarEpoch * slotsPerEpoch
+	deadline, ok := deadlineFunc(core.NewAttesterDuty(izarSlot))
+	require.True(t, ok)
+	require.Equal(t, slotStart(izarSlot).Add(core.LeanXMSSAttesterDeadline(slotDuration)), deadline)
+
+	before := izarSlot - 1
+	deadline, ok = deadlineFunc(core.NewAttesterDuty(before))
+	require.True(t, ok)
+	require.Equal(t, slotStart(before).Add(time.Duration(slotsPerEpoch)*slotDuration+slotDuration/12), deadline)
+}
+
