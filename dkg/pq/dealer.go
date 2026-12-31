@@ -31,6 +31,7 @@ type dealSpec struct {
 	StartEpoch     uint64
 	LifetimeEpochs uint64
 	VRFSlots       uint32
+	ChainID        uint32
 	FastKDF        bool
 }
 
@@ -85,6 +86,11 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		return Lock{}, err
 	}
 
+	chainID, err := KeyChainID(def)
+	if err != nil {
+		return Lock{}, err
+	}
+
 	var password []byte
 	if conf.PasswordFile != "" {
 		if password, err = readPassword(conf.PasswordFile); err != nil {
@@ -109,6 +115,7 @@ func Deal(ctx context.Context, conf Config, def cluster.Definition, nodeDirs []s
 		StartEpoch:     max(layout.AnchorEpoch, defEpoch),
 		LifetimeEpochs: def.LifetimeEpochs,
 		VRFSlots:       vrfSlots,
+		ChainID:        chainID,
 		FastKDF:        conf.TestConfig.FastKDF,
 	}
 
@@ -198,6 +205,7 @@ func dealValidator(spec dealSpec, nodeDirs []string, v int, password []byte) (Lo
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
 		VRFRoot:     "0x" + hex.EncodeToString(res.VRFRoot[:]),
 		VRFSlots:    spec.VRFSlots,
+		ChainID:     spec.ChainID,
 		Leaves:      spec.Ranges,
 		Layout:      spec.Layout,
 		CacheSHA256: "0x" + hex.EncodeToString(res.CacheSHA256[:]),

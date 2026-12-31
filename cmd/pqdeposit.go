@@ -124,7 +124,11 @@ type oneOffEntry struct {
 	BLSPubkey string `json:"bls_pubkey,omitempty"`
 	// SweepThreshold is in whole ETH.
 	SweepThreshold *uint64 `json:"sweep_threshold,omitempty"`
-	SigningRoot    string  `json:"signing_root"`
+	// The deposit binding (EIP-8394): the chain id, the key, its VRF root, the execution address and the maximum
+	// effective balance in gwei.
+	ExecutionAddress    string  `json:"execution_address,omitempty"`
+	MaxEffectiveBalance *uint64 `json:"max_effective_balance,omitempty"`
+	SigningRoot         string  `json:"signing_root"`
 	// Quorums are the quorums that may sign, in order of preference; combine takes the first complete one.
 	Quorums [][]int `json:"quorums"`
 	// Rho is the leaf's round-1 value, precomputed or from a round 1 of t shares; every signer checks it against the
@@ -182,6 +186,9 @@ type oneOffItem struct {
 	Proof   []byte
 	BLS     [pqreg.BLSPubkeySize]byte
 	Sweep   uint64 // whole ETH
+	// Exec and MaxEB are the deposit binding's execution address and maximum effective balance (gwei).
+	Exec  [20]byte
+	MaxEB uint64
 }
 
 // oneOffShare is a key share with what opening it takes.
@@ -242,6 +249,11 @@ type pqDepositConfig struct {
 	Format       string
 	BLSLockFile  string
 	SweepETH     uint64
+	// Message is the kind of one-off that the command builds: registration (charon create registration, leaf 0) or
+	// deposit (charon create deposit, leaf 1).
+	Message string
+	// MaxEBETH is the deposit's maximum effective balance in whole ETH.
+	MaxEBETH uint64
 	// Consolidations are the EIP-8483 consolidations of charon create registration: source BLS key → target BLS key.
 	Consolidations   map[string]string
 	ValidatorPubkeys []string
@@ -315,7 +327,7 @@ func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
-	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: pq_registrations/pq_registration_data-<timestamp>.json, one file per run.")
+	cmd.Flags().StringVar(&c.OutputDir, "output-dir", ".charon", "Directory of the output files: pq_registrations/pq_registration_data-<timestamp>.json (registrations) or deposits/deposit_data-<timestamp>.json (deposit proofs), one file per run.")
 }
 
 func bindPQDepositAPIFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -494,6 +506,11 @@ func entryOf(it oneOffItem) cliEntry {
 	}
 
 	return e
+}
+
+// isDeposit reports whether the command builds deposit proofs (leaf 1) rather than registrations (leaf 0).
+func (c pqDepositConfig) isDeposit() bool {
+	return c.Message == regKindDeposit
 }
 
 // runOneOffLocal signs with the local shares of each selected key, combines and writes one output file (mode A).
@@ -1087,6 +1104,12 @@ func signedRequest(lock oneOffLock, it oneOffItem, sig []byte) (*regRequest, err
 	}
 	r.ChainID = new(big.Int).SetUint64(lock.ChainID)
 
+	if it.Kind == regKindDeposit {
+		// No calldata: the EIP-8394 deposit contract is not fixed yet.
+		r.ExecutionAddress, r.MaxEffectiveBalance, r.LockIdx = it.Exec, it.MaxEB, strconv.Itoa(it.LockIdx)
+		return r, nil
+	}
+
 	var err error
 
 	r.Calldata, err = pqreg.RegistrationCalldata(it.BLS, pqreg.PQData(it.XMSS, it.VRF), it.Sweep, sig)
@@ -1167,6 +1190,12 @@ func loadOneOffRequest(c pqDepositConfig) (oneOffLock, oneOffRequest, []oneOffIt
 		return oneOffLock{}, oneOffRequest{}, nil, usageErr(errors.Wrap(err, "parse request"))
 	}
 
+	// Deposit proofs sign with local shares only (charon create deposit): the key ceremony precomputes round 1 for
+	// leaf 0 alone, and leaf 1 signs once.
+	if slices.ContainsFunc(req.Entries, func(e oneOffEntry) bool { return e.MessageType == regKindDeposit }) {
+		return oneOffLock{}, oneOffRequest{}, nil, usageErr(errors.New("deposit proofs sign with local shares only: use charon create deposit"))
+	}
+
 	// A request that does not match the lock is refused as a whole: nothing of it is signed or combined.
 	items, err := checkOneOffRequest(req, lock, true)
 	if err != nil {
@@ -1193,14 +1222,30 @@ func oneOffRequestFromFlags(c pqDepositConfig, lock oneOffLock, lockIdxs []int) 
 
 	for _, i := range lockIdxs {
 		v := lock.Validators[i]
-		sweep := c.SweepETH
-		e := oneOffEntry{
-			MessageType: regKindRegistration, XMSSPubkey: v.XMSSPubKey, VRFRoot: v.VRFRoot,
-			Leaf: dvlayout.PoPLeaf, BLSPubkey: c.blsByIdx[i], SweepThreshold: &sweep,
-		}
 
-		if e.BLSPubkey == "" {
-			return oneOffRequest{}, errors.New("validator has no BLS key to register", z.Int("index", i))
+		var e oneOffEntry
+
+		if c.isDeposit() {
+			exec, err := lockExecutionAddress(lock, i)
+			if err != nil {
+				return oneOffRequest{}, err
+			}
+
+			maxEB := c.MaxEBETH * pqreg.GweiPerETH
+			e = oneOffEntry{
+				MessageType: regKindDeposit, XMSSPubkey: v.XMSSPubKey, VRFRoot: v.VRFRoot,
+				Leaf: pqreg.DepositLeaf, ExecutionAddress: hx(exec[:]), MaxEffectiveBalance: &maxEB,
+			}
+		} else {
+			sweep := c.SweepETH
+			e = oneOffEntry{
+				MessageType: regKindRegistration, XMSSPubkey: v.XMSSPubKey, VRFRoot: v.VRFRoot,
+				Leaf: dvlayout.PoPLeaf, BLSPubkey: c.blsByIdx[i], SweepThreshold: &sweep,
+			}
+
+			if e.BLSPubkey == "" {
+				return oneOffRequest{}, errors.New("validator has no BLS key to register", z.Int("index", i))
+			}
 		}
 
 		pin, err := v.Pin()
@@ -1356,6 +1401,37 @@ func checkOneOffEntry(e oneOffEntry, lock oneOffLock, needRho bool) (oneOffItem,
 		if err != nil {
 			return oneOffItem{}, err
 		}
+	case regKindDeposit:
+		if e.Leaf != pqreg.DepositLeaf {
+			return oneOffItem{}, errors.New("a deposit proof of possession signs at leaf 1 only", z.U64("leaf", uint64(e.Leaf)))
+		}
+
+		// The execution address is the lock's withdrawal address: a binding to another burns the sign-once leaf.
+		exec, err := lockExecutionAddress(lock, it.LockIdx)
+		if err != nil {
+			return oneOffItem{}, err
+		}
+
+		if !hexEqual(e.ExecutionAddress, hx(exec[:])) {
+			return oneOffItem{}, errors.New("request execution address differs from the lock's withdrawal address", z.Str("execution_address", e.ExecutionAddress))
+		}
+
+		if e.MaxEffectiveBalance == nil {
+			return oneOffItem{}, errors.New("deposit without max_effective_balance")
+		}
+
+		if err := checkMaxEffectiveBalance(*e.MaxEffectiveBalance); err != nil {
+			return oneOffItem{}, err
+		}
+
+		it.Exec, it.MaxEB = exec, *e.MaxEffectiveBalance
+
+		it.Msg, err = pqreg.DepositMessage(lock.ChainID, pqreg.DepositConfig{
+			XMSSPubkey: it.XMSS, VRFRoot: it.VRF, ExecutionAddress: it.Exec, MaxEffectiveBalance: it.MaxEB,
+		})
+		if err != nil {
+			return oneOffItem{}, err
+		}
 	default:
 		return oneOffItem{}, errors.New("unknown message_type", z.Str("message_type", e.MessageType))
 	}
@@ -1442,10 +1518,14 @@ func encodeOneOffRequest(req oneOffRequest, items []oneOffItem) oneOffRequest {
 			Quorums:     it.Quorums,
 		}
 
-		sweep := it.Sweep
-		e.SweepThreshold = &sweep
-
-		e.BLSPubkey = hx(it.BLS[:])
+		if it.Kind == regKindDeposit {
+			maxEB := it.MaxEB
+			e.ExecutionAddress, e.MaxEffectiveBalance = hx(it.Exec[:]), &maxEB
+		} else {
+			sweep := it.Sweep
+			e.SweepThreshold = &sweep
+			e.BLSPubkey = hx(it.BLS[:])
+		}
 
 		if it.HasRho {
 			e.Rho = hx(it.Rho[:])
@@ -1473,8 +1553,39 @@ func oneOffRequestHash(req oneOffRequest) string {
 	return hx(sum[:])
 }
 
-func oneOffDutyCode(string) pqdv.DutyCode {
+func oneOffDutyCode(kind string) pqdv.DutyCode {
+	if kind == regKindDeposit {
+		return pqdv.DutyDeposit
+	}
+
 	return pqdv.DutyProofOfPossession
+}
+
+// lockExecutionAddress returns the withdrawal address of the lock validator, the execution address its deposit binds.
+func lockExecutionAddress(lock oneOffLock, idx int) ([20]byte, error) {
+	var addr [20]byte
+
+	addrs := lock.Definition.ValidatorAddresses
+	if idx >= len(addrs) {
+		return addr, errors.New("the lock has no withdrawal address of the validator", z.Int("index", idx))
+	}
+
+	if err := setHex(addr[:], addrs[idx].WithdrawalAddress); err != nil || addr == [20]byte{} {
+		return addr, errors.New("the lock's withdrawal address of the validator is not an address", z.Int("index", idx))
+	}
+
+	return addr, nil
+}
+
+// checkMaxEffectiveBalance returns an error unless gwei is whole ETH from MIN_ACTIVATION_BALANCE (32 ETH) to
+// MAX_EFFECTIVE_BALANCE_IZAR (8,192 ETH). Izar's get_validator_from_deposit floors any value to whole ETH and turns
+// one outside that range into 8,192 ETH, so such a value would sign a binding that means something else.
+func checkMaxEffectiveBalance(gwei uint64) error {
+	if gwei%pqreg.GweiPerETH != 0 || gwei < 32*pqreg.GweiPerETH || gwei > 8192*pqreg.GweiPerETH {
+		return errors.New("max effective balance must be whole ETH from 32 to 8192", z.U64("gwei", gwei))
+	}
+
+	return nil
 }
 
 // localQuorums returns the quorums of the key's operators whose shares are all local, in the canonical order.

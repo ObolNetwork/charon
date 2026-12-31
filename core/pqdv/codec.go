@@ -33,11 +33,11 @@ type DutyCode uint8
 const DutyAttestation DutyCode = 1
 
 // The codes of the one-offs, signed outside the VC path at their fixed leaves (flow spec §4.0, §6.6). They have no QBFT
-// rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). The flow spec reserves 7 and 8;
-// 9 for the proof of possession is provisional. Nothing signs 7 or 8.
+// rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). 8 is the EIP-8394 deposit proof of
+// possession at leaf 1 and 9 the EIP-8483 proof of possession at leaf 0, both provisional. Nothing signs 7.
 const (
 	DutyExit              DutyCode = 7
-	DutyPreregistration   DutyCode = 8
+	DutyDeposit           DutyCode = 8
 	DutyProofOfPossession DutyCode = 9
 )
 

@@ -199,6 +199,9 @@ type Pin struct {
 	CacheSHA256 [32]byte
 	// CacheRoot is the SSZ hash_tree_root of the cache, which every node signed in the lock.
 	CacheRoot [32]byte
+	// ChainID is the chain the lock is for: an open refuses a keystore whose chain_id differs, or whose role is not 0 (a
+	// validator), before it decrypts anything (ERC-8519, loading step 2).
+	ChainID   uint32
 	Threshold int
 	Operators int
 	Ranges    []dvlayout.Range

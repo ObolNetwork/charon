@@ -13,10 +13,13 @@ package pqdv
 import "C"
 
 import (
+	"encoding/json"
+	"os"
 	"runtime"
 	"unsafe"
 
 	"github.com/obolnetwork/charon/app/errors"
+	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
@@ -110,6 +113,10 @@ func OpenProvedSigner(keystore string, password []byte, records string, mode Ope
 func openSigner(keystore string, password []byte, cache *string, records string, mode OpenMode, pin Pin) (*Signer, error) {
 	if len(pin.Ranges) == 0 {
 		return nil, errors.New("pin without ranges")
+	}
+
+	if err := checkKeystoreChain(keystore, pin.ChainID); err != nil {
+		return nil, err
 	}
 
 	var cmode C.uint32_t
@@ -708,4 +715,37 @@ func cquorum(quorum []int) []C.uint32_t {
 
 func cbuf(buf []byte) *C.char {
 	return (*C.char)(unsafe.Pointer(&buf[0]))
+}
+
+// checkKeystoreChain refuses a keystore for another chain than the pin's, or with a role other than a validator's
+// (ERC-8519, loading step 2). tlxmss checks only that chain_id is in range and role is 0; the open then verifies the
+// keystore checksum, which covers both fields, so a keystore edited to pass here fails as a wrong password does.
+func checkKeystoreChain(keystore string, want uint32) error {
+	if want == 0 {
+		return errors.New("pin without a chain id")
+	}
+
+	b, err := os.ReadFile(keystore)
+	if err != nil {
+		return errors.Wrap(err, "read keystore")
+	}
+
+	var fields struct {
+		ChainID *uint64 `json:"chain_id"`
+		Role    *uint64 `json:"role"`
+	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return errors.Wrap(err, "parse keystore")
+	}
+
+	switch {
+	case fields.ChainID == nil:
+		return errors.New("keystore without a chain_id")
+	case *fields.ChainID != uint64(want):
+		return errors.New("keystore is for another chain", z.U64("keystore_chain_id", *fields.ChainID), z.U64("chain_id", uint64(want)))
+	case fields.Role == nil || *fields.Role != 0:
+		return errors.New("keystore role is not a validator's")
+	}
+
+	return nil
 }

@@ -190,6 +190,10 @@ func RunCheck(ctx context.Context, conf CheckConfig, w io.Writer) (err error) {
 		return err
 	}
 
+	if _, err := KeyChainID(def); err != nil {
+		return err
+	}
+
 	numVals := def.NumValidators
 
 	// The planned keys of the definition: their leaves set the ceremony's size.

@@ -47,6 +47,9 @@ const (
 const (
 	regKindRegistration  = "registration"
 	regKindConsolidation = "consolidation"
+	// regKindDeposit is the EIP-8394 deposit proof of possession of a new validator at leaf 1 (charon create deposit),
+	// as ethereum/EIPs#12968 revises it and consensus-specs #6117 puts it in Izar.
+	regKindDeposit = "deposit"
 )
 
 type testRegistrationConfig struct {
@@ -149,6 +152,9 @@ type regRequest struct {
 
 	// AmountGwei is the amount of an Izar deposit.
 	AmountGwei uint64
+	// ExecutionAddress and MaxEffectiveBalance (gwei) are what an EIP-8394 deposit proof binds.
+	ExecutionAddress    [20]byte
+	MaxEffectiveBalance uint64
 
 	ChainID     *big.Int
 	NetworkName string
@@ -1251,7 +1257,7 @@ func prepareRequest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 	}
 
 	if r.Signature == nil && cfg.SignPoP && r.Kind == regKindRegistration {
-		sig, err := signOneOff(r.Keystores, pqreg.PoPLeaf, r.Message, cfg.ProvisionRecords)
+		sig, err := signOneOff(r.Keystores, r.ChainID.Uint64(), pqreg.PoPLeaf, r.Message, cfg.ProvisionRecords)
 		if err != nil {
 			r.signErr = errors.Wrap(err, "sign proof of possession")
 			return
@@ -1869,14 +1875,17 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 	var (
 		regs, cons []regEntry
 		izars      []izarDepositEntry
+		deps       []depositEntry
 	)
 
 	for _, r := range reqs {
-		if r.Calldata == nil || r.failed {
+		if r.failed || (r.Calldata == nil && r.Kind != regKindDeposit) {
 			continue
 		}
 
 		switch r.Kind {
+		case regKindDeposit:
+			deps = append(deps, depositEntryOf(r))
 		case regKindIzarDeposit:
 			izars = append(izars, izarEntryOf(r))
 		case regKindRegistration:
@@ -1896,6 +1905,7 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 	}{
 		{"pq_registrations", "pq_registration_data", append(regs, cons...), len(regs) + len(cons)},
 		{"deposits", "deposit_data", izars, len(izars)},
+		{"deposits", "deposit_data", deps, len(deps)},
 	} {
 		if f.n == 0 {
 			continue
@@ -2137,4 +2147,37 @@ func isZeroBytes(b []byte) bool {
 func weiString(wei *big.Int) string {
 	f, _ := new(big.Float).Quo(new(big.Float).SetInt(wei), big.NewFloat(1e18)).Float64()
 	return strconv.FormatFloat(f, 'f', -1, 64) + " ETH"
+}
+
+// depositEntry is an entry of deposits/deposit_data-<timestamp>.json for an EIP-8394 deposit proof of possession
+// (charon create deposit): the binding, its message and the 2,264-byte leanXMSS signature at leaf 1. It has no calldata
+// yet: the deposit contract is not fixed. The amount is not signed and goes into the deposit only.
+type depositEntry struct {
+	XMSSPubkey          string `json:"xmss_pubkey"`
+	VRFRoot             string `json:"vrf_root"`
+	ExecutionAddress    string `json:"execution_address"`
+	MaxEffectiveBalance uint64 `json:"max_effective_balance"`
+	ChainID             uint64 `json:"chain_id"`
+	NetworkName         string `json:"network_name"`
+	Leaf                uint32 `json:"leaf"`
+	Message             string `json:"message"`
+	Signature           string `json:"signature"`
+	ValidatorIndex      string `json:"lock_validator_index,omitempty"`
+	CharonVersion       string `json:"charon_version,omitempty"`
+}
+
+func depositEntryOf(r *regRequest) depositEntry {
+	return depositEntry{
+		XMSSPubkey:          hx(r.XMSSPubkey[:]),
+		VRFRoot:             hx(r.VRFRoot[:]),
+		ExecutionAddress:    hx(r.ExecutionAddress[:]),
+		MaxEffectiveBalance: r.MaxEffectiveBalance,
+		ChainID:             r.ChainID.Uint64(),
+		NetworkName:         r.NetworkName,
+		Leaf:                pqreg.DepositLeaf,
+		Message:             hx(r.Message[:]),
+		Signature:           hx(r.Signature),
+		ValidatorIndex:      r.LockIdx,
+		CharonVersion:       version.Version.String(),
+	}
 }

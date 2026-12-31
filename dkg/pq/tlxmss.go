@@ -308,7 +308,7 @@ func (tlxmssEngine) Export(params exportParams) ([pqdv.PublicKeySize]byte, error
 		defer C.free(unsafe.Pointer(layout))
 	}
 
-	code := C.tlxmss_dkg_export_layout(strs[0], password, passwordLen, kdf, kdfParam, layout, strs[1], strs[2],
+	code := C.tlxmss_dkg_export_layout(strs[0], password, passwordLen, kdf, kdfParam, C.uint32_t(params.ChainID), layout, strs[1], strs[2],
 		(*C.uint8_t)(&pubkey[0]), nil, cbuf(buf), errLen)
 	if code != C.TLXMSS_OK {
 		return pubkey, ffiError(code, buf)
@@ -462,6 +462,7 @@ func deal(spec dealSpec, dirs []string, passwords [][]byte) (dealResult, error) 
 		cspec.vrf_last_slot = C.uint32_t(spec.VRFSlots - 1)
 	}
 
+	cspec.chain_id = C.uint32_t(spec.ChainID)
 	cspec.kdf = C.TLXMSS_KDF_SCRYPT
 	if spec.FastKDF {
 		cspec.kdf, cspec.kdf_param = C.TLXMSS_KDF_PBKDF2, 1000

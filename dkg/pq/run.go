@@ -86,7 +86,13 @@ func Run(ctx context.Context, conf Config) (err error) {
 		return err
 	}
 
-	conf.layout, conf.ranges, conf.vrfSlots = layout.Name, ranges, vrfSlots
+	chainID, err := KeyChainID(def)
+	if err != nil {
+		failuresCounter.WithLabelValues(reasonConfig).Inc()
+		return err
+	}
+
+	conf.layout, conf.ranges, conf.vrfSlots, conf.chainID = layout.Name, ranges, vrfSlots, chainID
 
 	n := len(def.Operators)
 	t := def.Threshold
@@ -621,6 +627,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		Keystore:   keystore,
 		Cache:      cache,
 		Layout:     conf.layout,
+		ChainID:    conf.chainID,
 		FastKDF:    conf.TestConfig.FastKDF,
 	})
 	if err != nil {
@@ -672,6 +679,7 @@ func exportValidator(eng engine, conf Config, res ceremonyResult, dir, shareDir 
 		XMSSPubKey:  "0x" + hex.EncodeToString(res.PublicKey[:]),
 		VRFRoot:     "0x" + hex.EncodeToString(vrfRoot[:]),
 		VRFSlots:    conf.vrfSlots,
+		ChainID:     conf.chainID,
 		Leaves:      conf.ranges,
 		Layout:      conf.layout,
 		CacheSHA256: "0x" + hex.EncodeToString(cacheSum[:]),

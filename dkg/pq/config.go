@@ -62,6 +62,8 @@ type Config struct {
 	ranges []dvlayout.Range
 	// vrfSlots is the size of the keys' VRF trees, from slot 0 (VRFSlots).
 	vrfSlots uint32
+	// chainID is the keystores' chain_id, from the definition's network (KeyChainID).
+	chainID uint32
 }
 
 // TestConfig holds test-only overrides.
@@ -79,6 +81,24 @@ type TestConfig struct {
 	// engine overrides the tlxmss engine.
 	engine engine
 }
+
+// KeyChainID returns the chain_id of the definition's keystores: its network's chain id, which every keystore names and
+// every load checks against the lock (ERC-8519).
+func KeyChainID(def cluster.Definition) (uint32, error) {
+	id, err := eth2util.ForkVersionToChainID(def.ForkVersion)
+	if err != nil {
+		return 0, err
+	}
+
+	if id < 1 || id > maxChainID {
+		return 0, errors.New("the network's chain id is outside the keystore range 1 to 2^31-1", z.U64("chain_id", id))
+	}
+
+	return uint32(id), nil
+}
+
+// maxChainID is the largest keystore chain_id of ERC-8519, 2^31-1.
+const maxChainID = 1<<31 - 1
 
 // KeyPlan returns the leaf layout and the leaf ranges of a v2 definition's keys on its network. The attestation window
 // covers the definition's lifetime from the key's start, max(Izar fork epoch, epoch of the definition timestamp), and

@@ -5,6 +5,7 @@
 package cmd
 
 import (
+	"math"
 	"os"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -15,8 +16,9 @@ import (
 // signOneOff signs msg at leaf with the first threshold of the given key shares of one key, all in this process (the
 // flow spec's mode A, for a cold machine or a test cluster). Each share opens its own leaf records, whose leaf guard
 // refuses a different message at a leaf that already signed one: RESUME when its records dir holds records. A share without records is refused unless provision is set, for a key that has never signed: fresh records do not
-// know an earlier message at leaf 0. The signature is verified before it is returned.
-func signOneOff(shares []regKeystore, leaf uint32, msg [pqdv.RootSize]byte, provision bool) ([]byte, error) {
+// know an earlier message at leaf 0. Each keystore must be for chainID, the chain the message signs for. The signature
+// is verified before it is returned.
+func signOneOff(shares []regKeystore, chainID uint64, leaf uint32, msg [pqdv.RootSize]byte, provision bool) ([]byte, error) {
 	if len(shares) == 0 {
 		return nil, errors.New("no key shares")
 	}
@@ -56,7 +58,19 @@ func signOneOff(shares []regKeystore, leaf uint32, msg [pqdv.RootSize]byte, prov
 			mode = pqdv.OpenProvision
 		}
 
-		s, err := pqdv.OpenSigner(ks.Path, ks.Password, ks.Cache, ks.Records, mode, ks.Pin)
+		pin := ks.Pin
+		if pin.ChainID == 0 { // A keystore without a lock: the chain the message signs for.
+			if chainID == 0 || chainID > math.MaxInt32 {
+				return nil, errors.New("chain id outside the keystore range 1 to 2^31-1", z.U64("chain_id", chainID))
+			}
+
+			pin.ChainID = uint32(chainID)
+		} else if uint64(pin.ChainID) != chainID {
+			return nil, errors.New("the lock's chain differs from the chain the message signs for",
+				z.U64("lock_chain_id", uint64(pin.ChainID)), z.U64("chain_id", chainID))
+		}
+
+		s, err := pqdv.OpenSigner(ks.Path, ks.Password, ks.Cache, ks.Records, mode, pin)
 		if err != nil {
 			return nil, errors.Wrap(err, "open key share", z.Str("keystore", ks.Path))
 		}

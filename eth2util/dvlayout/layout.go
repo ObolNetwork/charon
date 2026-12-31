@@ -16,7 +16,8 @@
 // epoch's leaf only when it is selected to attest: promotions and demotions need nothing else.
 //
 // The one-off region (0 to OneOffEnd − 1) is reserved: leaf 0 is the EIP-8483 proof of possession, a canonical
-// message, so a re-sign is idempotent and the leaf guard refuses another. The other one-off leaves have no signer.
+// message, so a re-sign is idempotent and the leaf guard refuses another; leaf 1 is the EIP-8394 deposit proof of
+// possession (pqregistration.DepositLeaf), signed once. The other one-off leaves have no signer.
 //
 // A leaf guard keeps one record per partition of the key's leaves (Partitions): the ranges split at the regions above,
 // whatever the canonical form merges.

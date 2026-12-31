@@ -21,6 +21,7 @@ import (
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/dkg/pq"
+	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
 // newDealtFixture deals one 3-of-4 leanXMSS key with its VRF tree as charon create cluster --dealer does: every
@@ -494,4 +495,81 @@ func TestOneOffBundlesAnyOrderPQ(t *testing.T) {
 	for _, c := range check.Entries[0].Checks {
 		require.Equal(t, string(testVerdictOk), c.Verdict, c.Name)
 	}
+}
+
+// TestCreateDepositLocal signs the EIP-8394 deposit proof at leaf 1 with local shares: it verifies over the deposit
+// message of the lock's binding, signing the same binding again gives the same file, another binding is refused, and
+// the registration at leaf 0 still signs.
+func TestCreateDepositLocal(t *testing.T) {
+	f := newDealtFixture(t)
+	lock := f.lock(t)
+
+	deposit := func(maxEB uint64) (pqDepositConfig, error) {
+		cfg := f.localConfig(t, 0, 1, 2)
+		cfg.Message, cfg.MaxEBETH = regKindDeposit, maxEB
+
+		return cfg, runOneOffLocal(t.Context(), cfg)
+	}
+
+	cfg, err := deposit(2048)
+	require.NoError(t, err)
+
+	first := readOneOffOutput(t, cfg.OutputDir, "deposits")
+
+	var entries []depositEntry
+	require.NoError(t, json.Unmarshal(first, &entries))
+	require.Len(t, entries, 1)
+
+	e := entries[0]
+	require.Equal(t, f.keys[0], e.XMSSPubkey)
+	require.Equal(t, lock.Validators[0].VRFRoot, e.VRFRoot)
+	require.EqualValues(t, 1, e.Leaf)
+	require.Equal(t, lock.ChainID, e.ChainID)
+	require.Equal(t, uint64(2048*pqreg.GweiPerETH), e.MaxEffectiveBalance)
+
+	exec, err := lockExecutionAddress(lock, 0)
+	require.NoError(t, err)
+	require.Equal(t, hx(exec[:]), e.ExecutionAddress)
+
+	var conf pqreg.DepositConfig
+	require.NoError(t, setHex(conf.XMSSPubkey[:], e.XMSSPubkey))
+	require.NoError(t, setHex(conf.VRFRoot[:], e.VRFRoot))
+	conf.ExecutionAddress, conf.MaxEffectiveBalance = exec, e.MaxEffectiveBalance
+
+	msg, err := pqreg.DepositMessage(lock.ChainID, conf)
+	require.NoError(t, err)
+	require.Equal(t, hx(msg[:]), e.Message)
+
+	sig, err := decodeHex(e.Signature)
+	require.NoError(t, err)
+	require.Len(t, sig, pqreg.SignatureSize)
+
+	leaf, err := pqreg.LeafIndex(sig)
+	require.NoError(t, err)
+	require.EqualValues(t, pqreg.DepositLeaf, leaf)
+	require.True(t, pqdv.Verify(conf.XMSSPubkey, msg, sig))
+
+	// The same binding again: the same proof.
+	again, err := deposit(2048)
+	require.NoError(t, err)
+	require.Equal(t, first, readOneOffOutput(t, again.OutputDir, "deposits"))
+
+	// Another binding at leaf 1 is refused before anything signs.
+	other, err := deposit(32)
+	require.ErrorContains(t, err, "already signed another message at this one-off leaf")
+	require.Equal(t, codeBindingConflict, errorCode(err))
+	requireNoOutput(t, other.OutputDir)
+
+	// The registration at leaf 0 is unaffected.
+	reg := f.localConfig(t, 0, 1, 2)
+	require.NoError(t, runCreateRegistration(t.Context(), reg))
+
+	files, err := filepath.Glob(filepath.Join(reg.OutputDir, "pq_registrations", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	checkRegistrationFile(t, files[0])
+
+	// A maximum effective balance outside 32 to 8192 ETH never builds a request.
+	_, err = deposit(16384)
+	require.ErrorContains(t, err, "max effective balance")
 }

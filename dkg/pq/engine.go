@@ -78,7 +78,9 @@ type exportParams struct {
 	Keystore string
 	Cache    string
 	// Layout is the keystore's `layout`, the leaf layout of the key (orbit-v0); empty for none.
-	Layout  string
+	Layout string
+	// ChainID is the keystore's chain_id, 1 to 2^31-1.
+	ChainID uint32
 	FastKDF bool
 }
 

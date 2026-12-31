@@ -440,3 +440,13 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       afterwards, carrying its shares. Releasing shares for a decided value is no weaker than releasing them on a
       prepared certificate.
     - **Status:** the change is in the consensus rules, so it waits for a decision. The miss costs liveness only.
+38. **Keystores name their chain; the deposit proof is back at leaf 1** (12-31, tlxmss `checksum-and-deposit-pop`).
+    - **Checksum and chain:** the threshold keystore's checksum now covers every clear field (ERC-8519 style), with new
+      `chain_id` and `role` fields. charon passes the lock network's chain id to the export and the dealer, refuses a
+      network whose chain id is outside 1 to 2³¹−1 before a ceremony, and checks `chain_id` and `role` against the
+      pin at every signer open. tlxmss checks only the range; the comparison with the lock is charon's.
+    - **Deposit proof:** consensus-specs #6117 signs Izar deposits again. `charon create deposit` signs the EIP-8394
+      message (ethereum/EIPs#12968 at 1917feab) at leaf 1, binding the lock's withdrawal address and a required
+      `--max-effective-balance`. It signs with local shares only, since the key ceremony precomputes round 1 for leaf
+      0 alone. The file has no calldata until the contract is fixed. A draft: a change to the message burns leaf 1 of
+      any key that signed the old one.

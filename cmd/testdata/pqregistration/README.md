@@ -2,7 +2,8 @@
 
 - `keystore-{0..3}-pbkdf2.json`, `cache.ssz`, `password.txt`: the 3-of-4 key of the tlxmss threshold keystore ERC
   vectors (tlxmss `leanvm-latest`, leanVM bindings-v0.26.0, `vectors/erc/3-of-4`), dealt from fixed seeds, with a VRF
-  root. Cheap KDF: test only.
+  root. Cheap KDF: test only. tlxmss `checksum-and-deposit-pop` (de94d56) writes these vectors for chain 1; the files
+  here are the same shares and ciphertext with `chain_id` 31337, the checksum resealed, for the registration's chain.
 - `vector.json`: the registration that `TestRegistrationSignPoP` (pq build tag) signs with operators 0, 1 and 2 at
   leaf 0 for chain id 31337 and the BLS key of ethstaker-deposit-cli's tests. Regenerate with
   `CGO_LDFLAGS=-L<tlxmss>/target/release go test -tags pq ./cmd -run TestRegistrationSignPoP -update`.

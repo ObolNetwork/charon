@@ -66,7 +66,7 @@ func TestNetworkForT(t *testing.T, anchor uint64) []byte {
 		testNetworks[anchor] = true
 		izar := anchor
 		eth2util.AddTestNetwork(eth2util.Network{
-			ChainID: 0x9b9b0000 + anchor, Name: fmt.Sprintf("leanxmss-test-%d", anchor), GenesisForkVersionHex: fmt.Sprintf("%#x", fork),
+			ChainID: 0x1b9b0000 + anchor, Name: fmt.Sprintf("leanxmss-test-%d", anchor), GenesisForkVersionHex: fmt.Sprintf("%#x", fork),
 			GenesisTimestamp: testGenesis.Unix(), SlotDuration: 12, PQForkEpoch: &izar,
 		})
 	}

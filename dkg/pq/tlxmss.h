@@ -232,8 +232,8 @@ int tlxmss_signer_export_8559(const TlxmssSigner *signer, const uint8_t genesis_
 /* The import is a union with the records: every partition that is not exhausted becomes TLXMSS_GUARD_PENDING, durably
  * (recovery level 1, as TLXMSS_OPEN_RECOVER), until tlxmss_signer_raise_floor installs its fence. A duty partition gets
  * its floor past the highest imported leaf in it; the one-off region gets exactly the imported leaves marked used, so
- * leaves 0 and 2 leave the preregistration at leaf 1 open; no leaf is reopened. It sets level 1 whatever the open mode, so open
- * existing records with TLXMSS_OPEN_RESUME: an open with TLXMSS_OPEN_RECOVER already marks them pending, even when
+ * leaves 0 and 2 leave the deposit proof at leaf 1 open; no leaf is reopened. It sets level 1 whatever the open mode, so
+ * open existing records with TLXMSS_OPEN_RESUME: an open with TLXMSS_OPEN_RECOVER already marks them pending, even when
  * the file is then refused. TLXMSS_INVALID for a file that does not parse; TLXMSS_REFUSED for another
  * interchange_format_version, genesis_validators_root, or a file with no item of the key (nothing changes then). `*blocks` and `*attestations`, if not NULL, get the counts of the key's signed_blocks and
  * signed_attestations, which the records do not hold: import them into the validator client's slashing protection. */
@@ -280,10 +280,11 @@ int tlxmss_round1_share(const TlxmssSigner *signer, uint32_t leaf, const uint32_
 int tlxmss_combine_round1(const TlxmssSigner *signer, uint32_t leaf, const uint32_t *quorum, size_t quorum_len,
                           const uint8_t *shares, uint8_t rho[TLXMSS_VALUE_SIZE], char *err, size_t err_len);
 
-/* The one-offs of a layout key sign at fixed leaves: 0 the EIP-8483 proof of possession, 1 the EIP-8205
- * preregistration (signed once: the guard refuses another root), 2 the exit. For a key whose keystore names a layout,
- * a spare one-off leaf (3 up to the end of the one-off region) is TLXMSS_REFUSED: a re-bind of the preregistration
- * there needs the explicit flag of Signer::one_off_shares, which this ABI does not expose yet. */
+/* The one-offs of a layout key sign at fixed leaves: 0 the EIP-8483 proof of possession, 1 the EIP-8394 deposit proof
+ * of possession (signed once: the guard refuses another root; the message is in src/deposit.rs), 2 the exit. For a key
+ * whose keystore names a layout, a spare one-off leaf (3 up to the end of the one-off region) is TLXMSS_REFUSED: a
+ * re-bind of the deposit proof there needs the explicit flag of Signer::one_off_shares, which this ABI does not expose
+ * yet. */
 int tlxmss_round2_shares(const TlxmssSigner *signer, uint32_t leaf, const uint8_t root[TLXMSS_MESSAGE_SIZE],
                          const uint32_t *quorum, size_t quorum_len, const uint8_t rho[TLXMSS_VALUE_SIZE], uint8_t *share,
                          size_t share_cap, size_t *share_len, char *err, size_t err_len);
@@ -481,19 +482,22 @@ int tlxmss_dkg_stats(const TlxmssDkg *dkg, TlxmssDkgStats *stats, char *err, siz
 /* Stops the ceremony if it runs and frees the handle. A null handle is fine. */
 void tlxmss_dkg_free(TlxmssDkg *dkg);
 
-/* Writes the keystore (scheme "leanxmss-threshold-prawns-v0") and the public cache of the key share in the staging directory `dir`, as
- * `tlxmss export`. The 40-byte public key goes to `public_key` if it is not null. The folders of `keystore` and `cache`
- * must be apart from `dir` (TLXMSS_INVALID otherwise). The password is a byte buffer, as for tlxmss_signer_open. */
+/* Writes the keystore (scheme "leanxmss-threshold-prawns-v0") and the public cache of the key share in the staging
+ * directory `dir`, as `tlxmss export`, for the chain `chain_id`: the keystore's chain_id, 1 <= chain_id < 2^31
+ * (TLXMSS_INVALID otherwise), under the keystore's checksum with the other clear fields. The 40-byte public key goes to
+ * `public_key` if it is not null. The folders of `keystore` and `cache` must be apart from `dir` (TLXMSS_INVALID
+ * otherwise). The password is a byte buffer, as for tlxmss_signer_open. */
 int tlxmss_dkg_export(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf, uint32_t kdf_param,
-                      const char *keystore, const char *cache, uint8_t *public_key, char *err, size_t err_len);
+                      uint32_t chain_id, const char *keystore, const char *cache, uint8_t *public_key, char *err,
+                      size_t err_len);
 
 /* As tlxmss_dkg_export, with `layout` (a C string, or null for none) as the keystore's `layout`: the name and version
  * of the leaf layout the key was made for, such as "gasper-v0". The cache's SSZ hash_tree_root, which the keystore
  * carries as cache.hash_tree_root, goes to `cache_root` if it is not null: computed in the pass that wrote the cache
  * and its SHA-256. */
 int tlxmss_dkg_export_layout(const char *dir, const uint8_t *password, size_t password_len, uint32_t kdf,
-                             uint32_t kdf_param, const char *layout, const char *keystore, const char *cache,
-                             uint8_t *public_key, uint8_t *cache_root, char *err, size_t err_len);
+                             uint32_t kdf_param, uint32_t chain_id, const char *layout, const char *keystore,
+                             const char *cache, uint8_t *public_key, uint8_t *cache_root, char *err, size_t err_len);
 
 /* Wipes the staging directory after tlxmss_dkg_free: each file of the key share is overwritten with zeros, synced and
  * removed, and the directory is left empty and synced. TLXMSS_OK once all is wiped, or if the directory does not
@@ -526,6 +530,7 @@ typedef struct TlxmssDealSpec {
     uint32_t vrf_last_slot;
     uint32_t kdf;              /* TLXMSS_KDF_*, with kdf_param (0 for the default) */
     uint32_t kdf_param;
+    uint32_t chain_id;         /* the keystores' chain_id, 1 <= chain_id < 2^31 */
 } TlxmssDealSpec;
 
 typedef struct TlxmssDealResult {

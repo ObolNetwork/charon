@@ -249,14 +249,19 @@ followed:
 - **No EIP-8205 preregistrations** (#6056) and **no voluntary exits** (#6069): a validator exits with a full-exit EL
   withdrawal request from its execution address, which needs no validator signature. The Izar validator record keeps
   an `execution_address` and a `max_effective_balance`, not withdrawal credentials.
-- **Izar deposits are unsigned.** The deposit's 48 B `pubkey` is `0x00×8 ‖ XMSS key`, its 96 B `signature` field holds
+- **Izar deposits were unsigned at v1.7.3** (#6117 signs them again, below). The deposit's 48 B `pubkey` is `0x00×8 ‖ XMSS key`, its 96 B `signature` field holds
   the VRF root and 56 zero bytes, and the CL checks no signature. The last 20 bytes of the withdrawal credentials
   become the execution address; bytes 1 and 2 can set the sweep threshold in whole ETH, little-endian (below 32 or
   above 8,192 it is 8,192). A `0x00` prefix creates no validator, and a deposit to a key already in the registry tops
   it up. Beacon APIs may show the key as 40 B or as the padded 48 B; tooling accepts both.
-- **Only leaf 0 of the one-off region signs.** Izar deposits are unsigned and exits need no validator signature, so
-  charon dropped its EIP-8394 deposit binding (leaf 1) and exit (leaf 2) tooling (design log 32). The region stays
-  reserved, and tlxmss still precomputes its round 1. Leaf 0, the EIP-8483 proof of possession, stays live.
+- **Signed deposits are coming back** (consensus-specs #6117 on master, after v1.7.4): EIP-8394 deposits carry a
+  proof of possession over the chain id and the configuration (key, VRF root, execution address, maximum effective
+  balance), as ethereum/EIPs#12968 revises it. `charon create deposit` signs it once at leaf 1 with local shares and
+  writes `deposits/deposit_data-<timestamp>.json` with no calldata, since the contract isn't fixed (design log 38).
+  Leaf 0 is the EIP-8483 proof of possession; leaf 2 (the exit) signs nothing.
+- **Keystores name their chain.** A keystore carries `chain_id` and `role` under its checksum (ERC-8519). The key
+  ceremony and the dealer write the lock network's chain id, and every signer open refuses a keystore for another
+  chain than the lock's.
 - **Unsigned deposits bring back front-running and reorg risk.** With no signature and no preregistration, nothing
   binds a key to its withdrawal credentials before the first deposit lands. Anyone who sees a deposit for a key in the
   mempool can send a cheaper one with their own credentials first, and the victim's deposit then tops up the
@@ -341,8 +346,9 @@ in `slashing_protection`) and the DV profile in
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual. Build tlxmss from `main` (edc54be or later, which has the dry run that `charon alpha test registration
---groups keygen` uses); its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`.
+behaves as usual. Build tlxmss from branch `checksum-and-deposit-pop` (de94d56: keystore `chain_id` and the deposit proof at leaf 1)
+until it merges to `main`; its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`. An older library links but takes
+the export arguments in another order, so rebuild it.
 
 ```sh
 export TLXMSS_LIB_DIR=/path/to/tlxmss/target/release

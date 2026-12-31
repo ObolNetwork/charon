@@ -45,6 +45,8 @@ type LockValidator struct {
 	XMSSPubKey  string
 	VRFRoot     string
 	VRFSlots    uint32
+	// ChainID is the keystores' chain_id: the lock network's chain id (KeyChainID).
+	ChainID     uint32
 	Leaves      []LeafRange
 	Layout      string
 	Role        dvlayout.Role
@@ -113,6 +115,11 @@ func lockView(cl cluster.Lock) (Lock, error) {
 		return Lock{}, err
 	}
 
+	chainID, err := KeyChainID(def)
+	if err != nil {
+		return Lock{}, err
+	}
+
 	var origin string
 	if def.IsDealer() {
 		origin = OriginDealer
@@ -128,6 +135,7 @@ func lockView(cl cluster.Lock) (Lock, error) {
 			XMSSPubKey:  "0x" + hex.EncodeToString(v.PubKey),
 			VRFRoot:     "0x" + hex.EncodeToString(v.VRFRoot),
 			VRFSlots:    vrfSlots,
+			ChainID:     chainID,
 			Leaves:      slices.Clone(ranges),
 			Layout:      layout.Name,
 			Role:        dvlayout.RoleCore,
@@ -355,6 +363,7 @@ func (v LockValidator) Pin() (pqdv.Pin, error) {
 		PublicKey:   [pqdv.PublicKeySize]byte(pubkey),
 		CacheSHA256: [32]byte(sum),
 		CacheRoot:   [32]byte(root),
+		ChainID:     v.ChainID,
 		Threshold:   v.Threshold,
 		Operators:   v.Operators,
 		Ranges:      slices.Clone(v.Leaves),

@@ -138,7 +138,7 @@ func testNetworkNoIzarForT(t *testing.T) []byte {
 
 	registerNoIzar.Do(func() {
 		eth2util.AddTestNetwork(eth2util.Network{
-			ChainID: 0x9b9cffff, Name: "leanxmss-test-no-izar", GenesisForkVersionHex: fmt.Sprintf("%#x", fork),
+			ChainID: 0x1b9cffff, Name: "leanxmss-test-no-izar", GenesisForkVersionHex: fmt.Sprintf("%#x", fork),
 			GenesisTimestamp: testGenesis.Unix(), SlotDuration: 12,
 		})
 	})

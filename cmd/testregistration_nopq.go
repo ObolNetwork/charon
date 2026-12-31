@@ -9,6 +9,6 @@ import (
 )
 
 // signOneOff needs tlxmss: this build has no PQ support.
-func signOneOff([]regKeystore, uint32, [pqdv.RootSize]byte, bool) ([]byte, error) {
+func signOneOff([]regKeystore, uint64, uint32, [pqdv.RootSize]byte, bool) ([]byte, error) {
 	return nil, pqdv.ErrUnsupported
 }

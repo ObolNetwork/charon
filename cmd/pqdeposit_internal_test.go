@@ -58,7 +58,8 @@ func TestOneOffRequestChecks(t *testing.T) {
 		"unknown key":     {func(r *oneOffRequest) { r.Entries[0].XMSSPubkey = "0x" + zeros(80) }, "not in the PQ lock"},
 		"vrf root":        {func(r *oneOffRequest) { r.Entries[0].VRFRoot = "0x" + zeros(80) }, "VRF root"},
 		"twice":           {func(r *oneOffRequest) { r.Entries = append(r.Entries, r.Entries[0]) }, "twice"},
-		"message type":    {func(r *oneOffRequest) { r.Entries[0].MessageType = "deposit" }, "unknown message_type"},
+		"message type":    {func(r *oneOffRequest) { r.Entries[0].MessageType = "exit" }, "unknown message_type"},
+		"deposit leaf":    {func(r *oneOffRequest) { r.Entries[0].MessageType = regKindDeposit }, "leaf 1 only"},
 		"version":         {func(r *oneOffRequest) { r.Version = "v1" }, "version"},
 		"no entries":      {func(r *oneOffRequest) { r.Entries = nil }, "without entries"},
 	} {
@@ -75,6 +76,40 @@ func TestOneOffRequestChecks(t *testing.T) {
 	cfg.SweepETH = 7
 	_, err = f.requestOf(t, cfg, lock, []int{0})
 	require.ErrorContains(t, err, "sweep threshold")
+
+	// A deposit request binds the lock's withdrawal address and checks the maximum effective balance; the cold path
+	// refuses it, since only charon create deposit (local shares) signs deposits.
+	dcfg := f.config(t, 0)
+	dcfg.Message, dcfg.MaxEBETH = regKindDeposit, 8192
+
+	dreq, err := oneOffRequestFromFlags(dcfg, lock, []int{0})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, dreq.Entries[0].Leaf)
+
+	exec, err := lockExecutionAddress(lock, 0)
+	require.NoError(t, err)
+	require.Equal(t, hx(exec[:]), dreq.Entries[0].ExecutionAddress)
+
+	other := dreq
+	other.Entries = []oneOffEntry{dreq.Entries[0]}
+	other.Entries[0].ExecutionAddress = "0x" + strings.Repeat("11", 20)
+	_, err = checkOneOffRequest(other, lock, false)
+	require.ErrorContains(t, err, "withdrawal address")
+
+	for _, gwei := range []uint64{31 * 1e9, 8193 * 1e9, 32*1e9 + 1} {
+		other.Entries[0] = dreq.Entries[0]
+		other.Entries[0].MaxEffectiveBalance = &gwei
+		_, err = checkOneOffRequest(other, lock, false)
+		require.ErrorContains(t, err, "max effective balance")
+	}
+
+	dcfg.RequestFile = filepath.Join(t.TempDir(), "request.json")
+	b, err := json.Marshal(dreq)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(dcfg.RequestFile, b, 0o600))
+
+	_, _, _, err = loadOneOffRequest(dcfg)
+	require.ErrorContains(t, err, "local shares only")
 
 	// Only the pinned leanXMSS format signs.
 	cfg = f.config(t, 0)
@@ -192,7 +227,7 @@ func TestOneOffLockNetwork(t *testing.T) {
 
 	// The testnet flags register a network that charon does not know, as the lock on it needs.
 	testnet := eth2util.Network{
-		ChainID: 0x9b9d0001, Name: "oneoff-custom", GenesisForkVersionHex: "0x9b9d0001",
+		ChainID: 0x1b9d0001, Name: "oneoff-custom", GenesisForkVersionHex: "0x9b9d0001",
 		GenesisTimestamp: 1_700_000_000, SlotDuration: 12,
 	}
 

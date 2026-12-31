@@ -56,6 +56,7 @@ func New() *cobra.Command {
 			newCreateDKGCmd(runCreateDKG),
 			newCreateEnrCmd(runCreateEnrCmd),
 			newCreateClusterCmd(runCreateCluster),
+			newCreateDepositCmd(runOneOffLocal),
 			newCreateRegistrationCmd(runCreateRegistration,
 				newPQDepositSignCmd(runPQDepositSign),
 				newPQDepositCombineCmd(runPQDepositCombine),

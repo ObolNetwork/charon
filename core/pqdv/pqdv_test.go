@@ -2049,27 +2049,49 @@ func TestPinnedImport(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, f.pin.CacheRoot, root)
 
-	// A keystore without cache.hash_tree_root does not support proofs; with the cache it still opens, checked against
-	// the pinned root.
-	var full map[string]any
-	ks, err := os.ReadFile(f.keystore)
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(ks, &full))
-	delete(full["cache"].(map[string]any), "hash_tree_root")
-	ks, err = json.Marshal(full)
-	require.NoError(t, err)
+	// The keystore checksum covers every clear field: a keystore with cache.hash_tree_root removed no longer opens.
+	edited := func(edit func(map[string]any)) string {
+		var full map[string]any
 
-	rootless := filepath.Join(t.TempDir(), "keystore.json")
-	require.NoError(t, os.WriteFile(rootless, ks, 0o600))
+		ks, err := os.ReadFile(f.keystore)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(ks, &full))
+		edit(full)
+		ks, err = json.Marshal(full)
+		require.NoError(t, err)
 
-	_, err = pqdv.OpenProvedSigner(rootless, f.password, t.TempDir(), pqdv.OpenProvision, f.pin)
-	require.ErrorContains(t, err, "does not support commitment proofs")
+		path := filepath.Join(t.TempDir(), "keystore.json")
+		require.NoError(t, os.WriteFile(path, ks, 0o600))
 
-	s, err := pqdv.OpenSigner(rootless, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, f.pin)
-	require.NoError(t, err)
-	require.False(t, s.Proved())
-	require.Equal(t, f.pin.CacheRoot, s.CacheRoot())
-	s.Close()
+		return path
+	}
+
+	rootless := edited(func(m map[string]any) { delete(m["cache"].(map[string]any), "hash_tree_root") })
+	_, err = pqdv.OpenSigner(rootless, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, f.pin)
+	require.ErrorContains(t, err, "password is wrong or the keystore is damaged")
+
+	// The keystore's chain_id must be the lock's, and its role a validator's (ERC-8519 loading, step 2).
+	otherChain := f.pin
+	otherChain.ChainID++
+	_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, otherChain)
+	require.ErrorContains(t, err, "keystore is for another chain")
+
+	_, err = pqdv.OpenProvedSigner(f.keystore, f.password, t.TempDir(), pqdv.OpenProvision, otherChain)
+	require.ErrorContains(t, err, "keystore is for another chain")
+
+	noChain := f.pin
+	noChain.ChainID = 0
+	_, err = pqdv.OpenSigner(f.keystore, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, noChain)
+	require.ErrorContains(t, err, "pin without a chain id")
+
+	// A keystore edited to name the pinned chain fails the checksum.
+	retagged := edited(func(m map[string]any) { m["chain_id"] = m["chain_id"].(float64) + 1 })
+	_, err = pqdv.OpenSigner(retagged, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, otherChain)
+	require.ErrorContains(t, err, "password is wrong or the keystore is damaged")
+
+	roleless := edited(func(m map[string]any) { m["role"] = 1 })
+	_, err = pqdv.OpenSigner(roleless, f.password, f.cache, t.TempDir(), pqdv.OpenProvision, f.pin)
+	require.ErrorContains(t, err, "role is not a validator's")
 
 	// A pinned layout must match the cluster's: its name and anchor epoch.
 	require.NoError(t, f.pin.CheckLayout(orbitLayout()))
