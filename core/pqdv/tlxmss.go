@@ -326,7 +326,7 @@ func (s *Signer) Partitions() ([]dvlayout.Range, error) {
 // key whose keystore names no layout.
 func (s *Signer) OneOffLeaves() ([]uint32, error) {
 	var (
-		leaves = make([]C.uint32_t, 256) // the largest one-off region: gasper-v0's 256 leaves
+		leaves = make([]C.uint32_t, 256) // the largest one-off region tlxmss supports
 		count  C.size_t
 		buf    = make([]byte, errLen)
 	)

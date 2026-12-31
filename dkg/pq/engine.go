@@ -77,7 +77,7 @@ type exportParams struct {
 	Password []byte
 	Keystore string
 	Cache    string
-	// Layout is the keystore's `layout`, the leaf layout of the key (gasper-v0 or orbit-v0); empty for none.
+	// Layout is the keystore's `layout`, the leaf layout of the key (orbit-v0); empty for none.
 	Layout  string
 	FastKDF bool
 }

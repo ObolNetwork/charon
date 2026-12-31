@@ -522,18 +522,14 @@ func TestRegistrationConsolidationAndWrite(t *testing.T) {
 
 // TestRegistrationKeyLeaves checks the keys that the keygen group times, and the groups.
 func TestRegistrationKeyLeaves(t *testing.T) {
-	for _, tc := range []struct {
-		layout, role string
-		lifetime     uint64
-		leaves       uint64
-	}{
-		{"orbit-v0", "core", 246544, 312_096},
-		{"gasper-v0", "", 246544, 312_336},   // #4914's 3-year gasper-v0 key: 256 + 246,544 + 4 × 16,384.
-		{"gasper-v0", "core", 12600, 16_952}, // The devnet gasper-v0 key of dkg/pq/README.md.
+	// One-off leaves (16) plus one attestation leaf per epoch of the lifetime.
+	for _, tc := range []struct{ lifetime, leaves uint64 }{
+		{246544, 246_560},
+		{12600, 12_616},
 	} {
-		leaves, err := benchKeyLeaves(tc.layout, tc.role, tc.lifetime)
+		leaves, err := benchKeyLeaves(tc.lifetime)
 		require.NoError(t, err)
-		require.Equal(t, tc.leaves, leaves, "%s %s %d", tc.layout, tc.role, tc.lifetime)
+		require.Equal(t, tc.leaves, leaves, "%d", tc.lifetime)
 	}
 
 	requests, keygen, err := registrationGroups(nil)

@@ -442,9 +442,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 	slotOffset, err := core.NewSlotOffsetFunc(ctx, bmock, func() eth2wrap.ForkForkSchedule { return forks })
 	require.NoError(t, err)
 
-	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor, dvlayout.DevnetLifetimeEpochs)
-	require.NoError(t, err)
-	layout, err = layout.WithClassLeaves(1)
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
 	require.NoError(t, err)
 
 	h := &pqHarness{

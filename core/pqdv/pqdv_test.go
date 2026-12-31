@@ -76,12 +76,7 @@ const (
 
 // orbitLayout returns the v2.0 layout of the test keys: orbit-v0 anchored at anchorEpoch, without rare-duty classes.
 func orbitLayout() dvlayout.Layout {
-	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch, dvlayout.DevnetLifetimeEpochs)
-	if err != nil {
-		panic(err)
-	}
-
-	layout, err = layout.WithClasses(dvlayout.MinClassLeaves)
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch)
 	if err != nil {
 		panic(err)
 	}
@@ -2079,8 +2074,11 @@ func TestPinnedImport(t *testing.T) {
 	// A pinned layout must match the cluster's: its name and anchor epoch.
 	require.NoError(t, f.pin.CheckLayout(orbitLayout()))
 
-	later, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch+1, dvlayout.DevnetLifetimeEpochs)
+	later, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchorEpoch+1)
 	require.NoError(t, err)
 	require.ErrorContains(t, f.pin.CheckLayout(later), "anchor epoch")
-	require.ErrorContains(t, f.pin.CheckLayout(dvlayout.NewGasperV0(anchorEpoch, dvlayout.DevnetLifetimeEpochs)), "layout differs")
+
+	orbit, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleOrbit, anchorEpoch)
+	require.NoError(t, err)
+	require.ErrorContains(t, f.pin.CheckLayout(orbit), "layout differs")
 }

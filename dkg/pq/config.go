@@ -108,12 +108,8 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 		anchor = defEpoch
 	}
 
-	layout, err := dvlayout.New(def.Layout, dvlayout.RoleCore, anchor, def.LifetimeEpochs)
+	layout, err := dvlayout.New(def.Layout, dvlayout.RoleCore, anchor)
 	if err != nil {
-		return dvlayout.Layout{}, nil, err
-	}
-
-	if layout, err = layout.WithClasses(dvlayout.MinClassLeaves); err != nil {
 		return dvlayout.Layout{}, nil, err
 	}
 

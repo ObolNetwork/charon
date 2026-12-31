@@ -46,8 +46,8 @@ type Config struct {
 	// PeerNames are the operators' peer names (p2p.Peer.Name) by 0-based operator index, for metrics and logs. An
 	// operator without one is named by its index.
 	PeerNames []string
-	// Layout is the cluster's leaf layout: gasper-v0, or orbit-v0 of either role (epoch-indexed attestations, signed
-	// only in the epochs a validator is selected). The counted orbit attestation class is not signed here.
+	// Layout is the cluster's orbit-v0 leaf layout, of either role: epoch-indexed attestations, signed only in the
+	// epochs a validator is selected.
 	Layout dvlayout.Layout
 	// SlotsPerEpoch of the network.
 	SlotsPerEpoch uint64
@@ -282,7 +282,7 @@ func New(conf Config) (*Component, error) {
 	}
 
 	if _, err := conf.Layout.AttestationLeaf(conf.Layout.AnchorEpoch); err != nil {
-		return nil, errors.Wrap(err, "pq attester signing needs epoch-indexed attestation leaves", z.Str("layout", conf.Layout.ID()), z.Str("role", string(conf.Layout.Role)))
+		return nil, errors.Wrap(err, "pq attester signing needs epoch-indexed attestation leaves", z.Str("layout", conf.Layout.Name), z.Str("role", string(conf.Layout.Role)))
 	}
 
 	// A key pinned from the signed lock must match the cluster shape and the layout.

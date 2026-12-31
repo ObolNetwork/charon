@@ -121,7 +121,7 @@ func TestSelectionsFollowResponseRoot(t *testing.T) {
 				decided[v.index] = root
 			}
 
-			layout, err := dvlayout.NewGasperV0(0, dvlayout.DevnetLifetimeEpochs).WithClassLeaves(1)
+			layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
 			require.NoError(t, err)
 
 			comp, err := pqdv.New(pqdv.Config{

@@ -20,8 +20,8 @@
 //     charon exchanges them via parsigex, combines the first complete quorum with the public cache, verifies the
 //     leanXMSS signature and hands it to its subscribers (a PQ beacon node does not exist yet).
 //
-// Leaves follow the gasper-v0 or orbit-v0 layout, of either orbit-v0 role (eth2util/dvlayout): the attestation of epoch e
-// signs at 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 40 bytes (PadRoot).
+// Leaves follow the orbit-v0 layout, of either role (eth2util/dvlayout): the attestation of epoch e signs at
+// 2^24 + (e - anchor_epoch). The signed message is the 32-byte signing root padded to 40 bytes (PadRoot).
 package pqdv
 
 import (
@@ -81,7 +81,7 @@ const (
 	OpenResume
 	// OpenRecover is the open after lost or possibly stale records (a wipe, a restore, a new host): every partition
 	// that is not exhausted refuses both rounds until Signer.RaiseFloor installs its fence (for attestations, the leaf
-	// of BootFenceEpoch; for a counter class its recovery cursor, which may be its exclusive end).
+	// of BootFenceEpoch).
 	OpenRecover
 )
 
@@ -236,9 +236,9 @@ func (o Origin) String() string {
 // one-off leaves, the attestation region or one class of l. Adjacent full classes that the canonical form merges into
 // one range are two partitions.
 func (p Pin) CheckLayout(l dvlayout.Layout) error {
-	if p.Layout != l.ID() || p.Role != l.Role {
+	if p.Layout != l.Name || p.Role != l.Role {
 		return errors.New("pinned key layout differs", z.Str("pinned", p.Layout), z.Str("pinned_role", string(p.Role)),
-			z.Str("expected", l.ID()), z.Str("expected_role", string(l.Role)))
+			z.Str("expected", l.Name), z.Str("expected_role", string(l.Role)))
 	}
 
 	if p.AnchorEpoch != l.AnchorEpoch {
@@ -246,7 +246,7 @@ func (p Pin) CheckLayout(l dvlayout.Layout) error {
 	}
 
 	if err := l.CheckRanges(p.Ranges); err != nil {
-		return errors.Wrap(err, "pinned key ranges do not fit the layout", z.Str("layout", l.ID()))
+		return errors.Wrap(err, "pinned key ranges do not fit the layout", z.Str("layout", l.Name))
 	}
 
 	return nil

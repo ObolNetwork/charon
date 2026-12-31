@@ -108,8 +108,6 @@ type testRegistrationConfig struct {
 	BatchesInFlight            int
 	InternetTestServersOnly    []string
 	InternetTestServersExclude []string
-	BenchLayout                string
-	BenchRole                  string
 	LifetimeEpochs             uint64
 
 	// result collects the --json result; nil in tests that call runTestRegistration directly.
@@ -331,8 +329,6 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for Izar deposits. Never sends them.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout (entries with their checks, written files, errors with stable codes) instead of the table; logs go to stderr.")
 	f.StringSliceVar(&c.Groups, "groups", []string{registrationGroupRequests}, "Groups of tests to run, comma separated: registration (check the requests below) and keygen (time a key ceremony of this machine as one operator of the cluster: about --duration of CPU work, then internet latency and bandwidth tests against Ookla servers).")
-	f.StringVar(&c.BenchLayout, "layout", dvlayout.OrbitV0, "Keygen: leaf layout of the key to time, gasper-v0 or orbit-v0.")
-	f.StringVar(&c.BenchRole, "role", string(dvlayout.RoleCore), "Keygen: role of an orbit-v0 key to time, core or orbit.")
 	f.Uint64Var(&c.LifetimeEpochs, "lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Keygen: lifetime of the key to time in epochs; 246544 is about three years, 12600 the devnet lifetime.")
 }
 
@@ -1819,14 +1815,10 @@ func regCLStateTest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 	return res
 }
 
-// benchKeyLeaves returns the leaves of a key of the layout and lifetime, with the default class leaves: the key that
-// the keygen group times.
-func benchKeyLeaves(layoutName, role string, lifetime uint64) (uint64, error) {
-	if layoutName == dvlayout.GasperV0 {
-		role = ""
-	}
-
-	layout, err := dvlayout.New(layoutName, dvlayout.Role(role), 0, lifetime)
+// benchKeyLeaves returns the leaves of a key of the lifetime (the one-off leaves and the attestation window): the key
+// that the keygen group times.
+func benchKeyLeaves(lifetime uint64) (uint64, error) {
+	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
 	if err != nil {
 		return 0, err
 	}

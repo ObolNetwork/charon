@@ -54,7 +54,7 @@ func TestRegistrationTestCmd(t *testing.T) {
 		LockFile: lockFile,
 		Duration: time.Millisecond,
 		// The key that the key time is for.
-		BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544,
+		LifetimeEpochs: 246544,
 		// The internet tests need the network.
 		TestCases: []string{"CeremonySpeed"},
 
@@ -76,7 +76,7 @@ func TestRegistrationTestCmd(t *testing.T) {
 
 	keyTime := res.Targets["4 operator ceremony"][1]
 	require.Equal(t, registrationKeyTime, keyTime.Name)
-	require.Contains(t, keyTime.Measurement, "a key (orbit-v0 core, 3 years of signing, 312096 leaves), the CPU is the bottleneck")
+	require.Contains(t, keyTime.Measurement, "a key (3 years of signing, 246560 leaves), the CPU is the bottleneck")
 
 	b, err := os.ReadFile(outputJSON)
 	require.NoError(t, err)
@@ -88,8 +88,8 @@ func TestRegistrationTestCmd(t *testing.T) {
 	cfg = testRegistrationConfig{
 		Groups:    []string{registrationGroupKeygen},
 		Operators: 7, Duration: time.Millisecond, TestCases: []string{"CeremonySpeed"},
-		Timeout:     time.Minute,
-		BenchLayout: "gasper-v0", LifetimeEpochs: 12600,
+		Timeout:        time.Minute,
+		LifetimeEpochs: 12600,
 	}
 
 	res, err = runTestRegistration(t.Context(), io.Discard, cfg)
@@ -115,8 +115,8 @@ func TestRegistrationTestCmdErrors(t *testing.T) {
 	valid := testRegistrationConfig{
 		Groups:    []string{registrationGroupKeygen},
 		Operators: 4, Duration: time.Millisecond,
-		Timeout:     time.Minute,
-		BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544,
+		Timeout:        time.Minute,
+		LifetimeEpochs: 246544,
 	}
 
 	if !pq.Supported {
@@ -140,7 +140,6 @@ func TestRegistrationTestCmdErrors(t *testing.T) {
 		{"many operators", func(c *testRegistrationConfig) { c.Operators = 11 }, "unsupported number of operators"},
 		{"unknown test case", func(c *testRegistrationConfig) { c.TestCases = []string{"Unknown"} }, "test case not supported"},
 		{"missing lock", func(c *testRegistrationConfig) { c.Operators, c.LockFile = 0, "missing.json" }, "read lock file"},
-		{"unknown layout", func(c *testRegistrationConfig) { c.BenchLayout = "dv-v1" }, "unknown leaf layout"},
 	}
 
 	for _, test := range tests {
@@ -218,13 +217,13 @@ func TestRegistrationResults(t *testing.T) {
 	require.Equal(t, 32, registrationBatchesInFlight(32))
 	require.Equal(t, 2*runtime.NumCPU(), registrationBatchesInFlight(0))
 
-	// 312,336 leaves (gasper-v0, 3 years) at 34.9 leaves/s take 8,949 seconds.
+	// 312,336 leaves at 34.9 leaves/s take 8,949 seconds.
 	require.Equal(t, "The bottleneck is the internet latency, at 34.9 leaves/s.\n"+
-		"A validator key (gasper-v0, 3 years of signing) has 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
-		registrationSummary("internet latency", 34.9, 1, 312_336, "gasper-v0, 3 years of signing"))
-	require.Contains(t, registrationSummary("CPU", 34.9, 100, 312_336, "gasper-v0, 3 years of signing"), "leaves. 100 validator keys take about 10d 8h at this speed.")
-	require.Equal(t, "orbit-v0 core, 3 years of signing", registrationKeyName(&testRegistrationConfig{BenchLayout: "orbit-v0", BenchRole: "core", LifetimeEpochs: 246544}))
-	require.Equal(t, "gasper-v0, 12600 epochs", registrationKeyName(&testRegistrationConfig{BenchLayout: "gasper-v0", BenchRole: "core", LifetimeEpochs: 12600}))
+		"A validator key (3 years of signing) has 312336 leaves. 1 validator key takes about 2h 29m at this speed.\n\n",
+		registrationSummary("internet latency", 34.9, 1, 312_336, "3 years of signing"))
+	require.Contains(t, registrationSummary("CPU", 34.9, 100, 312_336, "3 years of signing"), "leaves. 100 validator keys take about 10d 8h at this speed.")
+	require.Equal(t, "3 years of signing", registrationKeyName(&testRegistrationConfig{LifetimeEpochs: 246544}))
+	require.Equal(t, "12600 epochs of signing", registrationKeyName(&testRegistrationConfig{LifetimeEpochs: 12600}))
 	require.Equal(t, "45m", registrationTimeString(45*time.Minute+10*time.Second))
 	require.Equal(t, "3d 14h", registrationTimeString(86*time.Hour+20*time.Minute))
 }

@@ -1,46 +1,28 @@
 // Copyright © 2022-2026 Obol Labs Inc. Licensed under the terms of a Business Source License 1.1
 
-// Package dvlayout holds the deterministic leaf layouts of a post-quantum (threshold leanXMSS) distributed validator
-// key: which leaf (one-time key) of the tree of height 32 signs which duty. It ports the tlxmss `layout` module
-// (src/layout.rs): `gasper-v0` for the consensus-specs `pq` branch and `orbit-v0` for Izar (EIP-8558 core and orbit
-// attesters, consensus-specs v1.7.3 f6c55716; the `pq-orbit` branch it came from is folded into Izar). All operators and
-// their validator clients must use the same layout, the same anchor epoch and the same inputs, so that each duty is
-// signed at the same leaf and no leaf ever signs two messages.
+// Package dvlayout holds the leaf layout of a threshold leanXMSS distributed validator key: which leaf (one-time key) of
+// the tree of height 32 signs which duty. It follows the `orbit-v0` layout of the tlxmss `layout` module
+// (src/layout.rs) for Izar (EIP-8558 core and orbit attesters, consensus-specs v1.7.3). All operators and their
+// validator clients must use the same layout, the same anchor epoch and the same inputs, so that each duty is signed at
+// the same leaf and no leaf ever signs two messages.
 //
-//	                              gasper-v0                         orbit-v0
-//	leaf 0                        proof of possession (EIP-8483)    proof of possession (EIP-8483)
-//	leaves 1 ..                   reserved, to 2^8 - 1              reserved, to 2^4 - 1
-//	leaves 2^24 .. 2^30 - 1       attestations: epoch e at          as gasper-v0, every role;
-//	                              2^24 + (e - anchor_epoch)         signed only when selected
-//	leaves 2^30 + k·2^16 ..       rare-duty class k, a counter region of 2^16 leaves:
-//	                                k = 0 proposer (block, payload envelope)    planned
-//	                                k = 1 proposer preferences                  just in time
-//	                                k = 2 PTC                                   planned
-//	                                k = 3 aggregate                             planned, gasper-v0 only
-//	                                k = 4 orbit attestation                     planned, orbit-v0 only, off
-//	                                                                            by default
+//	leaf 0                        proof of possession (EIP-8483)
+//	leaves 1 .. 2^4 - 1           reserved
+//	leaves 2^24 .. 2^30 - 1       attestations: epoch e at 2^24 + (e - anchor_epoch), signed only when selected
+//	leaves 2^30 ..                rare-duty class regions of 2^16 leaves each (proposals, PTC): not in v2.0 keys
 //
 // Izar has two attesting roles: a core validator attests every epoch, an orbit validator only in the epochs it is
-// drawn into the orbit. A validator moves between them as the core changes, so the role describes it when the key is
-// made. Every orbit-v0 key, of either role, has the epoch-indexed attestation window, and a validator signs an epoch's
-// leaf only when it is selected to attest: promotions and demotions need nothing else. The counted attestation class 4
-// stays in the layout but is off by default. PTC has its own default size (DefaultPTCLeaves), as Izar caps the
-// attesters of an epoch. Izar has no aggregation, so orbit-v0 has no aggregate class.
+// drawn into the orbit. Every key, of either role, has the epoch-indexed attestation window, and a validator signs an
+// epoch's leaf only when it is selected to attest: promotions and demotions need nothing else.
 //
 // The one-off region (0 to OneOffEnd − 1) is reserved: leaf 0 is the EIP-8483 proof of possession, a canonical
 // message, so a re-sign is idempotent and the leaf guard refuses another. The other one-off leaves have no signer.
 //
 // A leaf guard keeps one record per partition of the key's leaves (Partitions): the ranges split at the regions above,
-// whatever the canonical form merges, so the window or recovery fence of one class never moves another.
-//
-// A rare duty takes the next leaf of its class: base + counter. Planned classes take their leaves from the canonical
-// plan of the duties of a planning period (Layout.Plan); the just-in-time class (proposer preferences) takes them in
-// the signing order that the operators agree on (Layout.Allocate). A counter only grows; a leaf taken and not signed is
-// skipped, never reused.
+// whatever the canonical form merges.
 package dvlayout
 
 import (
-	"math/bits"
 	"slices"
 	"strconv"
 
@@ -49,29 +31,21 @@ import (
 )
 
 const (
-	// GasperV0 is the name of the layout for the consensus-specs `pq` branch (Gasper, every validator attests every
-	// epoch).
-	GasperV0 = "gasper-v0"
 	// OrbitV0 is the name of the layout for Izar at consensus-specs v1.7.3 (EIP-8558 core and orbit attesters, no
 	// aggregation), first written for the `pq-orbit` branch that Izar superseded.
 	OrbitV0 = "orbit-v0"
 	// PoPLeaf is the leaf of the EIP-8483 proof of possession, a canonical message.
 	PoPLeaf uint32 = 0
-	// GasperOneOffEnd is the end of the one-off leaves of gasper-v0, 0..GasperOneOffEnd-1 with the proof of possession.
-	GasperOneOffEnd uint32 = 1 << 8
-	// OrbitOneOffEnd is the end of the one-off leaves of orbit-v0, 0..OrbitOneOffEnd-1 with the proof of possession.
-	OrbitOneOffEnd uint32 = 1 << 4
+	// OneOffEnd is the end of the one-off leaves, 0..OneOffEnd-1 with the proof of possession.
+	OneOffEnd uint32 = 1 << 4
 	// AttestationBase is the leaf of the attestation of the anchor epoch.
 	AttestationBase uint32 = 1 << 24
 	// RareBase is the first rare-duty leaf and the end of the attestation region.
 	RareBase uint32 = 1 << 30
 	// ClassRegion is the size of the region of each rare-duty class.
 	ClassRegion uint32 = 1 << 16
-	// MainnetClassLeaves is the default count of leaves of each rare-duty class of a key of MainnetLifetimeEpochs; the
-	// default of other lifetimes scales from it (DefaultClassLeaves).
-	MainnetClassLeaves uint32 = 1 << 14
-	// MinClassLeaves is the least default count of leaves of a class, for short lifetimes.
-	MinClassLeaves uint32 = 1 << 8
+	// NumClasses is the count of rare-duty class regions in tlxmss's layouts, past RareBase.
+	NumClasses = 5
 	// MainnetLifetimeEpochs is a key lifetime of about 3 years, in epochs of 6.4 minutes.
 	MainnetLifetimeEpochs uint64 = 246_544
 	// DevnetLifetimeEpochs is a key lifetime of about 8 weeks for devnets, in epochs of 6.4 minutes.
@@ -80,50 +54,7 @@ const (
 	MaxRanges = 16
 )
 
-// DefaultClassLeaves returns the default count of leaves of each rare-duty class (the orbit attestations among them) of
-// a key of lifetimeEpochs: MainnetClassLeaves scaled by the lifetime, ceil(lifetime × 2^14 / 246,544), rounded up to a
-// power of two, from MinClassLeaves to ClassRegion. That is 2^14 for 3 years and 1,024 for DevnetLifetimeEpochs. The
-// expected rare duties of a validator are linear in the lifetime, so this keeps the same margin at the same validator
-// count.
-func DefaultClassLeaves(lifetimeEpochs uint64) uint32 {
-	hi, lo := bits.Mul64(lifetimeEpochs, uint64(MainnetClassLeaves))
-	if hi >= MainnetLifetimeEpochs {
-		return ClassRegion // The quotient overflows 64 bits.
-	}
-
-	quo, rem := bits.Div64(hi, lo, MainnetLifetimeEpochs)
-	if rem != 0 {
-		quo++
-	}
-
-	switch {
-	case quo <= uint64(MinClassLeaves):
-		return MinClassLeaves
-	case quo >= uint64(ClassRegion):
-		return ClassRegion
-	default:
-		return 1 << bits.Len32(uint32(quo)-1)
-	}
-}
-
-// DefaultPTCLeaves returns the default count of leaves of the PTC class of an orbit-v0 key of lifetimeEpochs: the next
-// power of two of ceil(lifetime / 8), from MinClassLeaves to ClassRegion. Izar caps the attesters of an epoch at
-// 8,192 (CORE_SIZE 7,168 and ORBIT_SIZE 1,024 at consensus-specs v1.7.3), 256 a slot, and a slot's PTC takes at most 32 distinct seats from them, so an attester expects at most one PTC
-// duty in 8 epochs: 2,048 leaves for DevnetLifetimeEpochs, 32,768 for 3 years. gasper-v0 keeps DefaultClassLeaves.
-func DefaultPTCLeaves(lifetimeEpochs uint64) uint32 {
-	expected := lifetimeEpochs/8 + min(lifetimeEpochs%8, 1)
-
-	switch {
-	case expected <= uint64(MinClassLeaves):
-		return MinClassLeaves
-	case expected >= uint64(ClassRegion):
-		return ClassRegion
-	default:
-		return 1 << bits.Len32(uint32(expected)-1)
-	}
-}
-
-// Role is the attesting role of a validator under Izar (orbit-v0) when its key is made; empty for gasper-v0.
+// Role is the attesting role of a validator under Izar when its key is made.
 type Role string
 
 const (
@@ -134,250 +65,26 @@ const (
 	RoleOrbit Role = "orbit"
 )
 
-// RareClass is a class of counted duties, each with a counter region of its own.
-type RareClass uint32
-
-const (
-	// ClassProposer covers block proposals and payload envelopes.
-	ClassProposer RareClass = 0
-	// ClassPreferences covers proposer preferences.
-	ClassPreferences RareClass = 1
-	// ClassPTC covers payload timeliness committee attestations.
-	ClassPTC RareClass = 2
-	// ClassAggregate covers aggregates and proofs (gasper-v0).
-	ClassAggregate RareClass = 3
-	// ClassAttestation covers the attestations of an orbit validator (orbit-v0).
-	ClassAttestation RareClass = 4
-	// NumClasses is the count of classes.
-	NumClasses = 5
-)
-
-// AllClasses are all classes, in the order of their counters.
-var AllClasses = [NumClasses]RareClass{ClassProposer, ClassPreferences, ClassPTC, ClassAggregate, ClassAttestation}
-
-// Base returns the first leaf of the region of the class.
-func (c RareClass) Base() uint32 {
-	return RareBase + uint32(c)*ClassRegion
-}
-
-// Planned returns true if the duties of the class are assigned ahead by the beacon state (Layout.Plan), false if they
-// take their leaves just in time, in the agreed signing order (Layout.Allocate).
-func (c RareClass) Planned() bool {
-	return c != ClassPreferences
-}
-
-func (c RareClass) String() string {
-	switch c {
-	case ClassProposer:
-		return "proposer"
-	case ClassPreferences:
-		return "preferences"
-	case ClassPTC:
-		return "ptc"
-	case ClassAggregate:
-		return "aggregate"
-	case ClassAttestation:
-		return "attestation"
-	default:
-		return "class " + strconv.FormatUint(uint64(c), 10)
-	}
-}
-
-// DutyKind is a kind of counted duty. Duties of one slot sort in this order.
-type DutyKind int
-
-const (
-	DutyProposal DutyKind = iota
-	DutyPayloadEnvelope
-	DutyProposerPreferences
-	DutyPTC
-	DutyAggregate
-	// DutyAttestation is the attestation of an orbit validator; its slot is the first slot of its epoch.
-	DutyAttestation
-)
-
-// Class returns the class of the duty kind.
-func (k DutyKind) Class() RareClass {
-	switch k {
-	case DutyProposal, DutyPayloadEnvelope:
-		return ClassProposer
-	case DutyProposerPreferences:
-		return ClassPreferences
-	case DutyPTC:
-		return ClassPTC
-	case DutyAggregate:
-		return ClassAggregate
-	default:
-		return ClassAttestation
-	}
-}
-
-// Duty is a counted duty: the slot that it is for and its kind. Duties sort by slot, then kind.
-type Duty struct {
-	Slot uint64
-	Kind DutyKind
-}
-
-// Allocated is a duty and its leaf.
-type Allocated struct {
-	Duty Duty
-	Leaf uint32
-}
-
-// Counters holds the counter of each class, in the order of AllClasses: the leaves of the class that earlier duties
-// took.
-type Counters [NumClasses]uint32
-
-// Layout is a leaf layout of a network: its name (and role for orbit-v0), its anchor epoch (the PQ fork epoch) and
-// the classes of a key, with the count of leaves of each.
+// Layout is the orbit-v0 leaf layout of a network: the role of the validator when its key is made and the anchor
+// epoch (the Izar fork epoch).
 type Layout struct {
-	// Name is GasperV0 or OrbitV0.
-	Name string
-	// Role is the attesting role of the validator under orbit-v0 when the key is made, empty under gasper-v0.
+	// Name is OrbitV0.
+	Name        string
 	Role        Role
 	AnchorEpoch uint64
-	// ClassLeaves holds the count of leaves of each class that a key covers, in the order of AllClasses.
-	ClassLeaves [NumClasses]uint32
-	// Classes holds whether a key covers each class, in the order of AllClasses.
-	Classes [NumClasses]bool
 }
 
-// New returns the layout of name (GasperV0, or OrbitV0 with a role) from the anchor epoch, with its default classes
-// and, for each, the default leaves of a key of lifetimeEpochs (DefaultClassLeaves, and DefaultPTCLeaves for the PTC
-// class of orbit-v0).
-func New(name string, role Role, anchorEpoch, lifetimeEpochs uint64) (Layout, error) {
-	switch name {
-	case GasperV0:
-		if role != "" {
-			return Layout{}, errors.New("gasper-v0 has no role", z.Str("role", string(role)))
-		}
-	case OrbitV0:
-		if role != RoleCore && role != RoleOrbit {
-			return Layout{}, errors.New("orbit-v0 needs the role core or orbit", z.Str("role", string(role)))
-		}
-	default:
-		return Layout{}, errors.New("unknown leaf layout, expected gasper-v0 or orbit-v0", z.Str("layout", name))
+// New returns the layout of name (OrbitV0, with a role) from the anchor epoch.
+func New(name string, role Role, anchorEpoch uint64) (Layout, error) {
+	if name != OrbitV0 {
+		return Layout{}, errors.New("unknown leaf layout, expected orbit-v0", z.Str("layout", name))
 	}
 
-	l := Layout{
-		Name:        name,
-		Role:        role,
-		AnchorEpoch: anchorEpoch,
-	}
-	for _, class := range AllClasses {
-		l.ClassLeaves[class] = DefaultClassLeaves(lifetimeEpochs)
-		l.Classes[class] = l.defaultClass(class)
+	if role != RoleCore && role != RoleOrbit {
+		return Layout{}, errors.New("orbit-v0 needs the role core or orbit", z.Str("role", string(role)))
 	}
 
-	if name == OrbitV0 {
-		l.ClassLeaves[ClassPTC] = DefaultPTCLeaves(lifetimeEpochs)
-	}
-
-	return l, nil
-}
-
-// NewGasperV0 returns the gasper-v0 layout with its four classes and the default leaves of a key of lifetimeEpochs for
-// each.
-func NewGasperV0(anchorEpoch, lifetimeEpochs uint64) Layout {
-	l, _ := New(GasperV0, "", anchorEpoch, lifetimeEpochs)
-	return l
-}
-
-// allows returns true if the layout can have the class: the aggregate class is gasper-v0's, the attestation class
-// orbit-v0's.
-func (l Layout) allows(class RareClass) bool {
-	switch class {
-	case ClassAggregate:
-		return l.Name == GasperV0
-	case ClassAttestation:
-		return l.Name == OrbitV0
-	default:
-		return class < NumClasses
-	}
-}
-
-// defaultClass returns true if the layout has the class by default: every class it allows but the counted orbit
-// attestations.
-func (l Layout) defaultClass(class RareClass) bool {
-	return l.allows(class) && class != ClassAttestation
-}
-
-// WithClasses returns the layout with classLeaves leaves (a power of two up to ClassRegion) for each of classes, the
-// orbit attestation class among them, and no other class. A class that the layout does not have is refused.
-func (l Layout) WithClasses(classLeaves uint32, classes ...RareClass) (Layout, error) {
-	if bits.OnesCount32(classLeaves) != 1 || classLeaves > ClassRegion {
-		return Layout{}, errors.New("the leaves of a class are a power of two up to 2^16", z.U64("class_leaves", uint64(classLeaves)))
-	}
-
-	for _, class := range classes {
-		if !l.allows(class) {
-			return Layout{}, errors.New("the layout has no such class", z.Str("layout", l.Name), z.Str("class", class.String()))
-		}
-	}
-
-	for _, class := range AllClasses {
-		l.Classes[class] = slices.Contains(classes, class)
-		if l.Classes[class] {
-			l.ClassLeaves[class] = classLeaves
-		}
-	}
-
-	return l, nil
-}
-
-// WithClassLeaves returns the layout with its classes and classLeaves leaves (a power of two up to ClassRegion)
-// for every class of the key, the orbit attestation class too; 0 keeps the leaves of the layout, by default those of
-// its lifetime.
-func (l Layout) WithClassLeaves(classLeaves uint32) (Layout, error) {
-	if classLeaves == 0 {
-		return l, nil
-	}
-
-	var classes []RareClass
-
-	for _, class := range AllClasses {
-		if l.Classes[class] {
-			classes = append(classes, class)
-		}
-	}
-
-	return l.WithClasses(classLeaves, classes...)
-}
-
-// WithClassSize returns the layout with the class covered by leaves leaves, 1 to ClassRegion, the other classes as
-// they are. A class that the layout does not have is refused.
-func (l Layout) WithClassSize(class RareClass, leaves uint32) (Layout, error) {
-	if leaves == 0 || leaves > ClassRegion {
-		return Layout{}, errors.New("the leaves of a class are 1 to 2^16", z.U64("leaves", uint64(leaves)))
-	}
-
-	if !l.allows(class) {
-		return Layout{}, errors.New("the layout has no such class", z.Str("layout", l.Name), z.Str("class", class.String()))
-	}
-
-	l.ClassLeaves[class] = leaves
-	l.Classes[class] = true
-
-	return l, nil
-}
-
-// ID returns the name of the layout.
-func (l Layout) ID() string {
-	return l.Name
-}
-
-// OneOffEnd returns the end of the one-off leaves, 0..end-1 with the proof of possession.
-func (l Layout) OneOffEnd() uint32 {
-	if l.Name == OrbitV0 {
-		return OrbitOneOffEnd
-	}
-
-	return GasperOneOffEnd
-}
-
-// HasClass returns true if the key covers the class.
-func (l Layout) HasClass(class RareClass) bool {
-	return class < NumClasses && l.Classes[class]
+	return Layout{Name: name, Role: role, AnchorEpoch: anchorEpoch}, nil
 }
 
 // AttestationLeaf returns the leaf of the attestation of an epoch, below the rare-duty regions, for every layout and
@@ -399,32 +106,8 @@ func (l Layout) epochLeaf(epoch uint64) (uint32, error) {
 	return AttestationBase + uint32(since), nil
 }
 
-// Limit returns the count of leaves of the class that a key covers, if it covers the class.
-func (l Layout) Limit(class RareClass) uint32 {
-	if class >= NumClasses {
-		return 0
-	}
-
-	return l.ClassLeaves[class]
-}
-
-// RareLeaf returns the leaf of the duty of a class that takes the counter value counter, within the leaves of the
-// class that a key covers.
-func (l Layout) RareLeaf(class RareClass, counter uint32) (uint32, error) {
-	if !l.HasClass(class) {
-		return 0, errors.New("the key has no such class", z.Str("class", class.String()))
-	}
-
-	if counter >= l.Limit(class) {
-		return 0, errors.New("the class has used all its leaves; rotate the key", z.Str("class", class.String()))
-	}
-
-	return class.Base() + counter, nil
-}
-
-// KeyRanges returns the leaves that a key of lifetime epochs from startEpoch covers: the one-off leaves, the
-// attestation leaves of its epochs and the first leaves of the region of each class of the key, canonical (sorted and
-// merged).
+// KeyRanges returns the leaves that a key of lifetime epochs from startEpoch covers: the one-off leaves and the
+// attestation leaves of its epochs, canonical (sorted and merged).
 func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 	if lifetime == 0 {
 		return nil, errors.New("the lifetime is at least one epoch")
@@ -444,70 +127,7 @@ func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 		return nil, err
 	}
 
-	ranges := []Range{{PoPLeaf, l.OneOffEnd() - 1}, {first, last}}
-
-	for _, class := range AllClasses {
-		if l.HasClass(class) {
-			ranges = append(ranges, Range{class.Base(), class.Base() + l.Limit(class) - 1})
-		}
-	}
-
-	return Canonical(ranges)
-}
-
-// Plan returns the leaves of the planned duties of one planning period, from the counters before it, and the counters
-// after it. The duties are sorted by slot and kind and repeats removed, so the operators get the same leaves from the
-// same set; each takes the next leaf of its class. It refuses the whole set if one duty is of a just-in-time class or
-// of a class that the key omits, or if a class runs out.
-func (l Layout) Plan(counters Counters, duties []Duty) ([]Allocated, Counters, error) {
-	sorted := slices.Clone(duties)
-	slices.SortFunc(sorted, compareDuties)
-
-	return l.take(counters, slices.Compact(sorted), true)
-}
-
-// Allocate returns the leaves of the just-in-time duties, in their agreed signing order, from the counters before
-// them, and the counters after them. Each duty takes the next leaf of its class; repeating a duty gives it a second
-// leaf, so the caller passes each decided duty once. It refuses the whole list if one duty is of a planned class or of
-// a class that the key omits, or if a class runs out.
-func (l Layout) Allocate(counters Counters, duties []Duty) ([]Allocated, Counters, error) {
-	return l.take(counters, duties, false)
-}
-
-// take returns the next leaf of the class of each duty, in order, for the planned or just-in-time classes only.
-func (l Layout) take(counters Counters, duties []Duty, planned bool) ([]Allocated, Counters, error) {
-	resp := make([]Allocated, 0, len(duties))
-
-	for _, duty := range duties {
-		class := duty.Kind.Class()
-		if class.Planned() != planned {
-			return nil, Counters{}, errors.New("duty of the wrong allocation kind", z.Str("class", class.String()), z.Bool("planned", class.Planned()))
-		}
-
-		leaf, err := l.RareLeaf(class, counters[class])
-		if err != nil {
-			return nil, Counters{}, err
-		}
-
-		counters[class]++
-
-		resp = append(resp, Allocated{Duty: duty, Leaf: leaf})
-	}
-
-	return resp, counters, nil
-}
-
-func compareDuties(a, b Duty) int {
-	switch {
-	case a.Slot != b.Slot:
-		if a.Slot < b.Slot {
-			return -1
-		}
-
-		return 1
-	default:
-		return int(a.Kind) - int(b.Kind)
-	}
+	return Canonical([]Range{{PoPLeaf, OneOffEnd - 1}, {first, last}})
 }
 
 // regionBoundaries are the boundaries of the logical regions of the layouts: the start of the attestation region, of
@@ -543,11 +163,10 @@ func Partitions(ranges []Range) []Range {
 	return resp
 }
 
-// CheckKeyRanges returns an error unless the leaves of the ranges fit the regions of the layouts, the check before a key
-// is generated: every partition lies in one region, the one-offs start at the proof of possession and end below
-// GasperOneOffEnd, a class partition starts at the base of its class (a counter takes leaves from the base), and no
-// leaf lies between the regions or past the last class. It mirrors tlxmss layout::check_key_ranges.
-func CheckKeyRanges(ranges []Range) error {
+// CheckRanges returns an error unless the leaves of the ranges fit the layout, the check before a key is generated and
+// when it's loaded: every partition is the one-off prefix below OneOffEnd or lies in the attestation region. v2.0 keys
+// have no rare-duty classes.
+func (Layout) CheckRanges(ranges []Range) error {
 	for _, p := range Partitions(ranges) {
 		refuse := func(why string) error {
 			return errors.New("leaf range "+why, z.U64("first", uint64(p.First)), z.U64("last", uint64(p.Last)))
@@ -557,46 +176,13 @@ func CheckKeyRanges(ranges []Range) error {
 		case p.First > p.Last:
 			return refuse("is empty")
 		case p.Last < AttestationBase:
-			if p.First != PoPLeaf || p.Last >= GasperOneOffEnd {
+			if p.First != PoPLeaf || p.Last >= OneOffEnd {
 				return refuse("is not a prefix of the one-off leaves")
 			}
 		case p.First >= AttestationBase && p.Last < RareBase:
 			// Any epochs of the attestation region.
-		case p.First >= RareBase:
-			class := (p.First - RareBase) / ClassRegion
-			if class >= NumClasses {
-				return refuse("is past the class regions")
-			}
-
-			if p.First != RareBase+class*ClassRegion {
-				return refuse("does not start at the base of its class")
-			}
 		default:
-			return refuse("is outside the regions of the layouts")
-		}
-	}
-
-	return nil
-}
-
-// CheckRanges returns an error unless the ranges fit the regions of the layouts (CheckKeyRanges) and each partition
-// lies in a region that the layout has: the one-offs below its one-off end, the attestation region, or one of its
-// classes.
-func (l Layout) CheckRanges(ranges []Range) error {
-	if err := CheckKeyRanges(ranges); err != nil {
-		return err
-	}
-
-	for _, p := range Partitions(ranges) {
-		switch {
-		case p.Last < AttestationBase:
-			if p.Last >= l.OneOffEnd() {
-				return errors.New("leaf range past the one-offs of the layout", z.Str("layout", l.ID()), z.U64("last", uint64(p.Last)))
-			}
-		case p.First >= RareBase:
-			if class := RareClass((p.First - RareBase) / ClassRegion); !l.allows(class) {
-				return errors.New("leaf range of a class the layout does not have", z.Str("layout", l.ID()), z.Str("class", class.String()))
-			}
+			return refuse("is outside the one-off and attestation regions")
 		}
 	}
 

@@ -127,7 +127,7 @@ func runRegistrationKeygen(ctx context.Context, cfg *testRegistrationConfig, que
 		return "", nil, "", errRegistrationOperators(operators)
 	}
 
-	keyLeaves, err := benchKeyLeaves(cfg.BenchLayout, cfg.BenchRole, cfg.LifetimeEpochs)
+	keyLeaves, err := benchKeyLeaves(cfg.LifetimeEpochs)
 	if err != nil {
 		return "", nil, "", usageErr(err)
 	}
@@ -290,18 +290,13 @@ func registrationKeyDuration(leaves float64, validators int, keyLeaves uint64) t
 	return time.Duration(float64(validators) * float64(keyLeaves) / leaves * float64(time.Second))
 }
 
-// registrationKeyName describes the key that the key time is for: its layout, role and lifetime.
+// registrationKeyName describes the key that the key time is for: its lifetime.
 func registrationKeyName(cfg *testRegistrationConfig) string {
-	name := cfg.BenchLayout
-	if cfg.BenchLayout == dvlayout.OrbitV0 {
-		name += " " + cfg.BenchRole
-	}
-
 	if cfg.LifetimeEpochs == dvlayout.MainnetLifetimeEpochs {
-		return name + ", 3 years of signing"
+		return "3 years of signing"
 	}
 
-	return name + ", " + strconv.FormatUint(cfg.LifetimeEpochs, 10) + " epochs"
+	return strconv.FormatUint(cfg.LifetimeEpochs, 10) + " epochs of signing"
 }
 
 // registrationTimeString returns a time in days, hours and minutes, with its two largest units.
