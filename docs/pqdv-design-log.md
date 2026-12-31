@@ -430,3 +430,13 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
 
       The key ceremony and the dealer write a fresh mark, so a new cluster resumes at once. The explicit modes remain
       only for the ceremony and tests. BLS duties are unaffected.
+37. **Open: a node that decides before it prepares releases no shares** (12-31, seen once in four readiness runs).
+    - **What happened:** in slot 71 of one run, one node reached a quorum of COMMITs before a quorum of PREPAREs. It
+      decided without sending its own COMMIT, so its round-1 shares were never released. Node 2, restarted in slot 68
+      and holding no shares that epoch, was in every decision certificate. No complete quorum formed within RhoWait,
+      and two validators missed the slot.
+    - **Possible fix, not made:** a decision certificate proves that a quorum held a prepared certificate for the
+      value in that round. So a node that decides from COMMITs could send its COMMIT for the decided round and value
+      afterwards, carrying its shares. Releasing shares for a decided value is no weaker than releasing them on a
+      prepared certificate.
+    - **Status:** the change is in the consensus rules, so it waits for a decision. The miss costs liveness only.
