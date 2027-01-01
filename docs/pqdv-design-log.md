@@ -468,6 +468,9 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Not a scheme interface in parsigdb and sigagg:** a PRAWNS combine needs one complete named quorum, rho and the
       leaf, which "any t matching partials" can't express. The component stays the leanXMSS collector and combiner,
       and the workflow is shared at the edges: consensus, parsigex's verify function, the validator API and bcast.
+    - **Readiness (8 s slots, every node from `Wire`):** all 48 attestations combined; after the attestation kickoff
+      (2 s into the slot, when a normal VC signs) p50 133 ms, p95 1.10 s, max 1.18 s, and 1.10 s p50 in the slots
+      the offline node led (decided in round 2). The summary leads with these; slot-relative figures stay as detail.
     - **Limits:** validator indices resolve once at startup (a validator the beacon node doesn't know yet needs a
       restart, and none known refuses to start), and the run takes either key origin, with a warning for a dealer's
       keys.

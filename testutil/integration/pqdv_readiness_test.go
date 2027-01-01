@@ -1045,6 +1045,10 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		laterLat   []time.Duration // Decisions after round 1.
 		offlineLed int
 		combLat    []time.Duration
+		// combKick and laterKick are combined signatures from the attestation kickoff, the due time at which a normal
+		// VC signs (the fork's attestation due bps of the slot): all of them, and in slots decided after round 1.
+		combKick  []time.Duration
+		laterKick []time.Duration
 		servedLat  []time.Duration
 		submitLat  []time.Duration
 		roots      = make(map[[2]uint64]map[[32]byte]bool) // (validator, leaf) → roots opened by any VC.
@@ -1079,6 +1083,7 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 
 		start := h.slotStart(slot)
 		deadline := h.deadline(slot)
+		kickoff := start.Add(h.slotOffset(core.NewAttesterDuty(slot)))
 
 		var round int64
 
@@ -1133,6 +1138,11 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 				}
 
 				combLat = append(combLat, c.at.Sub(start))
+				combKick = append(combKick, c.at.Sub(kickoff))
+
+				if round > 1 {
+					laterKick = append(laterKick, c.at.Sub(kickoff))
+				}
 				nodes = append(nodes, fmt.Sprintf("%d:%dms", i, c.at.Sub(start).Milliseconds()))
 			}
 
@@ -1212,6 +1222,8 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 
 	t.Logf("slot %s, epochs %d-%d: %d attestations expected, all combined; restart of node %d in slot %d (the crashed process sent %d messages, decided at all nodes after the restart), node %d offline in epoch %d",
 		h.slotDuration, first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, restarting, restartSlot, oldVotes, offline, last/pqSlotsPerEpoch)
+	t.Logf("combined after kickoff (%s into the slot) p50/p95/max: %s (slots decided after round 1, %d led by the offline node: %s)",
+		h.slotOffset(core.NewAttesterDuty(first)), pqKickStats(combKick), offlineLed, pqKickStats(laterKick))
 	t.Logf("latency from slot start, p50/p95/max: decided %s, VC served %s, VC submitted %s, combined %s (deadline %s); "+
 		"decided after round 1 (%d slots led by the offline node): %s",
 		pqStats(decideLat), pqStats(servedLat), pqStats(submitLat), pqStats(combLat), h.deadline(0).Sub(h.genesis),
@@ -1253,6 +1265,27 @@ func (h *pqHarness) slotReports(slot uint64, idx eth2p0.ValidatorIndex) []string
 	}
 
 	return resp
+}
+
+// pqKickStats returns p50/p95/max of latencies from the attestation kickoff, a negative one as "X before kickoff".
+func pqKickStats(d []time.Duration) string {
+	if len(d) == 0 {
+		return "-"
+	}
+
+	d = slices.Clone(d)
+	slices.Sort(d)
+
+	f := func(v time.Duration) string {
+		v = v.Round(time.Millisecond)
+		if v < 0 {
+			return (-v).String() + " before kickoff"
+		}
+
+		return v.String()
+	}
+
+	return fmt.Sprintf("%s/%s/%s", f(d[int(0.5*float64(len(d)-1))]), f(d[int(0.95*float64(len(d)-1))]), f(d[len(d)-1]))
 }
 
 func pqStats(d []time.Duration) string {
