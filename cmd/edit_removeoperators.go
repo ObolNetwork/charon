@@ -105,19 +105,19 @@ func validateRemoveOperatorsConfig(ctx context.Context, config *dkg.RemoveOperat
 		return err
 	}
 
-	ok := slices.ContainsFunc(lock.Operators, func(o cluster.Operator) bool {
-		return slices.Contains(config.RemovingENRs, o.ENR)
-	})
-	if !ok {
-		return errors.New("operator-enrs-to-remove contains a non-existing operator")
+	isOperator := func(enr string) bool {
+		return slices.ContainsFunc(lock.Operators, func(o cluster.Operator) bool { return o.ENR == enr })
 	}
 
-	if len(config.ParticipatingENRs) > 0 {
-		ok := slices.ContainsFunc(lock.Operators, func(o cluster.Operator) bool {
-			return slices.Contains(config.ParticipatingENRs, o.ENR)
-		})
-		if !ok {
-			return errors.New("participating-operator-enrs contains a non-existing operator")
+	for _, enr := range config.RemovingENRs {
+		if !isOperator(enr) {
+			return errors.New("operator-enrs-to-remove contains a non-existing operator", z.Str("enr", enr))
+		}
+	}
+
+	for _, enr := range config.ParticipatingENRs {
+		if !isOperator(enr) {
+			return errors.New("participating-operator-enrs contains a non-existing operator", z.Str("enr", enr))
 		}
 	}
 

@@ -93,6 +93,19 @@ func TestValidateRemoveOperatorsConfig(t *testing.T) {
 			errMsg: "operator-enrs-to-remove contains a non-existing operator",
 		},
 		{
+			name: "one of the old operator enrs does not exist",
+			cmdConfig: dkg.RemoveOperatorsConfig{
+				OutputDir:      ".",
+				LockFilePath:   path.Join(nodeDir(srcDir, 0), clusterLockFile),
+				PrivateKeyPath: path.Join(nodeDir(srcDir, 0), enrPrivateKeyFile),
+				RemovingENRs:   []string{lock.Operators[1].ENR, "enr:-IS4QH"},
+			},
+			dkgConfig: dkg.Config{
+				Timeout: time.Minute,
+			},
+			errMsg: "operator-enrs-to-remove contains a non-existing operator",
+		},
+		{
 			name: "participating operator enr does not exist",
 			cmdConfig: dkg.RemoveOperatorsConfig{
 				OutputDir:         ".",
@@ -100,6 +113,20 @@ func TestValidateRemoveOperatorsConfig(t *testing.T) {
 				PrivateKeyPath:    path.Join(nodeDir(srcDir, 0), enrPrivateKeyFile),
 				RemovingENRs:      []string{lock.Operators[0].ENR},
 				ParticipatingENRs: []string{"enr:-IS4QH"},
+			},
+			dkgConfig: dkg.Config{
+				Timeout: time.Minute,
+			},
+			errMsg: "participating-operator-enrs contains a non-existing operator",
+		},
+		{
+			name: "one of the participating operator enrs does not exist",
+			cmdConfig: dkg.RemoveOperatorsConfig{
+				OutputDir:         ".",
+				LockFilePath:      path.Join(nodeDir(srcDir, 0), clusterLockFile),
+				PrivateKeyPath:    path.Join(nodeDir(srcDir, 0), enrPrivateKeyFile),
+				RemovingENRs:      []string{lock.Operators[1].ENR},
+				ParticipatingENRs: []string{lock.Operators[0].ENR, "enr:-IS4QH"},
 			},
 			dkgConfig: dkg.Config{
 				Timeout: time.Minute,
