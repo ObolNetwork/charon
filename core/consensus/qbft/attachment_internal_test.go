@@ -129,6 +129,8 @@ func (h fenceHook) Participating(_ context.Context, duty core.Duty) error {
 	return h.err
 }
 
+func (fenceHook) Starting(context.Context, core.Duty) error { return nil }
+
 // TestParticipationFenceTransport asserts the transport asks the participation fence before every message of any type,
 // and that a failed fence sends nothing, neither to the peers nor to itself.
 func TestParticipationFenceTransport(t *testing.T) {

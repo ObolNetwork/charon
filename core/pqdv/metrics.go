@@ -35,3 +35,13 @@ var rhoOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name:      "rho_total",
 	Help:      "Total count of decided PQ duties' validators by how rho formed: decided (from the decided COMMITs), waited (not from them), later (from a later COMMIT)",
 }, []string{"outcome"})
+
+// fenceWrite is the duration of the participation fence's durable write (a synced temporary file, a rename and a
+// synced directory), which happens before this node's first consensus message of a PQ duty's slot.
+var fenceWrite = promauto.NewHistogram(prometheus.HistogramOpts{
+	Namespace: "core",
+	Subsystem: "pqdv",
+	Name:      "participation_fence_write_seconds",
+	Help:      "Duration of the PQ participation fence's durable write before this node's first consensus message of a slot",
+	Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5},
+})

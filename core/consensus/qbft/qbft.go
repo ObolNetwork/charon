@@ -651,6 +651,15 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 		span.End()
 	}()
 
+	// Record the PQ participation fence before the instance runs, in round 1's slack, not on the message path: when the
+	// round-1 leader is down, a node's first message is its round-2 ROUND-CHANGE at the round-1 timeout, and a slow
+	// fsync there outlasts round 2's absolute deadline. Participating still guards every message, then at once.
+	if c.attachment != nil && !observer {
+		if err = c.attachment.Starting(ctx, duty); err != nil {
+			return errors.Wrap(err, "pq participation fence")
+		}
+	}
+
 	decideCallback := func(round int64) {
 		decided = true
 		decidedRound = round

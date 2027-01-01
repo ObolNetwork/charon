@@ -500,7 +500,7 @@ func (c *Component) fenced(duty core.Duty) bool {
 // Participating implements the consensus CommitAttachment: the persisted participation fence. Before this node's first
 // consensus message of a PQ duty at a slot above the recorded mark, it durably records the slot (one write per new
 // slot). An error stops the message, so no vote is ever sent unrecorded.
-func (c *Component) Participating(_ context.Context, duty core.Duty) error {
+func (c *Component) Participating(ctx context.Context, duty core.Duty) error {
 	if duty.Type != core.DutyAttester {
 		return nil
 	}
@@ -512,13 +512,24 @@ func (c *Component) Participating(_ context.Context, duty core.Duty) error {
 		return nil
 	}
 
+	start := time.Now()
 	if err := writeFence(c.conf.FencePath, duty.Slot); err != nil {
 		return err
 	}
 
+	took := time.Since(start)
+	fenceWrite.Observe(took.Seconds())
+	log.Debug(ctx, "PQ participation fence written", z.U64("slot", duty.Slot), z.Str("took", took.String()))
+
 	c.fenceMark, c.fenceSet = duty.Slot, true
 
 	return nil
+}
+
+// Starting implements the consensus CommitAttachment: it records the participation fence when an instance this node
+// votes in starts, before its first message, off the message path (see Participating).
+func (c *Component) Starting(ctx context.Context, duty core.Duty) error {
+	return c.Participating(ctx, duty)
 }
 
 // RegisterBroadcast registers the function that sends this node's partials to its peers (parsigex Broadcast).
@@ -1305,6 +1316,7 @@ func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotStat
 		sel.Quorums = c.preference(f.Decided, s.committers)
 		s.selections[pubkey] = sel
 		withRho = append(withRho, pubkey)
+
 		rhoOutcomes.WithLabelValues("later").Inc()
 
 		log.Debug(ctx, "PQ rho from a COMMIT outside the decision certificate", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))

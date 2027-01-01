@@ -57,6 +57,10 @@ type CommitAttachment interface {
 	// slot before the first such message, so a later process observes the instance (the persisted participation
 	// fence). An error drops the message and ends the instance: no vote without the record.
 	Participating(ctx context.Context, duty core.Duty) error
+	// Starting is called once when an instance this node votes in starts (not an observer), before it runs. For a PQ
+	// duty it records the participation fence as Participating does, ahead of the first message, so that durable
+	// write is not on the path of a message at a round deadline. An error ends the instance before it runs.
+	Starting(ctx context.Context, duty core.Duty) error
 }
 
 // restartObserved counts the instances this node observed without voting, since it may have voted in them before a

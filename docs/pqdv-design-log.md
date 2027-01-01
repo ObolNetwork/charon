@@ -575,3 +575,16 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **The four "round-1 post of epoch 1 failed" lines at startup** are the fresh-mark guard (log 40) refusing
       epoch-1 shares as LATE on a node started mid-epoch with a fresh mark. Not a bug.
     - **New metric** `core_pqdv_rho_total{outcome}`: decided, waited and later.
+44. **The participation fence is written when an instance starts, not at a round deadline** (01-01, host job-0006 B1
+    slot 79).
+    - **Cause:** with the round-1 leader offline, each node's first message of the slot is its round-2 ROUND-CHANGE, at
+      the round-1 timeout. `Participating` wrote the fence (fsync, rename, directory fsync) on the QBFT loop right
+      there. It stalled about 1.16 s at all three nodes, past round 2's absolute deadline, and round 3 decided after
+      the PQ cutoff (`pqdv-review/QBFT-ROUND2-STALL.md`).
+    - **Fix:** a `CommitAttachment.Starting` hook, which `runInstance` calls once before `qbft.Run` for an instance this
+      node votes in. The durable write happens in round 1's slack. `Participating` still guards every message, and
+      returns at once once the mark is written, so no vote leaves before its slot's mark is durable.
+      `TestSlowFenceOfflineLeader` fails without the fix (round 3) and passes with it (round 2).
+    - **To confirm on the host:** `core_pqdv_participation_fence_write_seconds` and the debug log "PQ participation
+      fence written" with its duration.
+
