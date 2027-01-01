@@ -412,6 +412,8 @@ type pqHarness struct {
 
 	// hold is set before the nodes start, and read only after.
 	hold pqHold
+	// commitDelay, set before the nodes start, delays a node's COMMITs of a slot (nil: none).
+	commitDelay func(node int, slot uint64) time.Duration
 	// bmockOpts are the beacon mock's options, for another mock of the same chain.
 	bmockOpts []beaconmock.Option
 	anchor    uint64
@@ -665,6 +667,16 @@ type pqAttachment struct {
 }
 
 func (k pqAttachment) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
+	if k.h.commitDelay != nil {
+		if d := k.h.commitDelay(k.idx, duty.Slot); d > 0 {
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+
 	if hold := k.h.hold; hold.release != nil && duty.Slot == hold.slot && k.idx != hold.node {
 		select {
 		case <-hold.release:

@@ -548,3 +548,30 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Removed:** `--testnet-izar-fork-epoch` and `--testnet-slot-duration` from `charon create cluster`, `create
       dkg`, `dkg`, `create registration`, `create deposit` and `alpha test registration`. Shorter slots and fewer slots
       per epoch remain only in tests (the readiness harness, the beacon mock, test networks registered in code).
+43. **Recovery and liveness acceptance** (01-01, from the viability review). These are `TestPQDVLiveness` scenarios at
+    8 s slots with mock VCs, one cluster each. E is the first measured epoch, and the VCs post E+1's shares at slot 20
+    of E. Latency is combined after the attestation kickoff. Every scenario asserts safety: one root per (key, leaf)
+    at every VC, every combined signature verifies, and there is one signature per duty.
+    - **Restart after the post** (node 1 restarts at slot 21 of E): 72 of 72 duties combined across E to E+2, none
+      lost. The new process holds none of E's or E+1's shares, so a certificate with node 1 in it waits for the fourth
+      COMMIT: 79 waits, all of which formed rho. Latency p50 98 ms, p95 231 ms, max 319 ms.
+    - **Restart plus another node offline** (node 3 down from slot 21 of E to the end of E+1): 40 of 72 combined.
+      Every duty after the restart in E (8) and all of E+1 (24) were lost, as expected, because only two nodes held
+      shares. E+2 recovered fully, because the restarted node held the shares its VC posted to it. 141 waits, 48
+      formed rho, 93 VC reports without a selection. No unsafe release.
+    - **Delayed COMMITs** (node 2's COMMITs 300–800 ms late, its instance paused while it waits): 48 of 48 combined,
+      with no waits, because the other three decide and form rho. Latency p50 119 ms, max 255 ms.
+    - **Stale but readable mark** (`TestStaleParticipationMark`): charon resumes from a restored older mark, as the
+      review said. With the wall clock right at boot, the clock fence still covers every instance it voted in before,
+      however late it restarts. With the clock more than `restartMargin` behind, it could vote a second time in the
+      instances the clock misses. That case rests on QBFT counting this operator as its one fault and on the signer's
+      leaf record (one root per leaf), not on charon. A local fix can't tell an old file from a current one. The
+      options are trusted time at boot (as DVTEE does) or peer-witnessed marks: open.
+    - **Host job-0005 K4, slot 117:** a decide-before-prepare (log 37) at a share holder, while the restarted node
+      (no shares) was in the certificate, lost the slot at every node. It was 1 of 67 instances, and nothing unsafe
+      happened (`pqdv-review/k4-slot117-analysis.md`). The amplifier is the restart's share loss. The fix is in the
+      VC, with no consensus change: post the current and next epoch's entries again when the middleware's event stream
+      reopens. A replay releases nothing new. A Silver patch is proposed; the mock VC has the same gap.
+    - **The four "round-1 post of epoch 1 failed" lines at startup** are the fresh-mark guard (log 40) refusing
+      epoch-1 shares as LATE on a node started mid-epoch with a fresh mark. Not a bug.
+    - **New metric** `core_pqdv_rho_total{outcome}`: decided, waited and later.

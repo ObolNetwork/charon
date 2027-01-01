@@ -997,8 +997,10 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		c.reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
 
 		if err != nil {
+			rhoOutcomes.WithLabelValues("waited").Inc()
 			log.Debug(ctx, "No PQ rho from the decided commits, waiting for a later COMMIT", z.Any("pubkey", pubkey), z.I64("round", round), z.Str("reason", err.Error()))
 		} else {
+			rhoOutcomes.WithLabelValues("decided").Inc()
 			sel.Rho, sel.Decided = &rho, set
 		}
 
@@ -1303,6 +1305,7 @@ func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotStat
 		sel.Quorums = c.preference(f.Decided, s.committers)
 		s.selections[pubkey] = sel
 		withRho = append(withRho, pubkey)
+		rhoOutcomes.WithLabelValues("later").Inc()
 
 		log.Debug(ctx, "PQ rho from a COMMIT outside the decision certificate", z.Any("pubkey", pubkey), z.U64("quorum", uint64(f.Decided)))
 	}

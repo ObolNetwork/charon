@@ -1402,3 +1402,63 @@ func TestWallSlotFunc(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleParticipationMark restores an older, readable participation mark after the node voted later: a backup taken
+// after slot 20, restored after a crash in slot 25 that followed votes in slots 21 to 25. charon resumes from the file
+// (it cannot tell an old mark from a current one), so the persisted fence covers only up to 20. The clock fence covers
+// every instance that may have run before boot, so with the wall clock right at boot the node votes in none of 21 to
+// 25 again, however late it restarts. A clock behind by more than restartMargin at boot leaves the instances it misses
+// uncovered: the node could vote a second time in them. That case rests on QBFT tolerating this operator as its one
+// faulty node and on the VC's or signer's leaf record (one root per leaf), not on charon.
+func TestStaleParticipationMark(t *testing.T) {
+	const slotDuration = 12 * time.Second
+
+	genesis := time.Unix(1_000_000, 0)
+	slotStart := func(slot uint64) time.Time { return genesis.Add(slotDuration * time.Duration(slot)) }
+
+	conf := newTestComponent(t, 0, 0).conf
+	conf.EarliestStart = EarliestStartFunc(genesis, slotDuration, nil, func(core.Duty) time.Duration { return 3 * time.Second })
+	conf.Now = func() time.Time { return slotStart(20) }
+
+	first, err := New(conf)
+	require.NoError(t, err)
+	require.NoError(t, first.Participating(t.Context(), core.NewAttesterDuty(20)))
+
+	backup, err := os.ReadFile(conf.FencePath)
+	require.NoError(t, err)
+
+	for slot := uint64(21); slot <= 25; slot++ {
+		require.NoError(t, first.Participating(t.Context(), core.NewAttesterDuty(slot)))
+	}
+
+	require.NoError(t, os.WriteFile(conf.FencePath, backup, 0o600))
+
+	for _, tc := range []struct {
+		name   string
+		boot   time.Time
+		revote []uint64 // Slots of 21 to 25 the restarted node would vote in again.
+	}{
+		{name: "clock right, restart 2 s after the crash", boot: slotStart(25).Add(2 * time.Second)},
+		{name: "clock right, restart 2 min later", boot: slotStart(35)},
+		{name: "clock behind by less than the margin", boot: slotStart(25).Add(-500 * time.Millisecond)},
+		{name: "clock 2 slots behind", boot: slotStart(23).Add(2 * time.Second), revote: []uint64{24, 25}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := conf
+			c.Now = func() time.Time { return tc.boot }
+
+			restarted, err := New(c)
+			require.NoError(t, err)
+
+			var revote []uint64
+
+			for slot := uint64(21); slot <= 25; slot++ {
+				if !restarted.Observer(core.NewAttesterDuty(slot)) {
+					revote = append(revote, slot)
+				}
+			}
+
+			require.Equal(t, tc.revote, revote)
+		})
+	}
+}
