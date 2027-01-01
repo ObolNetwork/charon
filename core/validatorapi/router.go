@@ -440,8 +440,38 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 				endpoints[i].Handler = pqProposerDuties(o.pqDuties)
 			case "ptc_duties":
 				endpoints[i].Handler = pqPTCDuties(o.pqDuties)
+			// No sync committee, aggregate subscription or exit duty for a leanXMSS cluster (pqnoop.go).
+			case "sync_committee_duties":
+				endpoints[i].Handler = pqNoSyncDuties()
+			case "aggregate_sync_committee_selections":
+				endpoints[i].Handler = pqNoSyncSelections()
+			case "sync_committee_contribution":
+				endpoints[i].Handler = pqNoSyncContribution()
+			case "submit_sync_committee_messages", "submit_contribution_and_proofs":
+				endpoints[i].Handler = pqNoOp(e.Name)
+			case "submit_voluntary_exit":
+				endpoints[i].Handler = pqDropExit()
 			default:
 			}
+		}
+
+		// The subscriptions are otherwise proxied to the beacon node.
+		for _, name := range []string{"beacon_committee_subscriptions", "sync_committee_subscriptions"} {
+			endpoints = append(endpoints, struct {
+				Name              string
+				Path              string
+				Handler           handlerFunc
+				Methods           []string
+				Encodings         []contentType
+				ResponseEncodings []contentType
+				MaxBody           int64
+			}{
+				Name:      name,
+				Path:      "/eth/v1/validator/" + name,
+				Handler:   pqNoOp(name),
+				Methods:   []string{http.MethodPost},
+				Encodings: []contentType{contentTypeJSON},
+			})
 		}
 
 		endpoints = append(endpoints, struct {

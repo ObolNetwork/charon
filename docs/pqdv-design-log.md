@@ -604,3 +604,11 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **To confirm on the host:** `core_pqdv_participation_fence_write_seconds` and the debug log "PQ participation
       fence written" with its duration.
 
+45. **The validator API answers the duties a leanXMSS cluster doesn't run, with no effect** (01-01, lead decision;
+    host C1 job-0007 found Silver answering forwarded committee subscriptions with a 400). For a v2 cluster:
+    - **Success, dropped:** beacon committee and sync committee subscriptions (otherwise proxied), sync committee
+      messages and contributions, and voluntary exits. Exits log at info, because an operator submits them by hand.
+    - **No duty:** sync committee duties answer an empty list and sync committee selections an empty result, so a VC
+      never prepares sync work. A sync committee contribution request gets a 404.
+    - Nothing reaches the beacon node or the BLS handlers (`core/validatorapi/pqnoop.go`, `TestPQNoOpEndpoints`). BLS
+      clusters are unchanged. Stripping the code behind these duties comes later.
