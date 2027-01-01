@@ -19,7 +19,20 @@ import (
 //	message       = keccak256(DepositDomain ‖ uint256(chain_id) ‖ configuration) ‖ 0^8
 //
 // configuration is the SSZ ValidatorDepositRequest without its amount, so the amount is not signed.
+//
+// NOT YET THE MERGED EIP. This follows the 12-30 draft (1917feab). The merged EIP-8394 (13161a65, 12-31, and later
+// edits) splits it in two, and this proof matches neither:
+//   - a direct deposit (request type 0x07) signs the full 116-byte record, amount included, under
+//     keccak256("PQ validator deposit v1");
+//   - a preregistration (0x0b) signs the 108-byte configuration under keccak256("PQ validator preregistration v1"),
+//     and a finalization (0x0c) lets a funder pick the amount.
+//
+// consensus-specs v1.7.5 still cites an older EIP commit (98ec91fb), and no orb devnet has the deposit contract
+// (sys-asm#67). Realign once they converge; for a DV, preregistration plus finalization is the likely fit (one proof,
+// any amount). Leaf 1 signs once, so don't sign it on keys meant to last until then.
 const (
+	// GweiPerETH converts whole ETH to gwei.
+	GweiPerETH = 1_000_000_000
 	// DepositLeaf is the fixed one-off leaf of the deposit proof of possession.
 	DepositLeaf = 1
 	// DepositConfigurationSize is the size of the signed configuration.

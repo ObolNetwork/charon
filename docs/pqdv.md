@@ -141,7 +141,7 @@ on ethresear.ch.
 | Cluster lock v2.0.0 (`cluster` package): the definition carries the scheme, layout and lifetime; each validator its 40-byte key, its VRF root and its cache's root, SHA-256 and size; every node signs the lock hash; `dkg_algorithm` (`leanxmss-dkg/1` or `dealer/1`) names the type of key ceremony, pinned into tlxmss so a keystore and its lock agree; the operators' signatures attest the terms and the completed ceremony (design log 41) | works (design log 29) |
 | Trusted dealer: `charon create cluster` writes every node's v2 output, as in v1 | works |
 | Migration registration: `charon create registration` pairs the v2 lock's validators with the v1 BLS lock's by order (`--bls-lock-file`) and signs each proof of possession at leaf 0; `sign`, `combine` and `fetch` under it carry a `--prepare` request between cold machines, as files or through the stubbed API; no override for keys of the ceremony or the dealer | works (design log 32); the p2p ceremony is a stub |
-| `charon alpha test registration`: checks a registration, consolidation or Izar deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
+| `charon alpha test registration`: checks a registration or consolidation before anyone sends it (`--request registration`, `consolidation`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
 | Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
 | Carrier hardening: `no-store` on every response, explicit rejection of malformed PQ submissions. The PQ routes ride the normal validator API listener, which, as for BLS, must not be exposed beyond the VC (selections aren't scoped per caller) | works |
 | Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, from the scheduler's cached view (`NewPQSchedulerDuties`) |
@@ -255,45 +255,52 @@ this order:
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
 5. **A devnet,** with a PQ-capable validator client and kurtosis configs. `charon run` serves a v2 lock (design log 39).
 
+## consensus-specs v1.7.5 (orb-devnet-2)
+
+orb-devnet-2 (genesis 2027-01-01, every fork including Izar at epoch 0) runs v1.7.5 plus one orbit-measurements
+commit (`3da78e0f`) that sweeps the core size. Clients: Lighthouse, Prysm, Teku and Lodestar; Silver isn't on it.
+What changed for this branch against v1.7.3:
+
+- **Presets:** `CORE_SIZE` 5,120 (7,168 at v1.7.3; the devnet sweeps it between 4,096 and 19,456),
+  `MAX_ATTESTATION_SIGNATURES_PER_BLOCK` 576 (1,024), orbit signatures per block 96 (128), PTC 64
+  (`PTC_SIZE_IZAR`; Prysm's spec calls it `PTC_SIZE`). charon takes duties from the beacon node, so nothing here is
+  computed by charon; the beacon mock and tests use the v1.7.5 numbers.
+- **Unchanged for attestations:** the domains, `compute_signing_root`, `SingleAttestation`, `AttestationData`, the
+  40-byte key (P ‖ root) and the VRF. A block's attestation signatures are ordered by attester index.
+- **leanVM 0.27 keys are the same scheme.** All 317 signatures of a live orb-devnet-2 attestation verify with tlxmss's
+  leanVM 0.26 verifier, and the block's randao VRF proof with the spec's check (tlxmss `tests/orb_devnet_2.rs`).
+- **Prysm's validator records** omit `version` and carry `withdrawal_credentials`; our go-eth2-client fork decodes
+  them (`izar` a9b8d8b).
+- **Deposits:** v1.7.5 refunds the v1.7.3 unsigned deposit, and EIP-8394's signed deposit differs from charon's proof
+  (above).
+
 ## consensus-specs v1.7.3
 
 v1.7.3 (f6c55716) is the base of orb-devnet-1. What changed for this branch, against the `pq-orbit` eda0e51e it
 followed:
 
-- **Orbit is in Izar.** The attesting set (`get_attesting_set`, `CORE_SIZE` 7,168, `ORBIT_SIZE` 1,024,
+- **Orbit is in Izar.** The attesting set (`get_attesting_set`, `CORE_SIZE` 7,168 at v1.7.3, `ORBIT_SIZE` 1,024,
   `ATTESTING_SET_EPOCHS` 3), the PTC, the signing root padding and the signing functions are unchanged, so
   `orbit-v0` keeps its name and leaves; only the spec it cites changes. `MAX_EFFECTIVE_BALANCE_IZAR` is 8,192 ETH.
 - **No EIP-8205 preregistrations** (#6056) and **no voluntary exits** (#6069): a validator exits with a full-exit EL
   withdrawal request from its execution address, which needs no validator signature. The Izar validator record keeps
   an `execution_address` and a `max_effective_balance`, not withdrawal credentials.
-- **Izar deposits were unsigned at v1.7.3** (#6117 signs them again, below). The deposit's 48 B `pubkey` is `0x00×8 ‖ XMSS key`, its 96 B `signature` field holds
-  the VRF root and 56 zero bytes, and the CL checks no signature. The last 20 bytes of the withdrawal credentials
-  become the execution address; bytes 1 and 2 can set the sweep threshold in whole ETH, little-endian (below 32 or
-  above 8,192 it is 8,192). A `0x00` prefix creates no validator, and a deposit to a key already in the registry tops
-  it up. Beacon APIs may show the key as 40 B or as the padded 48 B; tooling accepts both.
-- **Signed deposits are coming back** (consensus-specs #6117 on master, after v1.7.4): EIP-8394 deposits carry a
-  proof of possession over the chain id and the configuration (key, VRF root, execution address, maximum effective
-  balance), as ethereum/EIPs#12968 revises it. `charon create deposit` signs it once at leaf 1 with local shares and
-  writes `deposits/deposit_data-<timestamp>.json` with no calldata, since the contract isn't fixed (design log 38).
-  Leaf 0 is the EIP-8483 proof of possession; leaf 2 (the exit) signs nothing.
+- **Izar deposits were unsigned at v1.7.3, and v1.7.5 refunds them.** The v1.7.3 deposit (`0x00×8 ‖ XMSS key`, the VRF
+  root in the signature field) is gone: consensus-specs #6128 and #6117 refund a legacy deposit to the execution
+  address of `0x01`/`0x02`/`0xB0` credentials and discard it otherwise. charon no longer builds or checks it (the
+  `--request izar-deposit` check and its writer are removed). Beacon APIs may show a key as 40 B (Prysm) or zero-padded
+  to 48 B (Silver); tooling accepts both.
+- **Signed deposits are back (EIP-8394, #6117 in v1.7.5), but charon's proof is an older draft.** `charon create
+  deposit` signs, once at leaf 1, the 12-30 draft's proof over the chain id and the 108-byte configuration (key, VRF
+  root, execution address, maximum effective balance) under the deposit domain, and writes
+  `deposits/deposit_data-<timestamp>.json` with no calldata (design log 38). The merged EIP-8394 differs: a direct
+  deposit signs the full 116-byte record including the amount, and a preregistration signs the configuration under its
+  own domain. v1.7.5 still cites an older EIP commit and no orb devnet has the deposit contract, so the proof isn't
+  realigned yet; use it only on disposable keys. Leaf 0 is the EIP-8483 proof of possession; leaf 2 (the exit) signs
+  nothing.
 - **Keystores name their chain.** A keystore carries `chain_id` and `role` under its checksum (ERC-8519). The key
   ceremony and the dealer write the lock network's chain id, and every signer open refuses a keystore for another
   chain than the lock's.
-- **Unsigned deposits bring back front-running and reorg risk.** With no signature and no preregistration, nothing
-  binds a key to its withdrawal credentials before the first deposit lands. Anyone who sees a deposit for a key in the
-  mempool can send a cheaper one with their own credentials first, and the victim's deposit then tops up the
-  attacker's validator; a reorg that drops the first deposit opens the same race again. Our tooling mitigates this:
-  - **private submission:** send deposits through a private transaction RPC or builder, never the public mempool
-    (charon never sends a transaction; its checks say so);
-  - **wait for finality:** fund a new key with a small first deposit, and send the rest only once that deposit is
-    finalized and the beacon node shows the key with our execution address;
-  - **refuse to deposit to keys we didn't fund:** `charon alpha test registration --request izar-deposit` fails a key
-    that the beacon node already knows, or has pending, with another execution address, so a top-up never lands on
-    someone else's validator, and warns while the key's first deposit is not finalized. It also builds and writes the
-    unsigned deposits (`--write`).
-
-  A "blank keys now, addresses later" flow would need a binding of key to address before the first deposit, which
-  Izar doesn't have.
 - **sys-asm.** charon's EIP-8483 constants (proof-of-possession domain, fee, verifier address and ABI length,
   little-endian sweep threshold) follow sys-asm 38c6ece0, the orb-devnet-1 pin. sys-asm#64 (hegota-devnet-2) changes
   them: split validator and builder PoP domains, no fee, a big-endian sweep threshold in calldata and new addresses.

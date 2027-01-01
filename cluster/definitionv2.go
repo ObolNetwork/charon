@@ -11,7 +11,7 @@ import (
 )
 
 // A v2 definition and lock describe a single-scheme leanXMSS cluster. The definition keeps v1.12's fields except the
-// deposit amounts and the compounding flag (Izar deposits are unsigned and carry an execution address), and adds the
+// deposit amounts and the compounding flag (an Izar deposit names its amount and execution address itself), and adds the
 // scheme, the leaf layout and the keys' lifetime. Each lock validator carries its 40-byte group key, its VRF root and
 // its public cache's root, SHA-256 and size; there are no public shares, deposit data, builder registrations or signature
 // aggregate (a leanXMSS signature of the lock would burn a leaf of every key). The anchor epoch is the network's Izar

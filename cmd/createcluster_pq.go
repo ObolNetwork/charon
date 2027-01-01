@@ -39,7 +39,7 @@ func checkPQClusterFlags(conf *clusterConfig) error {
 	case conf.SplitKeys || len(conf.KeymanagerAddrs) > 0 || conf.Publish || conf.Zipped:
 		return errors.New("leanXMSS clusters do not support --split-existing-keys, --keymanager-addresses, --publish or --zipped")
 	case len(conf.DepositAmounts) > 0 || conf.Compounding:
-		return errors.New("leanXMSS deposits are unsigned: --deposit-amounts and --compounding do not apply")
+		return errors.New("--deposit-amounts and --compounding do not apply to a leanXMSS cluster: charon create deposit signs its EIP-8394 deposit proofs")
 	}
 
 	return nil

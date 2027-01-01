@@ -78,8 +78,6 @@ type testRegistrationConfig struct {
 	Signature        string
 	CheckFile        string
 	SweepETH         uint64
-	AmountETH        uint64
-	CredsPrefix      string
 	WithdrawalHex    string
 	Format           string
 
@@ -91,7 +89,6 @@ type testRegistrationConfig struct {
 	ExecutionEndpoint    string
 	BeaconEndpoint       string
 	RegistrationContract string
-	DepositContract      string
 	Verifier             string
 
 	WriteDir string
@@ -148,8 +145,6 @@ type regRequest struct {
 	HasWithdrawal  bool
 	Credentials    [pqreg.CredentialsSize]byte
 
-	// AmountGwei is the amount of an Izar deposit.
-	AmountGwei uint64
 	// ExecutionAddress and MaxEffectiveBalance (gwei) are what an EIP-8394 deposit proof binds.
 	ExecutionAddress    [20]byte
 	MaxEffectiveBalance uint64
@@ -179,10 +174,6 @@ type regRequest struct {
 	msgErr      error
 	signErr     error
 	cdErr       error
-
-	// izarFile is the deposit file entry of an Izar deposit; izar what the beacon node knows of its key.
-	izarFile *izarDepositEntry
-	izar     izarState
 
 	// Set by the checks.
 	verified bool // The signature verified, locally or with the on-chain verifier.
@@ -225,10 +216,7 @@ func newTestRegistrationCmd(runFunc func(context.Context, io.Writer, testRegistr
 
 Registration: check the execution layer request that binds a post-quantum (leanXMSS) key to a validator, before anyone sends it:
 the EIP-8483 migration registration of an existing validator (ethereum/sys-asm#62, with its proof of possession at
-leaf 0), an EIP-8483 consolidation into an already registered validator, or the unsigned Izar deposit of a new
-validator (consensus-specs v1.7.3: the key as 0x00×8 ‖ key, the VRF root in the signature field). An Izar deposit binds nothing before it lands, so the checks fail a key that the beacon node already knows,
-or has pending, with another execution address (never deposit to a key you didn't fund), and warn while the key's
-first deposit is not finalized; send deposits privately, not to the public mempool.
+leaf 0), or an EIP-8483 consolidation into an already registered validator.
 It builds the calldata from the key and the withdrawal address, verifies the signature with tlxmss (pq build tag),
 simulates the call on an execution node, reads the beacon node for an existing
 registration or validator. It never sends a transaction. With --sign-pop and at
@@ -241,13 +229,7 @@ charon without the pq build tag exits 1. A failed --publish exits 4. --json, bat
 groups, and nothing prompts.
 
 ` + exitCodesHelp,
-		Example: `  # Build, check and write the unsigned Izar deposits of every validator of a cluster, refusing keys that the beacon
-  # node knows with another execution address; send them privately, a small first deposit before the rest.
-  charon alpha test registration --request izar-deposit --bls-lock-file .charon/cluster-lock.json \
-    --lock-file leanxmss/.charon/cluster-lock.json --amount 1 --deposit-contract 0x... \
-    --execution-endpoint http://localhost:8545 --beacon-endpoint http://localhost:5052 --write out --json
-
-  # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
+		Example: `  # Time a key ceremony of this machine as one operator of the cluster of the lock, as one JSON object.
   charon alpha test registration --groups keygen --lock-file .charon/cluster-lock.json --json
 
   # Check the registrations of validators 0 and 2 of a cluster from its locks, and write the checked ones.
@@ -300,7 +282,7 @@ groups, and nothing prompts.
 
 func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f := cmd.Flags()
-	f.StringVar(&c.Request, "request", regKindRegistration, "Request to check: registration (EIP-8483 migration of an existing validator), consolidation (EIP-8483, into a registered target) or izar-deposit (the unsigned deposit of a new validator, consensus-specs v1.7.3).")
+	f.StringVar(&c.Request, "request", regKindRegistration, "Request to check: registration (EIP-8483 migration of an existing validator) or consolidation (EIP-8483, into a registered target).")
 	f.StringVar(&c.BLSPubkey, "bls-pubkey", "", "BLS public key of the validator (registration, consolidation); taken from --bls-lock-file when empty.")
 	f.StringVar(&c.TargetPubkey, "target-pubkey", "", "BLS public key of the consolidation target, which must have registered its own PQ key.")
 	f.StringVar(&c.XMSSPubkey, "xmss-pubkey", "", "leanXMSS public key (40 bytes hex); taken from --keystore or --lock-file when empty.")
@@ -316,10 +298,8 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
 	f.StringVar(&c.RecordsDir, "records-dir", "", "Directory of the leaf records of the --keystore shares for --sign-pop, one subdirectory per operator index. Use the shares' own one-off records: they refuse a second, different message at leaf 0.")
 	f.StringVar(&c.Signature, "signature", "", "The 2,264-byte leanXMSS signature in hex: the proof of possession of a registration.")
-	f.StringVar(&c.CheckFile, "registration-file", "", "A pq_registration_data-<timestamp>.json (ethstaker-deposit-cli or charon), or with --request izar-deposit a charon deposit_data-<timestamp>.json, to check entry by entry. Without key inputs, each entry is a request.")
-	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH: 0 for none, or 32 to 2048 for a registration, 32 to 8192 for an Izar deposit (bytes 1 and 2 of its withdrawal credentials).")
-	f.Uint64Var(&c.AmountETH, "amount", 32, "Izar deposit: amount in whole ETH.")
-	f.StringVar(&c.CredsPrefix, "withdrawal-credentials-prefix", "0x02", "Withdrawal credentials prefix of a deposit: 0x01 or 0x02 (0x00 creates no Izar validator).")
+	f.StringVar(&c.CheckFile, "registration-file", "", "A pq_registration_data-<timestamp>.json (ethstaker-deposit-cli or charon) to check entry by entry. Without key inputs, each entry is a request.")
+	f.Uint64Var(&c.SweepETH, "sweep-threshold", 0, "Sweep threshold in whole ETH: 0 for none, or 32 to 2048 for a registration.")
 	f.StringVar(&c.Format, "leanxmss-format", string(pqreg.PinnedFormat), "leanXMSS wire format of the signature: leanxmss-160-v1, the lean-xmss format that charon's tlxmss pin signs (P ‖ root keys, big-endian leaf index). The leanVM 0.24 format is no longer supported.")
 	f.StringVar(&c.WithdrawalHex, "withdrawal-address", "", "Withdrawal address that sends the request; taken from --bls-lock-file when empty.")
 	f.StringVar(&c.Network, "network", "", "Network name (mainnet, hoodi, sepolia, ...) for the chain id and genesis fork version, and the network_name of a written file.")
@@ -327,9 +307,8 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.ExecutionEndpoint, "execution-endpoint", "", "Execution node JSON-RPC endpoint for the read-only simulation (eth_call, eth_estimateGas). Nothing is sent.")
 	f.StringVar(&c.BeaconEndpoint, "beacon-endpoint", "", "Beacon node API endpoint to read the validator, registration and finality.")
 	f.StringVar(&c.RegistrationContract, "registration-contract", "", "Address of the EIP-8483 validator registration contract (the predeploy address is not fixed yet).")
-	f.StringVar(&c.DepositContract, "deposit-contract", "", "Address of the deposit contract: the network's, for an Izar deposit (simulated, never sent).")
 	f.StringVar(&c.Verifier, "verifier-address", pqreg.VerifierAddress, "Address of the leanXMSS verifier that the registration contract calls (ethereum/lean-xmss, EIP-7997 CREATE2 with the placeholder salt 42).")
-	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json, or deposits/deposit_data-<timestamp>.json for Izar deposits. Never sends them.")
+	f.StringVar(&c.WriteDir, "write", "", "Write the checked requests as ethstaker-compatible JSON under this directory: pq_registrations/pq_registration_data-<timestamp>.json. Never sends them.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout (entries with their checks, written files, errors with stable codes) instead of the table; logs go to stderr.")
 	f.StringSliceVar(&c.Groups, "groups", []string{registrationGroupRequests}, "Groups of tests to run, comma separated: registration (check the requests below) and keygen (time a key ceremony of this machine as one operator of the cluster: about --duration of CPU work, then internet latency and bandwidth tests against Ookla servers).")
 	f.Uint64Var(&c.LifetimeEpochs, "lifetime-epochs", dvlayout.MainnetLifetimeEpochs, "Keygen: lifetime of the key to time in epochs; 246544 is about three years, 12600 the devnet lifetime.")
@@ -445,12 +424,7 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 				continue
 			}
 
-			run := testCases[t]
-			if r.Kind == regKindIzarDeposit {
-				run = izarRegistrationTest(t.name)
-			}
-
-			results = append(results, run(timeoutCtx, &cfg, r))
+			results = append(results, testCases[t](timeoutCtx, &cfg, r))
 		}
 
 		for _, res := range results {
@@ -510,8 +484,6 @@ func runTestRegistration(ctx context.Context, w io.Writer, cfg testRegistrationC
 			switch {
 			case r.failed:
 				log.Warn(ctx, "Not writing a request with a failed check", nil, z.Str("request", r.Label))
-			case r.Kind == regKindIzarDeposit && cfg.BeaconEndpoint == "":
-				log.Warn(ctx, "Writing an Izar deposit without the beacon checks (no --beacon-endpoint): check the key is not already taken, and wait for the finality of a first deposit, before sending it", nil, z.Str("request", r.Label))
 			case r.Signature != nil && !r.verified:
 				log.Warn(ctx, "Writing a request whose signature was not verified (no pq build, no execution endpoint)", nil, z.Str("request", r.Label))
 			default:
@@ -627,9 +599,9 @@ func loadRegistrationRequests(ctx context.Context, cfg *testRegistrationConfig) 
 	}
 
 	switch cfg.Request {
-	case regKindRegistration, regKindConsolidation, regKindIzarDeposit:
+	case regKindRegistration, regKindConsolidation:
 	default:
-		return errors.New("unknown --request, expected registration, consolidation or izar-deposit", z.Str("request", cfg.Request))
+		return errors.New("unknown --request, expected registration or consolidation", z.Str("request", cfg.Request))
 	}
 
 	if cfg.SignPoP && cfg.Request != regKindRegistration {
@@ -642,10 +614,6 @@ func loadRegistrationRequests(ctx context.Context, cfg *testRegistrationConfig) 
 
 	if _, err := pqreg.ParseFormat(cfg.Format); err != nil {
 		return err
-	}
-
-	if cfg.Request == regKindIzarDeposit {
-		return loadIzarDepositRequests(ctx, cfg)
 	}
 
 	if cfg.SignPoP && cfg.RecordsDir == "" {
@@ -776,7 +744,7 @@ func lockValidatorCount(cfg *testRegistrationConfig) (int, error) {
 
 // requestFromFlags builds the request of the key inputs. Input errors land in loadErr, which KeyMaterial reports.
 func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regRequest {
-	r := &regRequest{Kind: cfg.Request, SweepThreshold: cfg.SweepETH, AmountGwei: cfg.AmountETH * pqreg.GweiPerETH, Format: pqreg.Format(cfg.Format)}
+	r := &regRequest{Kind: cfg.Request, SweepThreshold: cfg.SweepETH, Format: pqreg.Format(cfg.Format)}
 	r.Label = r.Kind
 
 	fail := func(err error) *regRequest {
@@ -928,19 +896,11 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 		r.Signature, r.SigSource = sig, "--signature"
 	}
 
-	if r.HasWithdrawal && r.Kind == regKindIzarDeposit {
-		if err := izarCredentials(cfg, r); err != nil {
-			return fail(err)
-		}
-	}
-
 	if err := setChain(cfg, r); err != nil {
 		return fail(err)
 	}
 
 	switch {
-	case r.Kind == regKindIzarDeposit && r.HasXMSS:
-		r.Label = "izar deposit 0x" + hex.EncodeToString(r.XMSSPubkey[:])[:16]
 	case r.HasBLS:
 		r.Label = r.Kind + " 0x" + hex.EncodeToString(r.BLSPubkey[:])[:16]
 	default: // The label stays the kind.
@@ -1206,11 +1166,6 @@ func regChainIDTest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 // with --sign-pop) and the calldata. Errors land on the request for the checks to report.
 func prepareRequest(ctx context.Context, cfg *testRegistrationConfig, r *regRequest) {
 	if r.loadErr != nil {
-		return
-	}
-
-	if r.Kind == regKindIzarDeposit {
-		prepareIzarRequest(ctx, cfg, r)
 		return
 	}
 
@@ -1859,19 +1814,18 @@ func pqRegEntryOf(r *regRequest) regEntry {
 		pqData := pqreg.PQData(r.XMSSPubkey, r.VRFRoot)
 		e.BLSPubkey, e.XMSSPubkey, e.VRFRoot, e.SweepThreshold = hx(r.BLSPubkey[:]), hx(r.XMSSPubkey[:]), hx(r.VRFRoot[:]), &sweep
 		e.PQData, e.Signature = hx(pqData[:]), hx(r.Signature)
-	default: // Izar deposits have their own file (izarEntryOf).
+	default: // Deposits have their own file (depositEntryOf).
 	}
 
 	return e
 }
 
 // writeRegistrationFiles writes the requests that have calldata: EIP-8483 requests (registrations first) to
-// pq_registrations/pq_registration_data-<unix seconds>.json, Izar deposits to deposits/deposit_data-<unix
+// pq_registrations/pq_registration_data-<unix seconds>.json, deposit proofs to deposits/deposit_data-<unix
 // seconds>.json.
 func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]string, error) {
 	var (
 		regs, cons []regEntry
-		izars      []izarDepositEntry
 		deps       []depositEntry
 	)
 
@@ -1883,8 +1837,6 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 		switch r.Kind {
 		case regKindDeposit:
 			deps = append(deps, depositEntryOf(r))
-		case regKindIzarDeposit:
-			izars = append(izars, izarEntryOf(r))
 		case regKindRegistration:
 			regs = append(regs, pqRegEntryOf(r))
 		case regKindConsolidation:
@@ -1901,7 +1853,6 @@ func writeRegistrationFiles(dir string, reqs []*regRequest, now time.Time) ([]st
 		n           int
 	}{
 		{"pq_registrations", "pq_registration_data", append(regs, cons...), len(regs) + len(cons)},
-		{"deposits", "deposit_data", izars, len(izars)},
 		{"deposits", "deposit_data", deps, len(deps)},
 	} {
 		if f.n == 0 {

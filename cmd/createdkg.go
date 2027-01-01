@@ -232,7 +232,7 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 	depositAmounts, compounding := conf.DepositAmounts, conf.Compounding
 	if conf.LeanXMSS {
 		if len(depositAmounts) > 0 || compounding {
-			return errors.New("leanXMSS deposits are unsigned: --deposit-amounts and --compounding do not apply")
+			return errors.New("--deposit-amounts and --compounding do not apply to a leanXMSS cluster: charon create deposit signs its EIP-8394 deposit proofs")
 		}
 
 		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoLeanXMSS, cluster.LayoutOrbitV0, conf.KeyLifetimeEpochs))

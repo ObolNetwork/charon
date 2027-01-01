@@ -19,7 +19,7 @@ func TestCreateClusterPQFlags(t *testing.T) {
 	}{
 		{[]string{"--dealer"}, "unknown flag: --dealer"},
 		{[]string{"--zipped"}, "do not support"},
-		{[]string{"--compounding"}, "deposits are unsigned"},
+		{[]string{"--compounding"}, "do not apply to a leanXMSS cluster"},
 	} {
 		_, _, err := runCLI(t, append(base, tc.args...)...)
 		require.ErrorContains(t, err, tc.err, tc.args)

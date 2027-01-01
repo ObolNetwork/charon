@@ -7,8 +7,7 @@
 //     root) ‖ vrf_root (40)) ‖
 //     sweep_threshold (2, little-endian ETH) ‖ a 2,264-byte leanXMSS proof of possession, 2,394 bytes;
 //   - the EIP-8483 consolidation (consensus-specs #5987): bls_pubkey (48) ‖ 32 zero bytes ‖ target_pubkey (48), 128
-//     bytes, with no proof of possession;
-//   - the unsigned deposit of a new validator under Izar (consensus-specs v1.7.3, see izar.go).
+//     bytes, with no proof of possession.
 //
 // The EIP-8483 constants (PoPDomain, FeeWei, VerifierAddress, VerifierCalldataSize, the little-endian sweep threshold)
 // follow sys-asm 38c6ece0 (SysAsmPin), the commit that orb-devnet-1 has in its genesis. sys-asm#64 (for
