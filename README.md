@@ -43,6 +43,14 @@ There is always the [charon godocs](https://pkg.go.dev/github.com/obolnetwork/ch
 
 A table detailing Charon compatibility with upstream consensus clients and downstream validators can be found [in the changelog](https://github.com/ObolNetwork/charon/releases) of each release, in the **Compatibility Matrix** section.
 
+## Post-quantum Ethereum
+
+Charon is being built for Ethereum's move to post-quantum (leanXMSS) validator signatures. The branch
+[`oisin/pqdv`](https://github.com/ObolNetwork/charon/tree/oisin/pqdv) runs threshold leanXMSS key generation over
+hybrid post-quantum p2p, and a post-quantum validator client attesting through charon within the slot. Status,
+measured performance and what remains are in [docs/pqdv.md](https://github.com/ObolNetwork/charon/blob/oisin/pqdv/docs/pqdv.md)
+on that branch.
+
 ## Version compatibility
 
 Considering [semver](https://semver.org) as the project's versioning scheme, two given versions of Charon are:
