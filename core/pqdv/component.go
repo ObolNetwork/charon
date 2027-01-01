@@ -65,9 +65,13 @@ type Config struct {
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
 	// Verify checks a full leanXMSS signature.
 	Verify func(pubkey [PublicKeySize]byte, msg [RootSize]byte, sig []byte) bool
-	// CurrentSlot returns the wall clock slot; nil skips the epoch check of posted shares. New refuses a config with
-	// neither CurrentSlot nor EarliestStart: the restart fence and barrier fail closed.
+	// CurrentSlot returns the wall clock slot, 0 before genesis (WallSlotFunc); nil skips the epoch check of posted
+	// shares. New refuses a config with neither CurrentSlot nor EarliestStart: the restart fence and barrier fail
+	// closed.
 	CurrentSlot func() uint64
+	// BeforeGenesis reports whether the wall clock is before genesis (WallSlotFunc). A node started then is before the
+	// cluster's first possible duty, so a fresh participation mark resumes without the epoch wait. Nil is never.
+	BeforeGenesis func() bool
 	// RhoWait bounds the wait of the selections header for rho after the decision: for COMMITs outside the decision
 	// certificate that complete a quorum (ObserveCommit). A DV still without rho after it gets no selection, and its
 	// duty is missed.
@@ -103,6 +107,23 @@ const AttestationDeadline = 6600 * time.Millisecond
 // SignBudget is reserved before a duty's usefulness deadline for what follows the release of rho: VC signing, the
 // combine and gossip.
 const SignBudget = 600 * time.Millisecond
+
+// WallSlotFunc returns the wall clock slot from genesis, 0 before it, and whether the clock is before genesis. A
+// duration before genesis is negative, so converting it to a slot directly would wrap to a huge slot and fence the
+// node forever.
+func WallSlotFunc(genesis time.Time, slotDuration time.Duration, now func() time.Time) (func() uint64, func() bool) {
+	before := func() bool { return now().Before(genesis) }
+	current := func() uint64 {
+		since := now().Sub(genesis)
+		if since < 0 || slotDuration <= 0 {
+			return 0
+		}
+
+		return uint64(since / slotDuration)
+	}
+
+	return current, before
+}
 
 // DeadlineFunc returns Config.Deadline from the slot timing: the slot start plus AttestationDeadline, scaled to the
 // slot duration (11/20 of a slot).
@@ -281,7 +302,8 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("pq participation fence directory does not exist", z.Str("path", conf.FencePath))
 	}
 
-	fence, err := openFenceAs(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch, conf.Layout.AnchorEpoch*conf.SlotsPerEpoch)
+	fence, err := openFenceAs(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch, conf.Layout.AnchorEpoch*conf.SlotsPerEpoch,
+		conf.BeforeGenesis != nil && conf.BeforeGenesis())
 	if err != nil {
 		return nil, err
 	}

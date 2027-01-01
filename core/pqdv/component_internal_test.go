@@ -1290,7 +1290,8 @@ func submitErr(c *Component, ctx context.Context, body []byte) error {
 
 // TestFreshFenceGuard: a fresh participation fence (the key ceremony's, no slot) found once the cluster's first
 // possible duty slot has begun may be a data directory restored to the ceremony's state, so the default mode observes
-// for the rest of the current epoch, durably and once. A new cluster started before its first duties resumes at once.
+// for the rest of the current epoch, durably and once. A new cluster started before its first duties, or before genesis
+// (where the wall slot reads 0), resumes at once.
 func TestFreshFenceGuard(t *testing.T) {
 	const (
 		slotsPerEpoch = 16
@@ -1298,13 +1299,17 @@ func TestFreshFenceGuard(t *testing.T) {
 	)
 
 	for _, tc := range []struct {
-		name    string
-		now     uint64
-		guarded bool
+		name          string
+		now           uint64
+		firstDuty     *uint64 // Overrides firstDuty.
+		beforeGenesis bool
+		guarded       bool
 	}{
 		{name: "before the first duty", now: firstDuty - 1},
 		{name: "at the first duty", now: firstDuty, guarded: true},
 		{name: "epochs later, mid-epoch", now: 5*slotsPerEpoch + 7, guarded: true},
+		{name: "before genesis, an Izar-genesis cluster", now: 0, beforeGenesis: true, firstDuty: new(uint64(0))},
+		{name: "at genesis, an Izar-genesis cluster", now: 0, firstDuty: new(uint64(0)), guarded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), ParticipationFile)
@@ -1312,7 +1317,12 @@ func TestFreshFenceGuard(t *testing.T) {
 
 			now := func() uint64 { return tc.now }
 
-			o, err := openFenceAs(path, FenceAuto, now, slotsPerEpoch, firstDuty)
+			first := uint64(firstDuty)
+			if tc.firstDuty != nil {
+				first = *tc.firstDuty
+			}
+
+			o, err := openFenceAs(path, FenceAuto, now, slotsPerEpoch, first, tc.beforeGenesis)
 			require.NoError(t, err)
 
 			mark, ok, exists, err := readFence(path)
@@ -1336,7 +1346,7 @@ func TestFreshFenceGuard(t *testing.T) {
 			require.Equal(t, want, mark, "durably")
 
 			// Once: the next start resumes from the mark.
-			o, err = openFenceAs(path, FenceAuto, func() uint64 { return tc.now + 1 }, slotsPerEpoch, firstDuty)
+			o, err = openFenceAs(path, FenceAuto, func() uint64 { return tc.now + 1 }, slotsPerEpoch, first, false)
 			require.NoError(t, err)
 			require.Equal(t, fenceOpen{mark: want, hasMark: true}, o)
 		})
@@ -1365,4 +1375,30 @@ func TestSetIndices(t *testing.T) {
 	index, ok := c.indexOf(testPubkey)
 	require.True(t, ok)
 	require.Equal(t, eth2p0.ValidatorIndex(50), index)
+}
+
+// TestWallSlotFunc: before genesis the wall slot is 0 and the clock says so; a negative duration never wraps to a huge
+// slot, which would raise the participation fence beyond any duty.
+func TestWallSlotFunc(t *testing.T) {
+	genesis := time.Unix(1_700_000_000, 0)
+	slot := 12 * time.Second
+
+	for _, tc := range []struct {
+		name   string
+		now    time.Time
+		slot   uint64
+		before bool
+	}{
+		{name: "an hour before genesis", now: genesis.Add(-time.Hour), slot: 0, before: true},
+		{name: "a nanosecond before genesis", now: genesis.Add(-1), slot: 0, before: true},
+		{name: "at genesis", now: genesis, slot: 0},
+		{name: "mid slot 1", now: genesis.Add(slot + slot/2), slot: 1},
+		{name: "epochs later", now: genesis.Add(100 * slot), slot: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current, before := WallSlotFunc(genesis, slot, func() time.Time { return tc.now })
+			require.Equal(t, tc.slot, current())
+			require.Equal(t, tc.before, before())
+		})
+	}
 }

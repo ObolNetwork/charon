@@ -100,15 +100,15 @@ type fenceOpen struct {
 
 // openFence opens the fence file in mode and returns the boot mark and whether there is one.
 func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (uint64, bool, error) {
-	o, err := openFenceAs(path, mode, currentSlot, slotsPerEpoch, 0)
+	o, err := openFenceAs(path, mode, currentSlot, slotsPerEpoch, 0, false)
 
 	return o.mark, o.hasMark, err
 }
 
 // openFenceAs opens the fence file in mode. FenceAuto resumes from a readable file, and recovers, saying why, from a
 // missing or unreadable one: never a first start. It also holds back a fresh file found from firstDutySlot on, the
-// cluster's first possible duty slot, for the rest of the current epoch.
-func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch, firstDutySlot uint64) (fenceOpen, error) {
+// cluster's first possible duty slot, for the rest of the current epoch; a node started before genesis is before it.
+func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch, firstDutySlot uint64, beforeGenesis bool) (fenceOpen, error) {
 	mark, hasMark, exists, err := readFence(path)
 
 	if mode == FenceAuto {
@@ -123,7 +123,7 @@ func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPe
 			return fenceOpen{mark: mark, hasMark: hasMark}, nil
 		default:
 			now := currentSlot()
-			if now < firstDutySlot {
+			if beforeGenesis || now < firstDutySlot {
 				return fenceOpen{}, nil // A new cluster before its first duties.
 			}
 

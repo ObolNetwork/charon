@@ -103,7 +103,7 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 		names = append(names, p.Name)
 	}
 
-	currentSlot := func() uint64 { return uint64(time.Since(genesis) / slotDuration) }
+	currentSlot, beforeGenesis := pqdv.WallSlotFunc(genesis, slotDuration, time.Now)
 
 	n.Component, err = pqdv.New(pqdv.Config{
 		Operators:     len(def.Operators),
@@ -126,9 +126,10 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 		EarliestStart: pqdv.EarliestStartFunc(genesis, slotDuration, slotOffset, func(d core.Duty) time.Duration {
 			return timer.Lead(d, true, "")
 		}),
-		CurrentSlot:  currentSlot,
-		SlotDuration: slotDuration,
-		FencePath:    filepath.Join(conf.DataDir, pqdv.ParticipationFile),
+		CurrentSlot:   currentSlot,
+		BeforeGenesis: beforeGenesis,
+		SlotDuration:  slotDuration,
+		FencePath:     filepath.Join(conf.DataDir, pqdv.ParticipationFile),
 	})
 	if err != nil {
 		return nil, err
