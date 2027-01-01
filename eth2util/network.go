@@ -226,6 +226,19 @@ func NetworkToSlotDuration(name string) (uint64, error) {
 	return network.SlotDuration, nil
 }
 
+// IsBuiltinNetwork reports whether the fork version is one of charon's pre-defined networks (mainnet, the public
+// testnets), not a custom network added with AddTestNetwork.
+func IsBuiltinNetwork(forkVersion []byte) bool {
+	hex := fmt.Sprintf("%#x", forkVersion)
+	for _, network := range []Network{Mainnet, Goerli, Gnosis, Chiado, Sepolia, Hoodi} {
+		if network.GenesisForkVersionHex == hex {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ForkVersionToPQForkEpoch returns the post-quantum fork epoch of the network of the fork version, and false when the
 // network is unknown or hasn't scheduled the fork.
 func ForkVersionToPQForkEpoch(forkVersion []byte) (uint64, bool) {

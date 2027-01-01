@@ -104,12 +104,17 @@ const maxChainID = 1<<31 - 1
 // covers the definition's lifetime from the key's start, max(Izar fork epoch, epoch of the definition timestamp), and
 // the layout maps epoch e to leaf A + (e − anchor).
 //
-// The anchor is the network's Izar fork epoch. Keys can be made before the network schedules Izar (a migration at
-// Heze): then the start is the anchor itself, so the window begins at leaf A whatever the epoch turns out to be, and
-// the ranges are fixed without knowing it. The layout's anchor then stands in as the definition epoch; anything that
-// maps an epoch to a leaf (signing, charon's duties) needs the real anchor (NetworkAnchor). Once Izar is scheduled after
-// the definition, the same ranges follow; a network whose Izar fork precedes the definition gives a later window, and
-// charon refuses a key whose cache disagrees with its plan.
+// The anchor is the network's Izar fork epoch. Keys can be made before a pre-defined network schedules Izar (a
+// migration at Heze): then the start is the anchor itself, so the window begins at leaf A whatever the epoch turns out
+// to be, and the ranges are fixed without knowing it. The layout's anchor then stands in as the definition epoch;
+// anything that maps an epoch to a leaf (signing, charon's duties) needs the real anchor (NetworkAnchor). Once Izar is
+// scheduled after the definition, the same ranges follow; a network whose Izar fork precedes the definition gives a
+// later window, and charon refuses a key whose cache disagrees with its plan.
+//
+// A custom network (the --testnet-* flags) has Izar at genesis, as devnets do: the anchor is 0 and the start is the
+// definition epoch, so a cluster made after genesis skips the leaves of the epochs before it, and its epoch-to-leaf
+// mapping matches the signers', which anchor at the network's IZAR_FORK_EPOCH. charon run refuses a beacon node that
+// schedules Izar at any other epoch.
 //
 // The definition hash covers the timestamp, so every operator, charon at load and each signer derive the same ranges.
 // v2.0 keys hold the one-off leaves and the attestation window only: the rare-duty classes come with proposals and PTC.
@@ -125,7 +130,10 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 
 	anchor, ok := NetworkAnchor(def.ForkVersion)
 	if !ok {
-		anchor = defEpoch
+		anchor = defEpoch // A pre-defined network without Izar yet: the definition epoch stands in.
+		if !eth2util.IsBuiltinNetwork(def.ForkVersion) {
+			anchor = 0 // A custom network: Izar at genesis.
+		}
 	}
 
 	layout, err := dvlayout.New(def.Layout, dvlayout.RoleCore, anchor)

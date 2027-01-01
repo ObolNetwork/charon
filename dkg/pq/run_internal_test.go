@@ -101,21 +101,25 @@ func TestKeyPlan(t *testing.T) {
 	require.Equal(t, lr(1<<24, 1<<24+3), ranges[1])
 	require.EqualValues(t, 1000, layout.AnchorEpoch)
 
+	// A pre-defined network that hasn't scheduled Izar (mainnet today): the definition epoch stands in as the anchor,
+	// so the window starts at leaf A, as above.
 	unscheduled := later
-	unscheduled.ForkVersion = testNetworkNoIzarForT(t)
+	unscheduled.ForkVersion = mustForkVersion(t, eth2util.Mainnet.GenesisForkVersionHex)
+	unscheduled.Timestamp = time.Unix(eth2util.Mainnet.GenesisTimestamp, 0).Add(24 * time.Hour).Format(time.RFC3339)
 	_, ok := NetworkAnchor(unscheduled.ForkVersion)
 	require.False(t, ok)
 
-	_, unscheduledRanges, err := KeyPlan(unscheduled)
+	layout, unscheduledRanges, err := KeyPlan(unscheduled)
 	require.NoError(t, err)
 	require.Equal(t, ranges, unscheduledRanges)
+	require.EqualValues(t, 225, layout.AnchorEpoch)
 
 	// The VRF trees cover twice the lifetime from the definition epoch, from slot 0, whatever the network knows.
 	vrfSlots, err := VRFSlots(def)
 	require.NoError(t, err)
 	require.EqualValues(t, 2*4*32, vrfSlots)
 
-	vrfSlots, err = VRFSlots(unscheduled)
+	vrfSlots, err = VRFSlots(later)
 	require.NoError(t, err)
 	require.EqualValues(t, (225+2*4)*32, vrfSlots)
 
@@ -1144,4 +1148,53 @@ func lr(first, last uint32) LeafRange {
 // fakeVRFRoot is the fake engine's VRF root of a key.
 func fakeVRFRoot(pubkey [pqdv.PublicKeySize]byte) []byte {
 	return pubkey[:vrfRootSize]
+}
+
+// TestKeyPlanCustomNetworkAfterGenesis: a custom network (the --testnet-* flags, no Izar epoch known to charon) has
+// Izar at genesis. A cluster made after genesis anchors at epoch 0 and starts at its definition epoch, so its
+// attestation ranges are those of tlxmss's Layout::orbit_v0(0, …) from that epoch: the signers, which anchor at the
+// network's IZAR_FORK_EPOCH (0), map each epoch to the same leaf.
+func TestKeyPlanCustomNetworkAfterGenesis(t *testing.T) {
+	lock, _, _ := cluster.NewForT(t, 1, 2, 3, 0, rand.New(rand.NewSource(0)))
+	def := V2DefinitionForT(t, lock.Definition, 4, false)
+	def.ForkVersion = testNetworkNoIzarForT(t)
+	require.False(t, eth2util.IsBuiltinNetwork(def.ForkVersion))
+
+	// A day after genesis is epoch 225.
+	def.Timestamp = testGenesis.Add(24 * time.Hour).Format(time.RFC3339)
+
+	layout, ranges, err := KeyPlan(def)
+	require.NoError(t, err)
+	require.Zero(t, layout.AnchorEpoch)
+	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228)}, ranges)
+
+	// The signer's layout: orbit-v0 anchored at the network's Izar epoch, 0.
+	signer, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
+	require.NoError(t, err)
+
+	for epoch := uint64(225); epoch < 229; epoch++ {
+		leaf, err := signer.AttestationLeaf(epoch)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, uint64(leaf), uint64(ranges[1].First))
+		require.LessOrEqual(t, uint64(leaf), uint64(ranges[1].Last))
+		require.EqualValues(t, 1<<24+epoch, leaf)
+
+		own, err := layout.AttestationLeaf(epoch)
+		require.NoError(t, err)
+		require.Equal(t, leaf, own)
+	}
+
+	// The epoch before the definition has a leaf in the layout, but the key doesn't hold it.
+	before, err := signer.AttestationLeaf(224)
+	require.NoError(t, err)
+	require.Less(t, uint64(before), uint64(ranges[1].First))
+}
+
+func mustForkVersion(t *testing.T, hexVersion string) []byte {
+	t.Helper()
+
+	b, err := hex.DecodeString(strings.TrimPrefix(hexVersion, "0x"))
+	require.NoError(t, err)
+
+	return b
 }

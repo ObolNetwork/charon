@@ -17,8 +17,8 @@ import (
 )
 
 // TestCreateDKGKeyPlan takes charon create dkg's definition on a custom test network the way charon dkg loads it, and
-// checks the key plan: a custom network's Izar epoch isn't a flag, so the anchor is the definition epoch at standard
-// timing (12 s slots, 32 slots per epoch), and the window starts at leaf A.
+// checks the key plan: a custom network's Izar epoch isn't a flag, so the keys assume Izar at genesis (anchor 0), and
+// the window starts at the definition epoch, at standard timing (12 s slots, 32 slots per epoch).
 func TestCreateDKGKeyPlan(t *testing.T) {
 	const genesis = 1_700_000_000
 
@@ -49,9 +49,10 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 	ts, err := time.Parse(time.RFC3339, def.Timestamp)
 	require.NoError(t, err)
 
-	defEpoch := uint64(ts.Unix()-genesis) / 12 / 32
-	require.Equal(t, defEpoch, layout.AnchorEpoch)
-	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1 << 24, Last: 1<<24 + 7}}, ranges)
+	defEpoch := uint32(uint64(ts.Unix()-genesis) / 12 / 32)
+
+	require.Zero(t, layout.AnchorEpoch)
+	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + defEpoch, Last: 1<<24 + defEpoch + 7}}, ranges)
 }
 
 // TestCreateDKGNoIzar: charon create dkg accepts a network that hasn't scheduled Izar (keys made for a migration

@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCheckIzarAnchor: the beacon node's Izar fork epoch must equal a known network's, and be at or before a custom
-// network's key anchor (its definition epoch); a beacon node without Izar is refused.
+// TestCheckIzarAnchor: the beacon node's Izar fork epoch must equal the keys' anchor, a known network's Izar epoch or 0
+// (Izar at genesis) on a custom network; a beacon node without Izar is refused.
 func TestCheckIzarAnchor(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -25,9 +25,9 @@ func TestCheckIzarAnchor(t *testing.T) {
 		{name: "known network, same epoch", known: true, anchor: 5, bnIzar: 5, scheduled: true},
 		{name: "known network, beacon node earlier", known: true, anchor: 5, bnIzar: 4, scheduled: true, err: "differs"},
 		{name: "known network, beacon node later", known: true, anchor: 5, bnIzar: 6, scheduled: true, err: "differs"},
-		{name: "custom network, Izar at the anchor", anchor: 7, bnIzar: 7, scheduled: true},
-		{name: "custom network, Izar before the anchor", anchor: 7, bnIzar: 0, scheduled: true},
-		{name: "custom network, Izar after the anchor", anchor: 7, bnIzar: 8, scheduled: true, err: "after the keys' anchor"},
+		{name: "custom network, Izar at genesis", anchor: 0, bnIzar: 0, scheduled: true},
+		{name: "custom network, Izar later", anchor: 0, bnIzar: 3, scheduled: true, err: "assume Izar at genesis"},
+		{name: "custom network, anchor not genesis", anchor: 7, bnIzar: 0, scheduled: true, err: "differs from the keys' anchor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkIzarAnchor(tc.known, tc.anchor, tc.bnIzar, tc.scheduled)

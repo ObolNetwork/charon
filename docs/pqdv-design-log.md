@@ -548,6 +548,18 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Removed:** `--testnet-izar-fork-epoch` and `--testnet-slot-duration` from `charon create cluster`, `create
       dkg`, `dkg`, `create registration`, `create deposit` and `alpha test registration`. Shorter slots and fewer slots
       per epoch remain only in tests (the readiness harness, the beacon mock, test networks registered in code).
+    - **Addendum (01-01): a custom network has Izar at genesis.** The definition-epoch anchor above broke the normal
+      case of a cluster made after Izar. The signers anchor at `IZAR_FORK_EPOCH` (0 on a devnet) and map the definition
+      epoch to leaf A + defEpoch, while keys anchored at the definition epoch held A for it, so every duty would be
+      refused.
+      - `pq.KeyPlan` now anchors a custom network's keys at 0 and starts them at the definition epoch (the lock spec's
+        start = max(Izar, definition epoch)). A cluster made after genesis skips the leaves of the epochs before it.
+      - A pre-defined network that hasn't scheduled Izar yet (a migration before the fork) keeps the definition epoch as
+        the stand-in anchor.
+      - `charon run` refuses any difference between the keys' anchor and the beacon node's Izar epoch, on known and
+        custom networks alike, with both epochs in the error. There is no warning case left.
+      - `TestKeyPlanCustomNetworkAfterGenesis` checks that a custom-network cluster made at epoch 225 holds exactly the
+        leaves an orbit-v0 layout anchored at 0 maps its epochs to.
 43. **Recovery and liveness acceptance** (01-01, from the viability review). These are `TestPQDVLiveness` scenarios at
     8 s slots with mock VCs, one cluster each. E is the first measured epoch, and the VCs post E+1's shares at slot 20
     of E. Latency is combined after the attestation kickoff. Every scenario asserts safety: one root per (key, leaf)

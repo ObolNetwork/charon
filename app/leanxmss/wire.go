@@ -51,11 +51,6 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 		return nil, err
 	}
 
-	if !known && uint64(izarFork.Epoch) < anchor {
-		log.Warn(ctx, "The beacon node schedules Izar before the keys' anchor: signers anchored at the network's Izar epoch will derive other leaves and refuse", nil,
-			z.U64("beacon_node_izar_epoch", uint64(izarFork.Epoch)), z.U64("key_anchor_epoch", anchor))
-	}
-
 	log.Info(ctx, "Izar fork epoch from the beacon node", z.U64("beacon_node_izar_epoch", uint64(izarFork.Epoch)),
 		z.U64("key_anchor_epoch", anchor), z.Bool("known_network", known))
 
@@ -259,11 +254,10 @@ func openKeys(conf Config, n *Node) (map[core.PubKey]pqdv.ValidatorKey, []izar.X
 }
 
 // checkIzarAnchor checks the beacon node's Izar fork epoch (from its spec, as the BLS path learns its fork schedule)
-// against the keys' layout anchor. On a network charon knows, the anchor is the network's Izar epoch, and the beacon
-// node must agree. On a custom network, the anchor is the definition epoch (pq.KeyPlan: Izar assumed at or before
-// it), so a beacon node scheduling Izar later is refused. The signers anchor their own layouts (DVTEE from its
-// config.yaml, a VC from its chain spec), so a wrong anchor here yields refused selections, never a second message
-// at a leaf.
+// against the keys' layout anchor, and refuses any difference. On a network charon knows, the anchor is the network's
+// Izar epoch; on a custom network it is 0, Izar at genesis (pq.KeyPlan). The signers anchor their own layouts at the
+// network's IZAR_FORK_EPOCH (DVTEE from its config.yaml, a VC from its chain spec), so a mismatch would only have them
+// refuse every selection: refusing to start says why. A wrong anchor never yields a second message at a leaf.
 func checkIzarAnchor(knownNetwork bool, anchor, beaconNodeIzar uint64, scheduled bool) error {
 	switch {
 	case !scheduled:
@@ -271,8 +265,8 @@ func checkIzarAnchor(knownNetwork bool, anchor, beaconNodeIzar uint64, scheduled
 	case knownNetwork && beaconNodeIzar != anchor:
 		return errors.New("the beacon node's Izar fork epoch differs from the lock network's",
 			z.U64("network_izar_epoch", anchor), z.U64("beacon_node_izar_epoch", beaconNodeIzar))
-	case !knownNetwork && beaconNodeIzar > anchor:
-		return errors.New("the beacon node's Izar fork epoch is after the keys' anchor, the definition epoch of this custom network",
+	case !knownNetwork && beaconNodeIzar != anchor:
+		return errors.New("the beacon node's Izar fork epoch differs from the keys' anchor: a custom network's keys assume Izar at genesis",
 			z.U64("key_anchor_epoch", anchor), z.U64("beacon_node_izar_epoch", beaconNodeIzar))
 	}
 
