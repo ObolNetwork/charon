@@ -85,8 +85,6 @@ What runs on this branch today:
 - key rotation (EIP-8581, Draft).
 
 **What remains:**
-- Re-resolving validator indices while running: `charon run` resolves them once at startup, so a validator that
-  activates later attests only after a restart.
 - A multi-host devnet, over real links and against a real beacon node.
 - Proposals and PTC.
 - Round timers that scale with the slot, in case slots shorten.

@@ -451,29 +451,49 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       `--max-effective-balance`. It signs with local shares only, since the key ceremony precomputes round 1 for leaf
       0 alone. The file has no calldata until the contract is fixed. A draft: a change to the message burns leaf 1 of
       any key that signed the old one.
-39. **`charon run` serves a v2 lock** (01-01, charon v2 step 5).
-    - **One assembly:** `app/leanxmss.Wire` builds a leanXMSS node from the lock (`pq.RunLock`, which the loader
-      verified, honouring `--no-verify` as for v1) and its caches: the scheduler with the lock's keys, the fetcher,
-      QBFT with the commit attachment, dutydb (with the BLS workflow's retention), the validator API with the
-      selections routes and no BLS shares, parsigex with the leanXMSS partial check, the combining component and
-      bcast. `charon run` calls it for a v2 lock with peerinfo and the monitoring API, and subscribes the beacon node's
-      head and reorg events; the readiness harness calls it for every node, with its fault hooks on the attachment
-      and the sniffer.
-    - **Startup checks:** the beacon node's Izar fork epoch must equal the lock network's, since the leaf layout
-      counts epochs from it. A share keystore, password or signer record readable in charon's data or lock dir is
-      a warning, not a refusal.
-    - **Broadcast:** the component's combined signature becomes a `core.IzarAttestation` (the decided data, the
-      duty's committee and validator index), and bcast submits it with `SubmitIzarAttestations`. The harness checks
-      every combined attestation reached the beacon node.
-    - **Not a scheme interface in parsigdb and sigagg:** a PRAWNS combine needs one complete named quorum, rho and the
-      leaf, which "any t matching partials" can't express. The component stays the leanXMSS collector and combiner,
-      and the workflow is shared at the edges: consensus, parsigex's verify function, the validator API and bcast.
-    - **Readiness (8 s slots, every node from `Wire`):** all 48 attestations combined; after the attestation kickoff
-      (2 s into the slot, when a normal VC signs) p50 133 ms, p95 1.10 s, max 1.18 s, and 1.10 s p50 in the slots
-      the offline node led (decided in round 2). The summary leads with these; slot-relative figures stay as detail.
-    - **Limits:** validator indices resolve once at startup (a validator the beacon node doesn't know yet needs a
-      restart, and none known refuses to start), and the run takes either key origin, with a warning for a dealer's
-      keys.
+39. **`charon run` serves a v2 lock, with two accepted deviations from the design** (01-01, charon v2 step 5; the
+    lead accepted both).
+    - **Decision 1: no scheme interface in parsigdb or sigagg.** `core/pqdv.Component` collects the leanXMSS partials
+      and combines them.
+      - *Why:* parsigdb fires when any t partials match, and sigagg combines any t shares. A PRAWNS combine needs one
+        complete quorum named in advance: its members' round-2 blocks, at one leaf, under the ρ that quorum formed.
+        Partials from two quorums don't combine, even when there are t of them. "Any t matching" can't say that.
+      - *What is shared:* the scheduler and deadliner (log 35), QBFT with the commit attachment (log 36), the fetcher,
+        dutydb, the validator API, parsigex (the component supplies its verify function) and bcast. Only collecting and
+        combining partials are leanXMSS-specific.
+      - *What the alternative costs:* a trigger in parsigdb keyed by quorum, leaf and ρ, and a sigagg that takes the
+        combining key and the public cache. That spreads one scheme's rules over two BLS components, and buys no safety:
+        the leaf record and the quorum rules live in the component either way.
+    - **Decision 2: one assembly, `app/leanxmss.Wire`, not `wireCoreWorkflow`.**
+      - *Why:* `wireCoreWorkflow` builds the BLS path: share keys, parsigdb, sigagg, aggsigdb, the BLS duty types and
+        their feature flags. A v2 lock has none of them. Branching inside it for every component would put the
+        leanXMSS case in the middle of the BLS one.
+      - *What it reuses:* the same constructors, with the leanXMSS options: `scheduler.New` plus `SetLeanXMSSKeys`,
+        `fetcher.New`, QBFT with `RegisterCommitAttachment`, `dutydb` with the BLS retention, `validatorapi` with the
+        selections routes, parsigex and bcast. `charon run` calls `Wire` for a v2 lock and adds peerinfo, the
+        monitoring API and the beacon node's head and reorg events. The readiness harness builds every node with
+        `Wire`, so it tests what `charon run` runs.
+      - *BLS untouched:* `app.Run` branches on the lock version before any BLS wiring. A v1 lock takes the unchanged
+        path, and nothing in it learned about leanXMSS.
+      - *Folding it in later:* once a cluster can hold both schemes (migration, Q7), one assembly has to serve both.
+        That needs the scheduler to resolve both sets of duties and route each duty type by scheme, and bcast to accept
+        both signed types. The pieces already take options, so it's a merge of the two wiring functions, not a
+        redesign.
+    - **Startup checks:** the beacon node's Izar fork epoch must equal the lock network's, since the leaf layout counts
+      epochs from it. A share keystore, password or signer record readable in charon's data or lock directory is a
+      warning, not a refusal. `pq.RunLock` takes the lock as the loader verified it, honouring `--no-verify` as for
+      v1.
+    - **Broadcast:** the combined signature becomes a `core.IzarAttestation` (the decided data, the duty's committee and
+      validator index), and bcast submits it with `SubmitIzarAttestations`. The harness checks that every combined
+      attestation reached the beacon node.
+    - **Validator indices resolve each epoch,** as for BLS validators. The scheduler resolves the lock's keys with each
+      epoch's duties and gives the component their indices (`SubscribeLeanXMSSIndices`, `SetIndices`). A validator the
+      beacon node learns later (a deposit after start) gets duties at the next resolution without a restart. charon
+      starts even if the beacon node knows none yet.
+    - **Readiness (8 s slots, every node from `Wire`):** all 48 attestations combined. After the attestation kickoff
+      (2 s into the slot, when a normal VC signs): p50 133 ms, p95 1.10 s, max 1.18 s. The tail is the slots led by the
+      offline node, which decide in round 2.
+    - **Limit:** the run takes either key origin, with a warning for a dealer's keys.
 40. **A fresh participation mark after the first possible duty waits out the epoch** (01-01, lead decision).
     - **Case:** a data dir restored to the key ceremony's state holds a fresh mark ("never voted") on a node that did
       vote. The clock fence already covers instances in flight at boot.
