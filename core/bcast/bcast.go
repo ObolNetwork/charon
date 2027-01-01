@@ -814,6 +814,7 @@ func isEnvelopeBlockUnknown(err error) bool {
 		"BlockRootUnknown",                      // Lighthouse
 		"beacon block root is unknown",          // Prysm
 		"Block not found for beacon block root", // Lodestar
+		`Failed broadcast validation"`,          // Teku: its only result without a description, saved while the block is unknown
 	} {
 		if strings.Contains(err.Error(), msg) {
 			return true

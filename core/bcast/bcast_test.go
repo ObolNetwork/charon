@@ -504,6 +504,15 @@ func TestBroadcastEnvelopeUnknownBlock(t *testing.T) {
 			retryable: true,
 		},
 		{
+			name:      "teku unknown block root",
+			err:       errors.New(`POST failed with status 400: {"code":400,"message":"Failed broadcast validation"}`),
+			retryable: true,
+		},
+		{
+			name: "teku other broadcast validation failure",
+			err:  errors.New(`POST failed with status 400: {"code":400,"message":"Failed broadcast validation: Invalid parent beacon block root"}`),
+		},
+		{
 			name: "other rejection",
 			err:  errors.New(`POST failed with status 400: {"code":400,"message":"BAD_REQUEST: BadSignature"}`),
 		},
