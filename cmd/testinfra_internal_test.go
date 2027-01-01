@@ -242,6 +242,32 @@ func TestInfraTest(t *testing.T) {
 	}
 }
 
+// TestInfraDiskMeasurements ensures that each disk test reports the measurement of the matching disk test tool method.
+func TestInfraDiskMeasurements(t *testing.T) {
+	tests := []struct {
+		name     string
+		testFunc func(context.Context, *testInfraConfig) testResult
+		expected string
+	}{
+		{name: "DiskWriteSpeed", testFunc: infraDiskWriteSpeedTest, expected: "100.00MB/s"},
+		{name: "DiskWriteIOPS", testFunc: infraDiskWriteIOPSTest, expected: "10"},
+		{name: "DiskReadSpeed", testFunc: infraDiskReadSpeedTest, expected: "100.00MB/s"},
+		{name: "DiskReadIOPS", testFunc: infraDiskReadIOPSTest, expected: "10"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			res := test.testFunc(t.Context(), &testInfraConfig{
+				DiskIOTestFileDir: t.TempDir(),
+				DiskIOBlockSizeKb: 1,
+				DiskTestTool:      DiskTestToolMock{},
+			})
+			require.Equal(t, test.name, res.Name)
+			require.Equal(t, test.expected, res.Measurement)
+		})
+	}
+}
+
 func TestInfraTestTimeoutAlwaysProducesResults(t *testing.T) {
 	for range 100 {
 		var buf bytes.Buffer
