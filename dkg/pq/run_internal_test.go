@@ -83,7 +83,7 @@ func TestKeyPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, dvlayout.OrbitV0, layout.Name)
 	require.Zero(t, layout.AnchorEpoch)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24, 1<<24+3)}, ranges)
+	require.Equal(t, withClasses(4, lr(0, 15), lr(1<<24, 1<<24+3)), ranges)
 
 	// A day after genesis is epoch 225: the window starts there.
 	later := def
@@ -233,7 +233,7 @@ func TestLockHash(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, a.LockHash, b.LockHash)
 	require.Equal(t, a.Cluster.NodeSignatures, b.Cluster.NodeSignatures)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24, 1<<24+3)}, b.Validators[0].Leaves)
+	require.Equal(t, withClasses(4, lr(0, 15), lr(1<<24, 1<<24+3)), b.Validators[0].Leaves)
 	require.EqualValues(t, 4242, b.Validators[0].CacheSize)
 
 	// charon's lock loader reads it as a v2 lock.
@@ -881,7 +881,7 @@ func TestRunFakeEngine(t *testing.T) {
 
 	for v, val := range pqLock.Validators {
 		require.Equal(t, scheme, val.Scheme)
-		require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24, 1<<24)}, val.Leaves)
+		require.Equal(t, withClasses(1, lr(0, 15), lr(1<<24, 1<<24)), val.Leaves)
 		require.Equal(t, 2, val.Threshold)
 		require.Equal(t, 3, val.Operators)
 
@@ -1145,6 +1145,11 @@ func lr(first, last uint32) LeafRange {
 	return LeafRange{First: first, Last: last}
 }
 
+// withClasses returns the ranges followed by the class ranges of a key of the lifetime (dvlayout.ClassRanges).
+func withClasses(lifetime uint64, ranges ...LeafRange) []LeafRange {
+	return append(ranges, dvlayout.ClassRanges(lifetime)...)
+}
+
 // fakeVRFRoot is the fake engine's VRF root of a key.
 func fakeVRFRoot(pubkey [pqdv.PublicKeySize]byte) []byte {
 	return pubkey[:vrfRootSize]
@@ -1166,7 +1171,7 @@ func TestKeyPlanCustomNetworkAfterGenesis(t *testing.T) {
 	layout, ranges, err := KeyPlan(def)
 	require.NoError(t, err)
 	require.Zero(t, layout.AnchorEpoch)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24+225, 1<<24+228)}, ranges)
+	require.Equal(t, withClasses(4, lr(0, 15), lr(1<<24+225, 1<<24+228)), ranges)
 
 	// The signer's layout: orbit-v0 anchored at the network's Izar epoch, 0.
 	signer, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)

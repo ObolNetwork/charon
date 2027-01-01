@@ -236,6 +236,7 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 		}
 
 		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoLeanXMSS, cluster.LayoutOrbitV0, conf.KeyLifetimeEpochs))
+		warnNoPTCWindow(ctx, conf.KeyLifetimeEpochs)
 	}
 
 	def, err := cluster.NewDefinition(

@@ -37,7 +37,7 @@ func TestNew(t *testing.T) {
 	}
 }
 
-// TestKeyRanges: a key covers the one-off leaves and the attestation leaves of its epochs.
+// TestKeyRanges: a key covers the one-off leaves, the attestation leaves of its epochs and the class ranges.
 func TestKeyRanges(t *testing.T) {
 	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, anchor)
 	require.NoError(t, err)
@@ -46,8 +46,10 @@ func TestKeyRanges(t *testing.T) {
 	require.NoError(t, err)
 
 	a := dvlayout.AttestationBase + 1000
-	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63)}, ranges)
-	require.EqualValues(t, 16+64, dvlayout.Count(ranges))
+	p, q, c := dvlayout.ProposerBase, dvlayout.PreferencesBase, dvlayout.PTCBase
+	// A 64-epoch key keeps the 8-week pace: 32 proposer and 16 preferences leaves, and 64 PTC leaves.
+	require.Equal(t, []dvlayout.Range{r(0, 15), r(a, a+63), r(p, p+31), r(q, q+15), r(c, c+63)}, ranges)
+	require.EqualValues(t, 16+64+32+16+64, dvlayout.Count(ranges))
 	require.NoError(t, l.CheckRanges(ranges))
 
 	for _, epoch := range []uint64{anchor + 1000, anchor + 1063} {
@@ -107,8 +109,9 @@ func TestLeafCounts(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tc := range []struct{ lifetime, leaves uint64 }{
-		{life, 16 + 246_544},
-		{dvlayout.DevnetLifetimeEpochs, 16 + 12_600},
+		{life, 16 + 246_544 + 2*16_384},                                       // No PTC window past 2^16 epochs.
+		{dvlayout.DevnetLifetimeEpochs, 16 + 12_600 + 4_096 + 2_048 + 12_600}, // 31,360.
+		{8, 16 + 8 + 4 + 2 + 8},
 	} {
 		ranges, err := l.KeyRanges(anchor, tc.lifetime)
 		require.NoError(t, err)
@@ -153,9 +156,57 @@ func TestPartitionsAndCheckRanges(t *testing.T) {
 		{[]dvlayout.Range{r(1, 15)}, false},
 		{[]dvlayout.Range{r(dvlayout.AttestationBase, dvlayout.RareBase-1)}, true},
 		{[]dvlayout.Range{r(16, 16)}, false},
-		{[]dvlayout.Range{region(0)}, false},
+		{[]dvlayout.Range{region(0)}, true},
+		{[]dvlayout.Range{region(2)}, true},
+		{[]dvlayout.Range{r(dvlayout.PTCBase, dvlayout.PTCBase+99)}, true},
+		{[]dvlayout.Range{r(dvlayout.PTCBase+1, dvlayout.PTCBase+99)}, false}, // Not at its class's base.
+		{[]dvlayout.Range{region(3)}, false},                                  // Aggregates: not in orbit-v0.
+		{[]dvlayout.Range{region(4)}, false},                                  // Counted orbit attestations: not in charon's keys.
+		{[]dvlayout.Range{r(dvlayout.RareBase-1, dvlayout.RareBase)}, true},   // Split: the last epoch, and class 0 from its base.
 	} {
 		err := l.CheckRanges(tc.ranges)
 		require.Equal(t, tc.ok, err == nil, "%v: %v", tc.ranges, err)
 	}
+}
+
+// TestClassSizes pins the class sizes to tlxmss's orbit_class_leaves and ptc_window_leaves vectors
+// (the_orbit_v0_class_sizes_follow_the_lifetime).
+func TestClassSizes(t *testing.T) {
+	for _, tc := range []struct {
+		lifetime             uint64
+		proposer, prefs, ptc uint32
+	}{
+		{0, 1, 1, 0},
+		{8, 4, 2, 8},
+		{64, 32, 16, 64},
+		{1_000, 512, 256, 1_000},
+		{dvlayout.DevnetLifetimeEpochs, 4_096, 2_048, 12_600},
+		{25_200, 4_096, 2_048, 25_200},
+		{65_536, 8_192, 8_192, 65_536},
+		{65_537, 8_192, 8_192, 0},
+		{dvlayout.MainnetLifetimeEpochs, 16_384, 16_384, 0},
+	} {
+		require.Equal(t, tc.proposer, dvlayout.OrbitClassLeaves(tc.lifetime, dvlayout.ProposerPaceLeaves), "proposer %d", tc.lifetime)
+		require.Equal(t, tc.prefs, dvlayout.OrbitClassLeaves(tc.lifetime, dvlayout.PreferencesPaceLeaves), "preferences %d", tc.lifetime)
+		require.Equal(t, tc.ptc, dvlayout.PTCWindowLeaves(tc.lifetime), "ptc %d", tc.lifetime)
+		require.Equal(t, tc.ptc > 0, dvlayout.HasPTCWindow(tc.lifetime))
+	}
+}
+
+// TestPTCWindow pins the PTC window's rule: one leaf per epoch of the key, at PTCBase + (epoch − start), which is exact
+// only while a validator holds at most one PTC seat per epoch (consensus-specs v1.7.5, specs/izar/beacon-chain.md:
+// get_active_validator_indices is Izar's attesting set, an epoch's committees partition it, and compute_ptc draws a
+// slot's seats from that slot's committees). PTC_SIZE (32 → 64 in v1.7.5) and the core size don't enter the window's
+// size; a spec change that lets a validator sit in two slots' committees of an epoch breaks this test's premise and the
+// window must change (two PTC duties of one epoch would share a leaf: the leaf guard refuses the second, a missed duty).
+func TestPTCWindow(t *testing.T) {
+	const lifetime = dvlayout.DevnetLifetimeEpochs
+
+	ranges := dvlayout.ClassRanges(lifetime)
+	require.Len(t, ranges, 3)
+	require.Equal(t, r(dvlayout.PTCBase, dvlayout.PTCBase+uint32(lifetime)-1), ranges[2])
+	// The window's size is the lifetime in epochs, not a function of PTC_SIZE or the validator count.
+	require.Equal(t, lifetime, ranges[2].Count())
+	// A key longer than a class region has no window, and keeps proposer and preferences.
+	require.Len(t, dvlayout.ClassRanges(dvlayout.MainnetLifetimeEpochs), 2)
 }

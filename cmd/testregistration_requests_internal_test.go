@@ -522,10 +522,11 @@ func TestRegistrationConsolidationAndWrite(t *testing.T) {
 
 // TestRegistrationKeyLeaves checks the keys that the keygen group times, and the groups.
 func TestRegistrationKeyLeaves(t *testing.T) {
-	// One-off leaves (16) plus one attestation leaf per epoch of the lifetime.
+	// One-off leaves (16), one attestation leaf per epoch of the lifetime, the proposer and preferences classes and,
+	// up to 2^16 epochs, the PTC window.
 	for _, tc := range []struct{ lifetime, leaves uint64 }{
-		{246544, 246_560},
-		{12600, 12_616},
+		{246544, 246_560 + 2*16_384},
+		{12600, 12_616 + 4_096 + 2_048 + 12_600},
 	} {
 		leaves, err := benchKeyLeaves(tc.lifetime)
 		require.NoError(t, err)

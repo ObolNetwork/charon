@@ -123,9 +123,11 @@ func TestTlxmssDKG3of4Layout(t *testing.T) {
 	_, want, err := KeyPlan(def)
 	require.NoError(t, err)
 	require.Equal(t, want, val.Leaves)
-	require.Equal(t, []LeafRange{lr(0, 15), lr(1<<24, 1<<24+7)}, val.Leaves)
+	require.Equal(t, withClasses(8, lr(0, 15), lr(1<<24, 1<<24+7)), val.Leaves)
 
-	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}}, []uint32{1<<24 + 1, 1<<24 + 7})
+	// Attestation leaves and the first leaf of each class: the ceremony built the class ranges.
+	requireKeysSign(t, dirs, pqLock, 3, [][]int{{0, 1, 2}, {1, 2, 3}},
+		[]uint32{1<<24 + 1, 1<<24 + 7, dvlayout.ProposerBase, dvlayout.PreferencesBase, dvlayout.PTCBase + 7})
 
 	// charon opens its combiner from the lock and the cache alone; a lock whose key plan differs from the cache's
 	// header (here, another lifetime) is refused at the open.

@@ -22,8 +22,19 @@ import (
 // charon create dkg.
 func bindLeanXMSSKeyFlags(cmd *cobra.Command, lifetime *uint64) {
 	cmd.Flags().Uint64Var(lifetime, "key-lifetime-epochs", dvlayout.MainnetLifetimeEpochs, fmt.Sprintf(
-		"Epochs each validator key can attest for, from its start (the later of the network's Izar fork epoch and the definition timestamp); %d is about three years, %d about eight weeks.",
+		"Epochs each validator key can attest for, from its start (the later of the network's Izar fork epoch and the definition timestamp); %d is about three years, %d about eight weeks. Keys also carry proposer and proposer-preferences leaves and, up to 65536 epochs, a PTC window of one leaf per epoch.",
 		dvlayout.MainnetLifetimeEpochs, dvlayout.DevnetLifetimeEpochs))
+}
+
+// warnNoPTCWindow warns when the keys of the lifetime are too long for a PTC window (dvlayout.PTCWindowLeaves): they
+// attest and propose but never vote in the payload timeliness committee.
+func warnNoPTCWindow(ctx context.Context, lifetime uint64) {
+	if dvlayout.HasPTCWindow(lifetime) {
+		return
+	}
+
+	log.Warn(ctx, "The keys' lifetime is longer than 65536 epochs (about 291 days), so they have no PTC window: they will attest and propose but never vote in the payload timeliness committee", nil,
+		z.U64("key_lifetime_epochs", lifetime))
 }
 
 // bindPQClusterFlags binds the leanXMSS flags of charon create cluster.
@@ -78,6 +89,8 @@ func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) er
 	if err := validateInsecureKeysFlag(ctx, conf.InsecureKeys, network); err != nil {
 		return err
 	}
+
+	warnNoPTCWindow(ctx, conf.KeyLifetimeEpochs)
 
 	// --insecure-keys: a cheap keystore KDF, for tests only.
 	conf.PQConf.TestConfig.FastKDF = conf.InsecureKeys

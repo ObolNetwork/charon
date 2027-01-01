@@ -52,7 +52,9 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 	defEpoch := uint32(uint64(ts.Unix()-genesis) / 12 / 32)
 
 	require.Zero(t, layout.AnchorEpoch)
-	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + defEpoch, Last: 1<<24 + defEpoch + 7}}, ranges)
+
+	want := append([]dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + defEpoch, Last: 1<<24 + defEpoch + 7}}, dvlayout.ClassRanges(8)...)
+	require.Equal(t, want, ranges)
 }
 
 // TestCreateDKGNoIzar: charon create dkg accepts a network that hasn't scheduled Izar (keys made for a migration

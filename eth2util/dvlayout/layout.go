@@ -2,14 +2,21 @@
 
 // Package dvlayout holds the leaf layout of a threshold leanXMSS distributed validator key: which leaf (one-time key) of
 // the tree of height 32 signs which duty. It follows the `orbit-v0` layout of the tlxmss `layout` module
-// (src/layout.rs) for Izar (EIP-8558 core and orbit attesters, consensus-specs v1.7.3). All operators and their
+// (src/layout.rs) for Izar (EIP-8558 core and orbit attesters, consensus-specs v1.7.5). All operators and their
 // validator clients must use the same layout, the same anchor epoch and the same inputs, so that each duty is signed at
 // the same leaf and no leaf ever signs two messages.
 //
 //	leaf 0                        proof of possession (EIP-8483)
 //	leaves 1 .. 2^4 - 1           reserved
 //	leaves 2^24 .. 2^30 - 1       attestations: epoch e at 2^24 + (e - anchor_epoch), signed only when selected
-//	leaves 2^30 ..                rare-duty class regions of 2^16 leaves each (proposals, PTC): not in v2.0 keys
+//	leaves 2^30 ..                class 0: block proposals and payload envelopes, a paced counter (4,096 for 8 weeks)
+//	leaves 2^30 + 2^16 ..         class 1: proposer preferences, a paced counter (2,048 for 8 weeks)
+//	leaves 2^30 + 2·2^16 ..       class 2: PTC, an epoch window: epoch e at 2^30 + 2·2^16 + (e - start_epoch)
+//
+// v2.0 keys carry the class ranges so that the same keys can later propose and vote in the PTC (only attestations are
+// signed today). Their sizes follow the lifetime alone (ClassRanges): no overrides, so every operator derives the same
+// ranges. A validator holds at most one PTC seat per epoch, whatever PTC_SIZE (32 at v1.7.3, 64 at v1.7.5) and the core
+// size (PTCWindowLeaves), so one leaf per epoch never runs out; a key longer than ClassRegion epochs has no PTC window.
 //
 // Izar has two attesting roles: a core validator attests every epoch, an orbit validator only in the epochs it is
 // drawn into the orbit. Every key, of either role, has the epoch-indexed attestation window, and a validator signs an
@@ -53,7 +60,85 @@ const (
 	DevnetLifetimeEpochs uint64 = 12_600
 	// MaxRanges is the most leaf ranges a tlxmss key covers.
 	MaxRanges = 16
+
+	// ProposerBase is the first leaf of class 0, block proposals and payload envelopes.
+	ProposerBase = RareBase
+	// PreferencesBase is the first leaf of class 1, proposer preferences.
+	PreferencesBase = RareBase + ClassRegion
+	// PTCBase is the first leaf of class 2, the PTC window.
+	PTCBase = RareBase + 2*ClassRegion
+	// ProposerPaceLeaves is the proposer class of a key of DevnetLifetimeEpochs: 2,048 proposals in 8 weeks.
+	ProposerPaceLeaves uint32 = 1 << 12
+	// PreferencesPaceLeaves is the proposer preferences class of a key of DevnetLifetimeEpochs.
+	PreferencesPaceLeaves uint32 = 1 << 11
+	// mainnetClassLeaves is tlxmss's default class size of a key of MainnetLifetimeEpochs.
+	mainnetClassLeaves uint32 = 1 << 14
+	// minClassLeaves is tlxmss's least default class size.
+	minClassLeaves uint32 = 1 << 8
 )
+
+// defaultClassLeaves is tlxmss's default_class_leaves: mainnetClassLeaves scaled by the lifetime, rounded up to a
+// power of two, from minClassLeaves to ClassRegion (2^14 for 3 years, 1,024 for 8 weeks).
+func defaultClassLeaves(lifetime uint64) uint32 {
+	scaled := (lifetime*uint64(mainnetClassLeaves) + MainnetLifetimeEpochs - 1) / MainnetLifetimeEpochs
+	switch {
+	case scaled <= uint64(minClassLeaves):
+		return minClassLeaves
+	case scaled >= uint64(ClassRegion):
+		return ClassRegion
+	default:
+		return nextPow2(uint32(scaled))
+	}
+}
+
+// OrbitClassLeaves is tlxmss's orbit_class_leaves: the leaves of a counted class (proposer, preferences) of a key of
+// the lifetime, from its pace over DevnetLifetimeEpochs. From 8 weeks on, the larger of the default and the pace (4,096 /
+// 2,048 for 8 weeks, 2^14 each for 3 years); a shorter key keeps the 8-week key's leaves per epoch (the next power of
+// two of ceil(pace × lifetime / 12,600), at least 1).
+func OrbitClassLeaves(lifetime uint64, pace uint32) uint32 {
+	if lifetime >= DevnetLifetimeEpochs {
+		return max(defaultClassLeaves(lifetime), pace)
+	}
+
+	scaled := (lifetime*uint64(pace) + DevnetLifetimeEpochs - 1) / DevnetLifetimeEpochs
+	if scaled <= 1 {
+		return 1
+	}
+
+	return nextPow2(uint32(scaled))
+}
+
+// PTCWindowLeaves is tlxmss's ptc_window_leaves: one leaf per epoch of a key of the lifetime when it fits the class
+// region (at most ClassRegion epochs, about 291 days), and 0 (no PTC window) for a longer key.
+//
+// One leaf per epoch is exact because a validator holds at most one PTC seat per epoch whatever PTC_SIZE and the core
+// size are (consensus-specs v1.7.5, specs/izar/beacon-chain.md): Izar's get_active_validator_indices returns the
+// attesting set (EIP-8558), so an epoch's beacon committees partition it and each attester sits in one slot's
+// committees; compute_ptc draws a slot's seats from that slot's committees only. PTC_SIZE went from 32 (v1.7.3) to 64
+// (v1.7.5) and orb-devnet-2 sweeps its core size without changing this. If a later spec lets a validator sit in two
+// slots' committees of an epoch, two PTC duties of one epoch map to one leaf: the signer's leaf guard refuses the
+// second message (safe, a missed duty), and this window must change. TestPTCWindow pins the rule.
+func PTCWindowLeaves(lifetime uint64) uint32 {
+	if lifetime > uint64(ClassRegion) {
+		return 0
+	}
+
+	return uint32(lifetime)
+}
+
+// HasPTCWindow returns true if a key of the lifetime has a PTC window (PTCWindowLeaves).
+func HasPTCWindow(lifetime uint64) bool {
+	return PTCWindowLeaves(lifetime) > 0
+}
+
+func nextPow2(v uint32) uint32 {
+	p := uint32(1)
+	for p < v {
+		p <<= 1
+	}
+
+	return p
+}
 
 // Role is the attesting role of a validator under Izar when its key is made.
 type Role string
@@ -107,8 +192,8 @@ func (l Layout) epochLeaf(epoch uint64) (uint32, error) {
 	return AttestationBase + uint32(since), nil
 }
 
-// KeyRanges returns the leaves that a key of lifetime epochs from startEpoch covers: the one-off leaves and the
-// attestation leaves of its epochs, canonical (sorted and merged).
+// KeyRanges returns the leaves that a key of lifetime epochs from startEpoch covers: the one-off leaves, the
+// attestation leaves of its epochs, and the class ranges (ClassRanges), canonical (sorted and merged).
 func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 	if lifetime == 0 {
 		return nil, errors.New("the lifetime is at least one epoch")
@@ -128,7 +213,23 @@ func (l Layout) KeyRanges(startEpoch, lifetime uint64) ([]Range, error) {
 		return nil, err
 	}
 
-	return Canonical([]Range{{PoPLeaf, OneOffEnd - 1}, {first, last}})
+	return Canonical(append([]Range{{PoPLeaf, OneOffEnd - 1}, {first, last}}, ClassRanges(lifetime)...))
+}
+
+// ClassRanges returns the rare-duty class ranges of a key of the lifetime: the proposer class, the proposer
+// preferences class (OrbitClassLeaves) and, for a key of at most ClassRegion epochs, the PTC window of one leaf per
+// epoch (PTCWindowLeaves). An 8-week key has 4,096 + 2,048 + 12,600 class leaves, 31,360 in all with its one-offs and
+// attestations.
+func ClassRanges(lifetime uint64) []Range {
+	resp := []Range{
+		{ProposerBase, ProposerBase + OrbitClassLeaves(lifetime, ProposerPaceLeaves) - 1},
+		{PreferencesBase, PreferencesBase + OrbitClassLeaves(lifetime, PreferencesPaceLeaves) - 1},
+	}
+	if n := PTCWindowLeaves(lifetime); n > 0 {
+		resp = append(resp, Range{PTCBase, PTCBase + n - 1})
+	}
+
+	return resp
 }
 
 // regionBoundaries are the boundaries of the logical regions of the layouts: the start of the attestation region, of
@@ -165,8 +266,8 @@ func Partitions(ranges []Range) []Range {
 }
 
 // CheckRanges returns an error unless the leaves of the ranges fit the layout, the check before a key is generated and
-// when it's loaded: every partition is the one-off prefix below OneOffEnd or lies in the attestation region. v2.0 keys
-// have no rare-duty classes.
+// when it's loaded: every partition is the one-off prefix below OneOffEnd, lies in the attestation region, or starts at
+// the base of the proposer, preferences or PTC class (a class takes its leaves from its base, as tlxmss requires).
 func (Layout) CheckRanges(ranges []Range) error {
 	for _, p := range Partitions(ranges) {
 		refuse := func(why string) error {
@@ -182,8 +283,17 @@ func (Layout) CheckRanges(ranges []Range) error {
 			}
 		case p.First >= AttestationBase && p.Last < RareBase:
 			// Any epochs of the attestation region.
+		case p.First >= RareBase:
+			class := (p.First - RareBase) / ClassRegion
+			if class > 2 {
+				return refuse("is past the proposer, preferences and PTC classes")
+			}
+
+			if p.First != RareBase+class*ClassRegion {
+				return refuse("does not start at the base of its class")
+			}
 		default:
-			return refuse("is outside the one-off and attestation regions")
+			return refuse("is outside the regions of the layout")
 		}
 	}
 

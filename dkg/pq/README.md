@@ -40,11 +40,15 @@ network, with no overrides:
 
 - the one-off leaves 0..15: the proof of possession at 0; the others are reserved and nothing signs them;
 - the attestation leaves `2^24 + (epoch - anchor)` of `lifetime_epochs` epochs from the start. The anchor is the
-  network's Izar fork epoch (charon's network table, or `--testnet-izar-fork-epoch`); the start is the later of the
+  network's Izar fork epoch (charon's network table; a custom network has Izar at genesis); the start is the later of the
   anchor and the epoch of the definition timestamp, which the definition hash covers. Until Izar is scheduled the
   anchor is the definition's epoch, and when Izar is later than the definition the start is the anchor: either way the
   window starts at leaf `2^24`, so keys for a migration can be made before the fork has an epoch;
-- no rare-duty classes: proposals and PTC aren't v2.0 duties. A later layout version brings them back.
+- the rare-duty class ranges (`dvlayout.ClassRanges`), so the same keys can later propose and vote in the PTC: the
+  proposer class from `2^30` (4,096 leaves for 8 weeks), proposer preferences from `2^30 + 2^16` (2,048), and a PTC
+  window of one leaf per epoch of the key from `2^30 + 2·2^16`, present up to 2^16 epochs. Sizes follow the lifetime
+  alone (from 8 weeks on the larger of tlxmss's default and that pace, 2^14 each for 3 years; shorter keys keep the
+  8-week pace per epoch), so there is nothing to override.
 
 The lock stores neither the anchor, the start nor the ranges: loading a lock derives them again, and tlxmss checks them
 against each cache's header when charon opens it. A lock made before Izar was scheduled derives the same ranges once
@@ -72,8 +76,8 @@ operator at 3-of-4. The public cache is 4,820 B per leaf.
 
 | Key | Leaves | Sent per operator at 3-of-4 |
 | --- | ---: | ---: |
-| 3 years (246,544 epochs) | 16 + 246,544 = 246,560 | about 351 GB, a 1.19 GB cache |
-| devnet (12,600 epochs) | 16 + 12,600 = 12,616 | about 18 GB, a 61 MB cache |
+| 3 years (246,544 epochs) | 16 + 246,544 + 2 × 16,384 = 279,328 (no PTC window) | about 399 GB, a 1.35 GB cache |
+| devnet (12,600 epochs) | 16 + 12,600 + 4,096 + 2,048 + 12,600 = 31,360 | about 45 GB, a 151 MB cache |
 
 Every key has the epoch window whatever its Izar role (core or orbit).
 

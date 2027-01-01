@@ -627,3 +627,37 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       `/debug/consensus`. It reproduces the panic without the fix.
     - The other test hooks of `leanxmss.Config` (`Gater`, `Attachment`) fall back to the production duty gater and
       the component itself when nil, so `charon run` needs neither.
+47. **v2 keys carry the proposer, preferences and PTC ranges** (01-01, lead decision: "account for PTC in the
+    ranges, keep an eye that the size of the committee changed recently"; `/workspace/pqdv-proposals-ptc-design.md`
+    §1). A key's leaves are fixed when it's made and a registered key can't change them, so keys for a public devnet
+    need these ranges before anything signs at them. Only attestations are signed today.
+    - **The ranges** (`dvlayout.ClassRanges`, tlxmss `Layout::orbit_v0`):
+      - class 0, block proposals and payload envelopes: 4,096 leaves from `2^30`;
+      - class 1, proposer preferences: 2,048 from `2^30 + 2^16`;
+      - class 2, PTC: an epoch window of one leaf per epoch of the key from `2^30 + 2·2^16`, at
+        `2^30 + 2·2^16 + (e − start_epoch)`, with no counter.
+
+      An 8-week key goes from 12,616 to 31,360 leaves: about 45 GB sent per operator at 3-of-4 and a 151 MB cache.
+    - **Why a window for PTC, and why committee size doesn't matter.** A validator holds at most one PTC seat per
+      epoch: in Izar `get_active_validator_indices` is the attesting set, an epoch's committees partition it, and
+      `compute_ptc` draws a slot's seats from that slot's committees only (consensus-specs v1.7.5,
+      `specs/izar/beacon-chain.md`). `PTC_SIZE` went from 32 to 64 in v1.7.5, and orb-devnet-2 sweeps its core size.
+      Both change how often a validator gets a seat (about 28 % of epochs for a core validator at v1.7.5, nearly every
+      epoch on small networks), not the bound, so the window never runs out while any counter would. If a later spec
+      lets a validator sit in two slots' committees of an epoch, two PTC duties of one epoch share a leaf: the signer's
+      leaf guard refuses the second message (a missed duty, not a second signature), and the window must change.
+      `dvlayout.TestPTCWindow` and tlxmss `the_ptc_window_gives_each_epoch_of_the_key_one_leaf` pin the rule.
+    - **Sizes follow the lifetime alone, with no overrides:**
+      - from 8 weeks on, the larger of tlxmss's default class size and the 8-week pace (4,096 / 2,048), so 2^14 each
+        for 3 years;
+      - shorter keys keep the 8-week pace per epoch: the next power of two of `ceil(pace × lifetime / 12,600)`. That
+        keeps test keys small: an 8-epoch key adds 4 + 2 + 8 leaves, where a flat 4,096 / 2,048 floor would have added
+        about 6k to every key of the readiness ceremony;
+      - no PTC window past 2^16 epochs (the class region): `create cluster` and `create dkg` warn, as the default
+        3-year lifetime has none. Such a key attests and proposes but never votes in the PTC.
+    - **What didn't change:** the keystore format and the lock (the ranges stay derived; `cache_root` covers them),
+      the signers (DVTEE picks its one attestation range and adds guard partitions for the rest; Silver checks
+      `covers(leaf)`), and the region geometry (`CheckRanges` now admits the three classes from their bases, as tlxmss
+      does). Keys made before this are refused on load (formats are v0): regenerate the shadow-devnet keys.
+    - **Later, with the duties:** the paced proposer and preferences counters and their recovery floor, and
+      `PTCLeaf(epoch, start)` (tlxmss already has `Layout::ptc_leaf`).
