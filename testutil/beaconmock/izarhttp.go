@@ -68,13 +68,16 @@ type izarHTTP struct {
 	httpMock    HTTPMock
 	clock       clockwork.Clock
 	submissions []IzarAttestation
+	// attData serves GET /eth/v1/validator/attestation_data from the mock's AttestationDataFunc.
+	attData func(context.Context, eth2p0.Slot, eth2p0.CommitteeIndex) (*eth2p0.AttestationData, error)
 }
 
 // WithIzarHTTP serves the Izar routes of the registry on the mock's HTTP server:
 //   - POST /eth/v1/beacon/states/{state_id}/validators;
 //   - POST /eth/v1/validator/duties/attester/{epoch}, from the attesting set of WithPQOrbitAttesterDuties (required);
 //   - GET /eth/v{1,2}/validator/duties/proposer/{epoch} and POST /eth/v1/validator/duties/ptc/{epoch}, deterministic;
-//   - POST /eth/v2/beacon/pool/attestations, recorded (IzarAttestations) and not verified.
+//   - POST /eth/v2/beacon/pool/attestations, recorded (IzarAttestations) and not verified;
+//   - GET /eth/v1/validator/attestation_data, from the mock's AttestationDataFunc.
 //
 // The event stream then frames events as Silver does ("event:" before "data:", flushed), serves the topics head, block
 // and execution_payload_available (any other topic refuses the subscription with 400, as Silver), sends each slot's
@@ -117,7 +120,53 @@ func (h *izarHTTP) handlers() map[string]http.HandlerFunc {
 		"/eth/v2/validator/duties/proposer/{epoch}":   h.handleProposerDuties,
 		"/eth/v1/validator/duties/ptc/{epoch}":        h.handlePTCDuties,
 		"/eth/v2/beacon/pool/attestations":            h.handleSubmitAttestations,
+		"/eth/v1/validator/attestation_data":          h.handleAttestationData,
 	}
+}
+
+// setAttestationData sets the mock's attestation data function that GET /eth/v1/validator/attestation_data serves.
+func (h *izarHTTP) setAttestationData(fn func(context.Context, eth2p0.Slot, eth2p0.CommitteeIndex) (*eth2p0.AttestationData, error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.attData = fn
+}
+
+// handleAttestationData serves GET /eth/v1/validator/attestation_data?slot=&committee_index= from the mock's
+// AttestationDataFunc, so a client over HTTP (charon run) fetches the same data the in-process mock gives.
+func (h *izarHTTP) handleAttestationData(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	fn := h.attData
+	h.mu.Unlock()
+
+	if fn == nil {
+		izarError(w, http.StatusNotFound, "no attestation data")
+		return
+	}
+
+	slot, err := strconv.ParseUint(r.URL.Query().Get("slot"), 10, 64)
+	if err != nil {
+		izarError(w, http.StatusBadRequest, "invalid slot")
+		return
+	}
+
+	var index uint64
+	if q := r.URL.Query().Get("committee_index"); q != "" {
+		if index, err = strconv.ParseUint(q, 10, 64); err != nil {
+			izarError(w, http.StatusBadRequest, "invalid committee_index")
+			return
+		}
+	}
+
+	data, err := fn(r.Context(), eth2p0.Slot(slot), eth2p0.CommitteeIndex(index))
+	if err != nil {
+		izarError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	izarJSON(w, struct {
+		Data *eth2p0.AttestationData `json:"data"`
+	}{Data: data})
 }
 
 // chain returns the slots per epoch of the mock's chain and its current epoch on the mock's clock.

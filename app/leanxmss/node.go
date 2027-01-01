@@ -9,9 +9,11 @@ package leanxmss
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/app/retry"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/consensus/qbft"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
@@ -42,14 +44,15 @@ type Config struct {
 	Eth2Cl       eth2wrap.Client
 	SubmitEth2Cl eth2wrap.Client
 	ForkSchedule func() eth2wrap.ForkForkSchedule
+	// Sniffer receives every finished consensus instance: charon run passes the consensus debugger's AddInstance
+	// (/debug/consensus), as for BLS clusters. Nil discards them.
+	Sniffer func(*pbv1.SniffedConsensusInstance)
 
 	// Test hooks, nil in charon run.
 	// Gater replaces the duty gater.
 	Gater core.DutyGaterFunc
 	// Attachment wraps the component as the consensus commit attachment.
 	Attachment func(*pqdv.Component) qbft.CommitAttachment
-	// Sniffer receives every finished consensus instance.
-	Sniffer func(*pbv1.SniffedConsensusInstance)
 }
 
 // Node is a wired leanXMSS node. Subscribe to its components before Start.
@@ -63,6 +66,8 @@ type Node struct {
 
 	// closers close the combiners.
 	closers []func()
+	// retryer runs each duty's fetch and consensus under the duty's deadline.
+	retryer *retry.Retryer[core.Duty]
 }
 
 // Start starts the consensus and runs the scheduler until Stop.
@@ -76,9 +81,16 @@ func (n *Node) Start(ctx context.Context) {
 	}()
 }
 
-// Stop stops the scheduler, the component's combines and the combiners. Cancel the context of Wire and Start first.
+// Stop stops the scheduler, the duties in flight, the component's combines and the combiners. Cancel the context of
+// Wire and Start first.
 func (n *Node) Stop() {
 	n.Scheduler.Stop()
+
+	if n.retryer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		n.retryer.Shutdown(ctx)
+		cancel()
+	}
 	n.Component.Close()
 
 	for _, c := range n.closers {

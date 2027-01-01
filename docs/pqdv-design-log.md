@@ -612,3 +612,18 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       never prepares sync work. A sync committee contribution request gets a 404.
     - Nothing reaches the beacon node or the BLS handlers (`core/validatorapi/pqnoop.go`, `TestPQNoOpEndpoints`). BLS
       clusters are unchanged. Stripping the code behind these duties comes later.
+46. **`charon run` gives leanXMSS consensus its sniffer and its duty deadline** (01-01, host job-0008: C1's four
+    `charon run` nodes panicked at genesis).
+    - **The panic:** `charon run` built `leanxmss.Config` without `Sniffer`, so `runInstance`'s deferred sniffer call
+      dereferenced nil when the first instance ended. The readiness harness set one, so it never showed. `charon run`
+      now passes the consensus debugger's `AddInstance`, as BLS does, so `/debug/consensus` covers leanXMSS too, and
+      `runInstance` skips a nil sniffer.
+    - **The leak it hid:** the leanXMSS assembly subscribed the fetcher to the scheduler directly, without BLS's
+      deadline-bounded async retry (`core.WithAsyncRetry`). An instance that decided nothing never ended: it changed
+      rounds for ever. Each duty's fetch, and the instance it proposes in, now runs under the duty's deadline (the
+      leanXMSS publication deadline, 11/20 of the slot), and `Node.Stop` shuts the retryer down.
+    - **The test that misses neither again:** `TestPQDVCharonRun` runs the real `app.Run` assembly over HTTP to the
+      Izar mock (which now serves attestation data) until one consensus instance has finished and reached
+      `/debug/consensus`. It reproduces the panic without the fix.
+    - The other test hooks of `leanxmss.Config` (`Gater`, `Attachment`) fall back to the production duty gater and
+      the component itself when nil, so `charon run` needs neither.

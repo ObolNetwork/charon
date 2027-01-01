@@ -16,6 +16,7 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
 	"github.com/obolnetwork/charon/app/log"
+	"github.com/obolnetwork/charon/app/retry"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
@@ -227,7 +228,18 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	}
 
 	n.Fetcher.Subscribe(n.Consensus.Propose)
-	n.Scheduler.SubscribeDuties(n.Fetcher.Fetch)
+
+	// As in the BLS workflow (core.WithAsyncRetry), a duty's fetch, and the consensus instance it proposes in, run
+	// async under the duty's deadline: an instance that decides nothing ends at the leanXMSS publication deadline
+	// instead of changing rounds for ever.
+	n.retryer = retry.New(deadlineFunc)
+	n.Scheduler.SubscribeDuties(func(ctx context.Context, duty core.Duty, set core.DutyDefinitionSet) error {
+		go n.retryer.DoAsync(ctx, duty, "fetcher", "fetch", func(ctx context.Context) error {
+			return n.Fetcher.Fetch(ctx, duty, set)
+		})
+
+		return nil
+	})
 
 	return n, nil
 }

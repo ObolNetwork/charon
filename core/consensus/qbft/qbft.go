@@ -738,9 +738,11 @@ func (c *Consensus) runInstance(parent context.Context, duty core.Duty) (err err
 	t.attachment = c.attachment
 	t.observer = observer
 
-	// Provide sniffed buffer to snifferFunc at the end.
+	// Provide sniffed buffer to snifferFunc at the end, if any.
 	defer func() {
-		c.snifferFunc(t.SnifferInstance())
+		if c.snifferFunc != nil {
+			c.snifferFunc(t.SnifferInstance())
+		}
 	}()
 
 	// Start a receiving goroutine.

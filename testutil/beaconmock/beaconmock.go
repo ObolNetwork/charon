@@ -83,6 +83,14 @@ func New(ctx context.Context, opts ...Option) (Mock, error) {
 		opt(&mock)
 	}
 
+	if temp.izar != nil {
+		attData := mock.AttestationDataFunc
+
+		temp.izar.setAttestationData(func(ctx context.Context, slot eth2p0.Slot, index eth2p0.CommitteeIndex) (*eth2p0.AttestationData, error) {
+			return attData(ctx, slot, index)
+		})
+	}
+
 	if err := headProducer.Start(httpMock); err != nil {
 		return Mock{}, err
 	}

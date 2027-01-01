@@ -342,14 +342,16 @@ func Run(ctx context.Context, conf Config) (err error) {
 			pubkeys = append(pubkeys, core.PubKeyFromXMSS(izar.XMSSPubKey(v.PubKey)))
 		}
 
+		consensusDebugger := consensus.NewDebugger()
+
 		wireMonitoringAPI(ctx, life, conf.MonitoringAddr, conf.DebugAddr, p2pNode, eth2Cl, conf.BeaconNodeAddrs, eth1Cl,
-			peerIDs, promRegistry, consensus.NewDebugger(), pubkeys, vapiCalls, len(lock.Validators), validatorapi.SeenVCUserAgents,
+			peerIDs, promRegistry, consensusDebugger, pubkeys, vapiCalls, len(lock.Validators), validatorapi.SeenVCUserAgents,
 			forkSchedule)
 
 		wirePeerInfo(life, p2pNode, peerIDs, lock.LockHash, sender, false, conf.Nickname, func() []byte { return nil })
 
 		err := wireLeanXMSS(ctx, life, conf, lock, nodeIdx, p2pNode, p2pKey, eth2Cl, subEth2Cl, sender, sseListener,
-			vapiCallsFunc, forkSchedule)
+			vapiCallsFunc, forkSchedule, consensusDebugger)
 		if err != nil {
 			return err
 		}
@@ -382,7 +384,7 @@ func Run(ctx context.Context, conf Config) (err error) {
 // events, and the validator API server.
 func wireLeanXMSS(ctx context.Context, life *lifecycle.Manager, conf Config, cl *cluster.Lock, nodeIdx cluster.NodeIdx, p2pNode host.Host,
 	p2pKey *k1.PrivateKey, eth2Cl, submissionEth2Cl eth2wrap.Client, sender *p2p.Sender, sseListener sse.Listener,
-	vapiCalls func(), forkSchedule func() eth2wrap.ForkForkSchedule,
+	vapiCalls func(), forkSchedule func() eth2wrap.ForkForkSchedule, consensusDebugger consensus.Debugger,
 ) error {
 	lock, err := pq.RunLock(*cl)
 	if err != nil {
@@ -409,6 +411,7 @@ func wireLeanXMSS(ctx context.Context, life *lifecycle.Manager, conf Config, cl 
 		Eth2Cl:       eth2Cl,
 		SubmitEth2Cl: submissionEth2Cl,
 		ForkSchedule: forkSchedule,
+		Sniffer:      consensusDebugger.AddInstance,
 	})
 	if err != nil {
 		return err
