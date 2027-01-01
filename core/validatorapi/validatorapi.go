@@ -979,10 +979,12 @@ func (c Component) SubmitExecutionPayloadEnvelope(ctx context.Context, opts *eth
 		return errors.Wrap(err, "agreed execution payload envelope and VC-submitted one do not match")
 	}
 
+	// The partial carries the signed envelope alone, without the blobs and KZG proofs: its
+	// signature covers only the envelope message, and every node already holds the agreed blobs
+	// and proofs, which the broadcaster attaches to the aggregated envelope. Carrying them would
+	// send every blob to every peer with each partial.
 	contents := &eth2v1gloas.SignedExecutionPayloadEnvelopeContents{
 		SignedExecutionPayloadEnvelope: signedEnvelope,
-		KZGProofs:                      prop.GloasContents.KZGProofs,
-		Blobs:                          prop.GloasContents.Blobs,
 	}
 
 	parSigData := core.NewPartialSignedExecutionPayloadEnvelope(contents, c.shareIdx)

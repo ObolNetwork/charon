@@ -11,6 +11,7 @@ import (
 	eth2bellatrix "github.com/attestantio/go-eth2-client/api/v1/bellatrix"
 	eth2capella "github.com/attestantio/go-eth2-client/api/v1/capella"
 	eth2deneb "github.com/attestantio/go-eth2-client/api/v1/deneb"
+	eth2gloas "github.com/attestantio/go-eth2-client/api/v1/gloas"
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/bellatrix"
 	"github.com/attestantio/go-eth2-client/spec/capella"
@@ -695,4 +696,90 @@ func TestSigAgg_DutyBuilderRegistration(t *testing.T) {
 
 func toMap(pubkey core.PubKey, datas []core.ParSignedData) map[core.PubKey][]core.ParSignedData {
 	return map[core.PubKey][]core.ParSignedData{pubkey: datas}
+}
+
+// TestSigAgg_DutyExecutionPayloadEnvelopeMixed verifies that execution payload envelope partial
+// signatures with and without their blobs aggregate into a valid signature of the envelope, in
+// either order: the signature covers only the envelope message. Whether the aggregate carries the
+// blobs depends on the first partial; the broadcaster attaches the agreed ones when it doesn't.
+func TestSigAgg_DutyExecutionPayloadEnvelopeMixed(t *testing.T) {
+	const (
+		threshold = 3
+		peers     = 4
+	)
+
+	secret, err := tbls.GenerateSecretKey()
+	require.NoError(t, err)
+
+	pubkey, err := tbls.SecretToPublicKey(secret)
+	require.NoError(t, err)
+
+	shares, err := tbls.ThresholdSplit(secret, peers, threshold)
+	require.NoError(t, err)
+
+	full := testutil.RandomExecutionPayloadEnvelope()
+	full.Blobs = []deneb.Blob{{0x01}}
+	full.KZGProofs = []deneb.KZGProof{{0x02}}
+	bare := &eth2gloas.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: full.SignedExecutionPayloadEnvelope}
+
+	root, err := full.SignedExecutionPayloadEnvelope.Message.HashTreeRoot()
+	require.NoError(t, err)
+
+	partial := func(t *testing.T, contents *eth2gloas.SignedExecutionPayloadEnvelopeContents, idx int) core.ParSignedData {
+		t.Helper()
+
+		sig, err := tbls.Sign(shares[idx], root[:])
+		require.NoError(t, err)
+
+		signed, err := core.NewSignedExecutionPayloadEnvelope(contents).SetSignature(tblsconv.SigToCore(sig))
+		require.NoError(t, err)
+
+		return core.ParSignedData{SignedData: signed, ShareIdx: idx}
+	}
+
+	verify := func(_ context.Context, _ core.PubKey, data core.SignedData) error {
+		sig, err := tblsconv.SigFromCore(data.Signature())
+		if err != nil {
+			return err
+		}
+
+		return tbls.Verify(pubkey, root[:], sig)
+	}
+
+	for _, test := range []struct {
+		name     string
+		contents []*eth2gloas.SignedExecutionPayloadEnvelopeContents
+		blobs    bool
+	}{
+		{name: "blobs first", contents: []*eth2gloas.SignedExecutionPayloadEnvelopeContents{full, bare, bare}, blobs: true},
+		{name: "blobs last", contents: []*eth2gloas.SignedExecutionPayloadEnvelopeContents{bare, bare, full}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var parsigs []core.ParSignedData
+			for i, contents := range test.contents {
+				parsigs = append(parsigs, partial(t, contents, i+1))
+			}
+
+			agg, err := sigagg.New(threshold, verify)
+			require.NoError(t, err)
+
+			var aggregated core.SignedExecutionPayloadEnvelope
+
+			agg.Subscribe(func(_ context.Context, _ core.Duty, set core.SignedDataSet) error {
+				for _, data := range set {
+					var ok bool
+
+					aggregated, ok = data.(core.SignedExecutionPayloadEnvelope)
+					require.True(t, ok)
+				}
+
+				return nil
+			})
+
+			err = agg.Aggregate(t.Context(), core.NewExecutionPayloadEnvelopeDuty(123), map[core.PubKey][]core.ParSignedData{"": parsigs})
+			require.NoError(t, err)
+			require.Equal(t, full.SignedExecutionPayloadEnvelope.Message, aggregated.SignedExecutionPayloadEnvelope.Message)
+			require.Equal(t, test.blobs, len(aggregated.Blobs) > 0)
+		})
+	}
 }

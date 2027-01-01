@@ -10,8 +10,10 @@ import (
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2capella "github.com/attestantio/go-eth2-client/api/v1/capella"
+	eth2gloasapi "github.com/attestantio/go-eth2-client/api/v1/gloas"
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/altair"
+	"github.com/attestantio/go-eth2-client/spec/deneb"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
@@ -576,4 +578,150 @@ func TestBuilderPreferencesReload(t *testing.T) {
 	broadcast("relay-b.example.com")
 
 	require.Equal(t, []string{"https://relay-a.example.com", "https://relay-b.example.com"}, submitted)
+}
+
+// TestBroadcastEnvelopeAttachesAgreedBlobs verifies that an envelope aggregated from partial
+// signatures without blobs is published with the blobs and KZG proofs of this node's agreed
+// contents of its block, and never with the contents of another envelope.
+func TestBroadcastEnvelopeAttachesAgreedBlobs(t *testing.T) {
+	const slot = 123
+
+	full := testutil.RandomExecutionPayloadEnvelope()
+	full.Blobs = []deneb.Blob{{0x01}, {0x02}}
+	full.KZGProofs = []deneb.KZGProof{{0x03}, {0x04}}
+	agreed := &eth2api.VersionedEPBSProposal{
+		Version:                  eth2spec.DataVersionGloas,
+		ExecutionPayloadIncluded: true,
+		GloasContents: &eth2gloasapi.BlockContents{
+			ExecutionPayloadEnvelope: full.SignedExecutionPayloadEnvelope.Message,
+			KZGProofs:                full.KZGProofs,
+			Blobs:                    full.Blobs,
+		},
+	}
+	require.NotEmpty(t, full.Blobs)
+
+	// Partial signatures carry the signed envelope alone, so the aggregate has no blobs.
+	aggregated := core.NewSignedExecutionPayloadEnvelope(&eth2gloasapi.SignedExecutionPayloadEnvelopeContents{
+		SignedExecutionPayloadEnvelope: full.SignedExecutionPayloadEnvelope,
+	})
+
+	t.Run("attached", func(t *testing.T) {
+		ctx := t.Context()
+
+		mock, err := beaconmock.New(ctx)
+		require.NoError(t, err)
+
+		var submitted *eth2api.SubmitExecutionPayloadEnvelopeOpts
+
+		mock.SubmitExecutionPayloadEnvelopeFunc = func(_ context.Context, opts *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {
+			submitted = opts
+			return nil
+		}
+
+		bcaster, err := bcast.New(ctx, mock, func() eth2wrap.ForkForkSchedule { return nil })
+		require.NoError(t, err)
+
+		bcaster.RegisterAwaitPayloadContents(func(_ context.Context, gotSlot uint64, root eth2p0.Root) (*eth2api.VersionedEPBSProposal, error) {
+			require.EqualValues(t, slot, gotSlot)
+			require.Equal(t, full.SignedExecutionPayloadEnvelope.Message.BeaconBlockRoot, root)
+
+			return agreed, nil
+		})
+
+		err = bcaster.Broadcast(ctx, core.Duty{Slot: slot, Type: core.DutyExecutionPayloadEnvelope}, core.SignedDataSet{
+			testutil.RandomCorePubKey(t): aggregated,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, submitted)
+		require.Equal(t, full.SignedExecutionPayloadEnvelope, submitted.SignedExecutionPayloadEnvelope.Gloas)
+		require.Equal(t, full.Blobs, submitted.Blobs)
+		require.Equal(t, full.KZGProofs, submitted.KZGProofs)
+	})
+
+	t.Run("already carried", func(t *testing.T) {
+		ctx := t.Context()
+
+		mock, err := beaconmock.New(ctx)
+		require.NoError(t, err)
+
+		var submitted *eth2api.SubmitExecutionPayloadEnvelopeOpts
+
+		mock.SubmitExecutionPayloadEnvelopeFunc = func(_ context.Context, opts *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {
+			submitted = opts
+			return nil
+		}
+
+		bcaster, err := bcast.New(ctx, mock, func() eth2wrap.ForkForkSchedule { return nil })
+		require.NoError(t, err)
+
+		bcaster.RegisterAwaitPayloadContents(func(context.Context, uint64, eth2p0.Root) (*eth2api.VersionedEPBSProposal, error) {
+			require.Fail(t, "an envelope aggregated with its blobs doesn't wait for the agreed contents")
+			return nil, errors.New("unexpected await")
+		})
+
+		// An aggregate of partials from nodes that still send the blobs.
+		err = bcaster.Broadcast(ctx, core.Duty{Slot: slot, Type: core.DutyExecutionPayloadEnvelope}, core.SignedDataSet{
+			testutil.RandomCorePubKey(t): core.NewSignedExecutionPayloadEnvelope(full),
+		})
+		require.NoError(t, err)
+		require.Equal(t, full.Blobs, submitted.Blobs)
+	})
+
+	t.Run("other envelope", func(t *testing.T) {
+		ctx := t.Context()
+
+		mock, err := beaconmock.New(ctx)
+		require.NoError(t, err)
+
+		mock.SubmitExecutionPayloadEnvelopeFunc = func(context.Context, *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {
+			require.Fail(t, "an envelope without matching agreed contents isn't published")
+			return nil
+		}
+
+		bcaster, err := bcast.New(ctx, mock, func() eth2wrap.ForkForkSchedule { return nil })
+		require.NoError(t, err)
+
+		other := testutil.RandomExecutionPayloadEnvelope()
+
+		bcaster.RegisterAwaitPayloadContents(func(context.Context, uint64, eth2p0.Root) (*eth2api.VersionedEPBSProposal, error) {
+			return &eth2api.VersionedEPBSProposal{
+				Version:                  eth2spec.DataVersionGloas,
+				ExecutionPayloadIncluded: true,
+				GloasContents: &eth2gloasapi.BlockContents{
+					ExecutionPayloadEnvelope: other.SignedExecutionPayloadEnvelope.Message,
+					KZGProofs:                other.KZGProofs,
+					Blobs:                    other.Blobs,
+				},
+			}, nil
+		})
+
+		err = bcaster.Broadcast(ctx, core.Duty{Slot: slot, Type: core.DutyExecutionPayloadEnvelope}, core.SignedDataSet{
+			testutil.RandomCorePubKey(t): aggregated,
+		})
+		require.ErrorContains(t, err, "aggregated and agreed execution payload envelopes differ")
+	})
+
+	t.Run("agreed contents unavailable", func(t *testing.T) {
+		ctx := t.Context()
+
+		mock, err := beaconmock.New(ctx)
+		require.NoError(t, err)
+
+		mock.SubmitExecutionPayloadEnvelopeFunc = func(context.Context, *eth2api.SubmitExecutionPayloadEnvelopeOpts) error {
+			require.Fail(t, "an envelope without its blobs isn't published")
+			return nil
+		}
+
+		bcaster, err := bcast.New(ctx, mock, func() eth2wrap.ForkForkSchedule { return nil })
+		require.NoError(t, err)
+
+		bcaster.RegisterAwaitPayloadContents(func(context.Context, uint64, eth2p0.Root) (*eth2api.VersionedEPBSProposal, error) {
+			return nil, context.DeadlineExceeded
+		})
+
+		err = bcaster.Broadcast(ctx, core.Duty{Slot: slot, Type: core.DutyExecutionPayloadEnvelope}, core.SignedDataSet{
+			testutil.RandomCorePubKey(t): aggregated,
+		})
+		require.ErrorContains(t, err, "await agreed execution payload contents")
+	})
 }

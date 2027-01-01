@@ -949,6 +949,8 @@ func TestComponent_SubmitExecutionPayloadEnvelope(t *testing.T) {
 
 	// Agreed self-built gloas proposal with a consistent envelope keyed to the proposal slot.
 	contents := testutil.RandomGloasBlockContents()
+	contents.Blobs = []deneb.Blob{{0x01}, {0x02}}
+	contents.KZGProofs = []deneb.KZGProof{{0x03}, {0x04}}
 	contents.ExecutionPayloadEnvelope.Payload.SlotNumber = slot
 
 	vapi.RegisterGetDutyDefinition(func(context.Context, core.Duty) (core.DutyDefinitionSet, error) {
@@ -998,8 +1000,19 @@ func TestComponent_SubmitExecutionPayloadEnvelope(t *testing.T) {
 		envelope, ok := set[corePubKey].SignedData.(core.SignedExecutionPayloadEnvelope)
 		require.True(t, ok)
 		require.Equal(t, contents.ExecutionPayloadEnvelope, envelope.SignedExecutionPayloadEnvelope.Message)
-		require.Equal(t, contents.Blobs, envelope.Blobs)
-		require.Equal(t, contents.KZGProofs, envelope.KZGProofs)
+
+		// The partial carries the signed envelope alone: the broadcaster attaches the agreed blobs
+		// and proofs, so peers aren't sent every blob with each partial.
+		require.Empty(t, envelope.Blobs)
+		require.Empty(t, envelope.KZGProofs)
+
+		partial, err := envelope.MarshalSSZ()
+		require.NoError(t, err)
+
+		bare, err := envelope.SignedExecutionPayloadEnvelope.MarshalSSZ()
+		require.NoError(t, err)
+		require.Less(t, len(partial), len(bare)+64, "the partial is about the size of the signed envelope")
+		require.Less(t, len(partial), len(contents.Blobs[0]), "the partial is smaller than one blob")
 
 		submitted = true
 

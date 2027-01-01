@@ -8,7 +8,9 @@ import (
 	"time"
 
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2v1gloas "github.com/attestantio/go-eth2-client/api/v1/gloas"
 	"github.com/attestantio/go-eth2-client/spec/altair"
+	"github.com/attestantio/go-eth2-client/spec/deneb"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
@@ -393,4 +395,41 @@ func TestMemDBBuilderRequestAuthPerBuilder(t *testing.T) {
 	rootA, err := core.NewSignedBuilderRequestAuth(authA).MessageRoot()
 	require.NoError(t, err)
 	require.Equal(t, rootA, root)
+}
+
+// TestMemDBEnvelopeMixedPartials verifies that execution payload envelope partial signatures with
+// and without their blobs and KZG proofs reach the threshold together: nodes that carry them and
+// nodes that don't sign the same envelope message, so a cluster mid-upgrade still aggregates.
+func TestMemDBEnvelopeMixedPartials(t *testing.T) {
+	const th = 3
+
+	deadliner := newTestDeadliner()
+	db := NewMemDB(th, deadliner, NewMemDBMetadata(eth2util.Mainnet.SlotDuration, time.Unix(eth2util.Mainnet.GenesisTimestamp, 0)))
+
+	var got []core.ParSignedData
+
+	db.SubscribeThreshold(func(_ context.Context, _ core.Duty, set map[core.PubKey][]core.ParSignedData) error {
+		for _, sigs := range set {
+			got = append(got, sigs...)
+		}
+
+		return nil
+	})
+
+	full := testutil.RandomExecutionPayloadEnvelope()
+	full.Blobs = []deneb.Blob{{0x01}}
+	full.KZGProofs = []deneb.KZGProof{{0x02}}
+	bare := &eth2v1gloas.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: full.SignedExecutionPayloadEnvelope}
+
+	pubkey := testutil.RandomCorePubKey(t)
+	duty := core.NewExecutionPayloadEnvelopeDuty(123)
+
+	for i, contents := range []*eth2v1gloas.SignedExecutionPayloadEnvelopeContents{full, bare, bare} {
+		err := db.StoreExternal(t.Context(), duty, core.ParSignedDataSet{
+			pubkey: core.NewPartialSignedExecutionPayloadEnvelope(contents, i+1),
+		})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, got, th)
 }

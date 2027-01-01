@@ -62,12 +62,71 @@ type Broadcaster struct {
 	delayFunc         func(slot uint64, duty core.DutyType) time.Duration
 	builderConfigFunc func() *gloas.BuilderConfig
 	awaitProposalFunc func(ctx context.Context, slot uint64) (core.VersionedProposal, error)
+	awaitContentsFunc func(ctx context.Context, slot uint64, root eth2p0.Root) (*eth2api.VersionedEPBSProposal, error)
 }
 
 // RegisterAwaitVersionedProposal registers the function to query this node's agreed proposal of a
 // slot, whose builder URL a gloas proposal is published with.
 func (b *Broadcaster) RegisterAwaitVersionedProposal(fn func(ctx context.Context, slot uint64) (core.VersionedProposal, error)) {
 	b.awaitProposalFunc = fn
+}
+
+// RegisterAwaitPayloadContents registers the function to query the agreed execution payload
+// contents of a self-built gloas proposal by slot and block root, whose blobs and KZG proofs an
+// aggregated execution payload envelope is published with.
+func (b *Broadcaster) RegisterAwaitPayloadContents(fn func(ctx context.Context, slot uint64, root eth2p0.Root) (*eth2api.VersionedEPBSProposal, error)) {
+	b.awaitContentsFunc = fn
+}
+
+// envelopeWithBlobs returns the aggregated execution payload envelope with the blobs and KZG proofs
+// to publish it with. Partial signatures carry the signed envelope alone, so the blobs and proofs
+// come from this node's agreed contents of the envelope's block (the envelope doesn't commit to
+// its blobs, so a block without blobs looks the same and gets none). An envelope aggregated from
+// the partials of older nodes may carry them already: those are the agreed ones too, so it is
+// published as it is.
+func (b Broadcaster) envelopeWithBlobs(ctx context.Context, slot uint64, envelope core.SignedExecutionPayloadEnvelope) (core.SignedExecutionPayloadEnvelope, error) {
+	if len(envelope.Blobs) > 0 || len(envelope.KZGProofs) > 0 {
+		return envelope, nil
+	}
+
+	signed := envelope.SignedExecutionPayloadEnvelope
+	if signed == nil || signed.Message == nil {
+		return core.SignedExecutionPayloadEnvelope{}, errors.New("nil execution payload envelope message")
+	}
+
+	if b.awaitContentsFunc == nil {
+		// Not wired: publish it as aggregated (a block without blobs needs none).
+		return envelope, nil
+	}
+
+	agreed, err := b.awaitContentsFunc(ctx, slot, signed.Message.BeaconBlockRoot)
+	if err != nil {
+		return core.SignedExecutionPayloadEnvelope{}, errors.Wrap(err, "await agreed execution payload contents")
+	}
+
+	if agreed == nil || agreed.GloasContents == nil || agreed.GloasContents.ExecutionPayloadEnvelope == nil {
+		return core.SignedExecutionPayloadEnvelope{}, errors.New("agreed proposal has no execution payload contents")
+	}
+
+	// The agreed contents are stored by block root; check they are this envelope's too.
+	root, err := signed.Message.HashTreeRoot()
+	if err != nil {
+		return core.SignedExecutionPayloadEnvelope{}, errors.Wrap(err, "hash tree root aggregated envelope")
+	}
+
+	agreedRoot, err := agreed.GloasContents.ExecutionPayloadEnvelope.HashTreeRoot()
+	if err != nil {
+		return core.SignedExecutionPayloadEnvelope{}, errors.Wrap(err, "hash tree root agreed envelope")
+	}
+
+	if root != agreedRoot {
+		return core.SignedExecutionPayloadEnvelope{}, errors.New("aggregated and agreed execution payload envelopes differ")
+	}
+
+	envelope.KZGProofs = agreed.GloasContents.KZGProofs
+	envelope.Blobs = agreed.GloasContents.Blobs
+
+	return envelope, nil
 }
 
 // builderSourceUnknown is the builder source of a published gloas proposal whose builder bid can't
@@ -346,6 +405,11 @@ func (b Broadcaster) Broadcast(ctx context.Context, duty core.Duty, set core.Sig
 		envelope, ok := aggData.(core.SignedExecutionPayloadEnvelope)
 		if !ok {
 			return errors.New("invalid execution payload envelope")
+		}
+
+		envelope, err = b.envelopeWithBlobs(ctx, duty.Slot, envelope)
+		if err != nil {
+			return err
 		}
 
 		err = b.eth2Cl.SubmitExecutionPayloadEnvelope(ctx, &eth2api.SubmitExecutionPayloadEnvelopeOpts{
