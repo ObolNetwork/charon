@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core/pqdv"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
@@ -31,6 +32,35 @@ func TestTlxmssDKG2of3(t *testing.T) {
 
 	pqLock := requireSameLocks(t, dirs, 2)
 	requireKeysSign(t, dirs, pqLock, 2, [][]int{{0, 1}, {1, 2}}, []uint32{1 << 24, 1<<24 + 1})
+}
+
+// TestTlxmssDeal5of7: the library charon builds against deals a 5-of-7 key, a shape checkShape offers, and charon
+// opens its combiner from the lock and the cache. The tlxmss pin before izar-integration refused the shape; tlxmss's
+// own tests sign with all 21 quorums.
+func TestTlxmssDeal5of7(t *testing.T) {
+	cl, keys, _ := cluster.NewForT(t, 1, 5, 7, 0, rand.New(rand.NewSource(0)))
+	def := V2DefinitionForT(t, cl.Definition, 2, true)
+
+	dirs := make([]string, 7)
+	for i := range dirs {
+		dirs[i] = t.TempDir()
+	}
+
+	conf := Config{Log: log.DefaultConfig(), TestConfig: TestConfig{FastKDF: true}}
+
+	lock, err := Deal(t.Context(), conf, def, dirs, keys)
+	require.NoError(t, err)
+
+	require.Len(t, lock.Validators, 1)
+
+	val := lock.Validators[0]
+	require.Equal(t, 5, val.Threshold)
+	require.Equal(t, 7, val.Operators)
+
+	c, err := OpenCombiner(val, CacheFile(dirs[0], val.XMSSPubKey))
+	require.NoError(t, err)
+	require.Equal(t, val.XMSSPubKey, fmt.Sprintf("%#x", c.PublicKey()))
+	c.Close()
 }
 
 // TestTlxmssDKG3of4FromLock takes the operators, threshold and validators from an existing v2 lock file.
