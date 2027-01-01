@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/hex"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
 	"github.com/attestantio/go-eth2-client/spec/bellatrix"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p"
@@ -33,6 +36,7 @@ import (
 	"github.com/obolnetwork/charon/app/featureset"
 	"github.com/obolnetwork/charon/app/forkschedule"
 	"github.com/obolnetwork/charon/app/k1util"
+	"github.com/obolnetwork/charon/app/leanxmss"
 	"github.com/obolnetwork/charon/app/lifecycle"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/obolapi"
@@ -65,6 +69,7 @@ import (
 	"github.com/obolnetwork/charon/core/sigagg"
 	"github.com/obolnetwork/charon/core/tracker"
 	"github.com/obolnetwork/charon/core/validatorapi"
+	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/enr"
 	"github.com/obolnetwork/charon/p2p"
@@ -329,6 +334,29 @@ func Run(ctx context.Context, conf Config) (err error) {
 		}
 	}
 
+	if cluster.IsV2(lock.Version) {
+		// A leanXMSS cluster: the core components assembled for leanXMSS attestations (app/leanxmss), with the
+		// monitoring API and peerinfo as for BLS clusters.
+		var pubkeys []core.PubKey
+		for _, v := range lock.Validators {
+			pubkeys = append(pubkeys, core.PubKeyFromXMSS(izar.XMSSPubKey(v.PubKey)))
+		}
+
+		wireMonitoringAPI(ctx, life, conf.MonitoringAddr, conf.DebugAddr, p2pNode, eth2Cl, conf.BeaconNodeAddrs, eth1Cl,
+			peerIDs, promRegistry, consensus.NewDebugger(), pubkeys, vapiCalls, len(lock.Validators), validatorapi.SeenVCUserAgents,
+			forkSchedule)
+
+		wirePeerInfo(life, p2pNode, peerIDs, lock.LockHash, sender, false, conf.Nickname, func() []byte { return nil })
+
+		err := wireLeanXMSS(ctx, life, conf, lock, nodeIdx, p2pNode, p2pKey, eth2Cl, subEth2Cl, sender, sseListener,
+			vapiCallsFunc, forkSchedule)
+		if err != nil {
+			return err
+		}
+
+		return life.Run(ctx)
+	}
+
 	pubkeys, err := getDVPubkeys(lock)
 	if err != nil {
 		return err
@@ -348,6 +376,64 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	// Run life cycle manager
 	return life.Run(ctx)
+}
+
+// wireLeanXMSS wires the workflow of a leanXMSS (v2 lock) cluster: app/leanxmss, the beacon node's head and reorg
+// events, and the validator API server.
+func wireLeanXMSS(ctx context.Context, life *lifecycle.Manager, conf Config, cl *cluster.Lock, nodeIdx cluster.NodeIdx, p2pNode host.Host,
+	p2pKey *k1.PrivateKey, eth2Cl, submissionEth2Cl eth2wrap.Client, sender *p2p.Sender, sseListener sse.Listener,
+	vapiCalls func(), forkSchedule func() eth2wrap.ForkForkSchedule,
+) error {
+	lock, err := pq.RunLock(*cl)
+	if err != nil {
+		return err
+	}
+
+	dataDir := filepath.Dir(conf.PrivKeyFile)
+
+	// charon reads only public files; a share keystore or signer record it can read belongs in the VC's mount.
+	for _, dir := range slices.Compact([]string{dataDir, filepath.Dir(conf.LockFile)}) {
+		if err := pq.CheckNoSecrets(dir); err != nil {
+			log.Warn(ctx, "Validator secrets are readable by charon", err)
+		}
+	}
+
+	node, err := leanxmss.Wire(ctx, leanxmss.Config{
+		Lock:         lock,
+		LockDir:      filepath.Dir(conf.LockFile),
+		DataDir:      dataDir,
+		PeerIdx:      nodeIdx.PeerIdx,
+		Host:         p2pNode,
+		Sender:       sender,
+		P2PKey:       p2pKey,
+		Eth2Cl:       eth2Cl,
+		SubmitEth2Cl: submissionEth2Cl,
+		ForkSchedule: forkSchedule,
+	})
+	if err != nil {
+		return err
+	}
+
+	sseListener.SubscribeChainReorgEvent(node.Scheduler.HandleChainReorgEvent)
+	sseListener.SubscribeHeadEvent(node.Scheduler.HandleHeadEvent)
+	sseListener.SubscribeChainReorgEvent(node.Fetcher.HandleChainReorg)
+	sseListener.SubscribeHeadEvent(node.Fetcher.HandleHeadEvent)
+
+	server := &http.Server{
+		Addr: conf.ValidatorAPIAddr,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			vapiCalls()
+			node.Router.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: time.Second,
+	}
+
+	life.RegisterStart(lifecycle.AsyncBackground, lifecycle.StartValidatorAPI, httpServeHook(server.ListenAndServe))
+	life.RegisterStop(lifecycle.StopValidatorAPI, lifecycle.HookFunc(server.Shutdown))
+	life.RegisterStart(lifecycle.AsyncAppCtx, lifecycle.StartP2PConsensus, lifecycle.HookFuncCtx(node.Start))
+	life.RegisterStop(lifecycle.StopScheduler, lifecycle.HookFuncMin(node.Stop))
+
+	return nil
 }
 
 // wirePeerInfo wires the peerinfo protocol.

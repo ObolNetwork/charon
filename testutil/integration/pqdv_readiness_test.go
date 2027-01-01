@@ -41,18 +41,15 @@ import (
 
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/eth2wrap"
+	"github.com/obolnetwork/charon/app/leanxmss"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/core"
 	"github.com/obolnetwork/charon/core/consensus/qbft"
-	"github.com/obolnetwork/charon/core/consensus/timer"
 	pbv1 "github.com/obolnetwork/charon/core/corepb/v1"
-	"github.com/obolnetwork/charon/core/dutydb"
 	"github.com/obolnetwork/charon/core/fetcher"
-	"github.com/obolnetwork/charon/core/parsigex"
 	"github.com/obolnetwork/charon/core/pqdv"
-	"github.com/obolnetwork/charon/core/scheduler"
 	"github.com/obolnetwork/charon/core/validatorapi"
 	"github.com/obolnetwork/charon/dkg/pq"
 	"github.com/obolnetwork/charon/eth2util"
@@ -416,14 +413,13 @@ type pqWindow struct{ from, to time.Time }
 
 // pqNode is a running charon process of the cluster.
 type pqNode struct {
-	idx       int
-	cancel    context.CancelFunc
-	host      host.Host
-	comp      *pqdv.Component
-	combiners []*pqdv.Combiner
-	server    *httptest.Server
-	booted    time.Time
-	sched     *scheduler.Scheduler
+	idx    int
+	cancel context.CancelFunc
+	host   host.Host
+	node   *leanxmss.Node
+	comp   *pqdv.Component
+	server *httptest.Server
+	booted time.Time
 }
 
 func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock cluster.Lock, p2pKeys []*k1.PrivateKey,
@@ -711,79 +707,52 @@ func (h *pqHarness) start(t *testing.T, i int) {
 		require.NoError(t, os.WriteFile(fencePath, b, 0o600))
 	}
 
-	keys := make(map[core.PubKey]pqdv.ValidatorKey)
-
-	for _, v := range h.vals {
-		c, err := pq.OpenCombiner(v.files[i].val, v.files[i].cache)
-		require.NoError(t, err)
-
-		n.combiners = append(n.combiners, c)
-		keys[v.pubkey] = pqdv.ValidatorKey{Key: c, Index: v.index, Context: v.xmss}
-	}
-
 	forks := func() eth2wrap.ForkForkSchedule { return h.forks }
-
-	names := make([]string, 0, len(h.peers))
-	for _, p := range h.peers {
-		names = append(names, p.Name)
-	}
-
-	n.comp, err = pqdv.New(pqdv.Config{
-		Operators:     pqOperators,
-		Threshold:     pqThreshold,
-		Index:         i,
-		PeerNames:     names,
-		Layout:        h.layout,
-		SlotsPerEpoch: pqSlotsPerEpoch,
-		Rounds:        map[core.DutyType]int{core.DutyAttester: pqRounds},
-		Keys:          keys,
-		SigningRoot:   h.signingRoot,
-		Verify:        pqdv.Verify,
-		Deadline:      pqdv.DeadlineFunc(h.genesis, h.slotDuration),
-		EarliestStart: pqdv.EarliestStartFunc(h.genesis, h.slotDuration, h.slotOffset, func(d core.Duty) time.Duration {
-			return timer.Lead(d, true, "")
-		}),
-		CurrentSlot:  h.currentSlot,
-		SlotDuration: h.slotDuration,
-		FencePath:    fencePath,
-	})
-	require.NoError(t, err)
-
-	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
-		h.onCombined(i, s)
-	})
-
-	// charon's deadliners, as in charon run: from Izar a leanXMSS attester duty expires at its publication deadline.
-	deadlineFunc, err := core.NewDutyDeadlineFunc(ctx, h.bmock, forks, core.WithLeanXMSSAttesters())
-	require.NoError(t, err)
-
-	deadliner := core.NewDeadliner(ctx, "consensus", deadlineFunc)
-
-	gater := func(core.Duty) bool { return true }
-
-	// As in charon run: one sender for consensus and parsigex, which sends asynchronously, so an unreachable peer
-	// doesn't hold up the others.
-	sender := new(p2p.Sender)
-
-	consensus, err := qbft.NewConsensus(ctx, h.bmock, forks, hst, sender, h.peers, h.p2pKeys[i], deadliner, gater, h.sniff, false)
-	require.NoError(t, err)
-
-	db := dutydb.NewMemDB(core.NewDeadliner(ctx, "dutydb", deadlineFunc))
 
 	h.mu.Lock()
 	restarted := h.started[i]
 	h.started[i] = true
 	h.mu.Unlock()
 
-	consensus.RegisterCommitAttachment(pqAttachment{Component: n.comp, h: h, idx: i, booted: n.booted, restarted: restarted})
-	consensus.Subscribe(db.Store)
-	consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
+	// charon run's assembly of a leanXMSS node (app/leanxmss), from the node's lock and caches, with the harness's
+	// fault hooks on the commit attachment.
+	dkgDir := filepath.Dir(filepath.Dir(h.vals[0].files[i].cache))
+
+	lock, err := pq.ReadLock(filepath.Join(dkgDir, "cluster-lock.json"), pq.ImportDKG)
+	require.NoError(t, err)
+
+	node, err := leanxmss.Wire(ctx, leanxmss.Config{
+		Lock:         lock,
+		LockDir:      dkgDir,
+		DataDir:      h.dataDir[i],
+		PeerIdx:      i,
+		Host:         hst,
+		Sender:       new(p2p.Sender),
+		P2PKey:       h.p2pKeys[i],
+		Eth2Cl:       h.bmock,
+		SubmitEth2Cl: h.bmock,
+		ForkSchedule: forks,
+		Gater:        func(core.Duty) bool { return true },
+		Attachment: func(c *pqdv.Component) qbft.CommitAttachment {
+			return pqAttachment{Component: c, h: h, idx: i, booted: n.booted, restarted: restarted}
+		},
+		Sniffer: h.sniff,
+	})
+	require.NoError(t, err)
+
+	n.node, n.comp = node, node.Component
+
+	n.comp.Subscribe(func(_ context.Context, s pqdv.Signed) {
+		h.onCombined(i, s)
+	})
+
+	node.Consensus.SubscribeDecided(func(_ context.Context, duty core.Duty, round int64, _ int64) {
 		h.evMu.Lock()
 		defer h.evMu.Unlock()
 
 		h.rounds[[2]uint64{uint64(i), duty.Slot}] = round
 	})
-	consensus.Subscribe(func(_ context.Context, duty core.Duty, _ core.UnsignedDataSet) error {
+	node.Consensus.Subscribe(func(_ context.Context, duty core.Duty, _ core.UnsignedDataSet) error {
 		h.evMu.Lock()
 		defer h.evMu.Unlock()
 
@@ -791,47 +760,8 @@ func (h *pqHarness) start(t *testing.T, i int) {
 
 		return nil
 	})
-	consensus.Start(ctx)
 
-	psx := parsigex.NewParSigEx(hst, sender.SendAsync, i, h.peerIDs,
-		func(_ context.Context, sender peer.ID, _ core.Duty, _ core.PubKey, data core.ParSignedData) error {
-			if err := parsigex.VerifyPeerShareIdx(h.peerMap, sender, data); err != nil {
-				return err
-			}
-
-			return pqdv.VerifyPeerPartial(data)
-		}, gater)
-	psx.Subscribe(n.comp.HandlePeerPartials)
-	n.comp.RegisterBroadcast(psx.Broadcast)
-
-	vapi, err := validatorapi.NewComponentInsecure(t, h.bmock, i+1)
-	require.NoError(t, err)
-	vapi.RegisterAwaitAttestation(db.AwaitAttestation)
-
-	// The VC's validator lookups and duties come from charon: the cluster's validators only, no proposer or PTC duty.
-	xmssKeys := make([]izar.XMSSPubKey, 0, len(h.vals))
-	for _, v := range h.vals {
-		xmssKeys = append(xmssKeys, izar.XMSSPubKey(v.xmss))
-	}
-
-	// charon's scheduler: it resolves the cluster's leanXMSS attester duties from the Izar routes and triggers them at
-	// slot start; the validator API serves the VC the same view.
-	sched, err := scheduler.New(ctx, nil, h.bmock, forks, false)
-	require.NoError(t, err)
-	sched.SetLeanXMSSKeys(xmssKeys)
-	n.sched = sched
-
-	duties := validatorapi.NewPQSchedulerDuties(h.bmock, xmssKeys, sched.LeanXMSSAttesterDuties)
-
-	router, err := validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.comp, duties))
-	require.NoError(t, err)
-
-	n.server = h.serve(t, i, router)
-
-	fetch, err := fetcher.New(ctx, h.bmock, nil, false, nil, forks, pqSlotsPerEpoch, nil, nil, false)
-	require.NoError(t, err)
-	fetch.Subscribe(consensus.Propose)
-	sched.SubscribeDuties(fetch.Fetch)
+	n.server = h.serve(t, i, node.Router)
 
 	h.mu.Lock()
 	h.nodes[i] = n
@@ -844,8 +774,8 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	}
 	h.evMu.Unlock()
 
-	go func() { _ = sched.Run() }()
-	go h.headEvents(ctx, fetch)
+	node.Start(ctx)
+	go h.headEvents(ctx, node.Fetcher)
 }
 
 // headEvents stands in for the beacon node's event stream: at 1/pqBlockDelay of each slot, as the block arrives, it
@@ -884,17 +814,12 @@ func (h *pqHarness) stop(i int) {
 	}
 
 	h.urls[i].Store("http://127.0.0.1:1")
-	n.sched.Stop()
 	n.cancel()
 	// A VC's event stream never completes, and Close waits for every request in flight.
 	n.server.CloseClientConnections()
 	n.server.Close()
 	_ = n.host.Close()
-	n.comp.Close()
-
-	for _, c := range n.combiners {
-		c.Close()
-	}
+	n.node.Stop()
 
 	h.evMu.Lock()
 	h.downs[i] = append(h.downs[i], pqWindow{from: time.Now()})
@@ -1085,6 +1010,8 @@ func (h *pqHarness) upThrough(i int, slot uint64) bool {
 func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, restartSlot uint64, offline int) {
 	t.Helper()
 
+	submitted := h.bmock.IzarAttestations()
+
 	restarted := h.node(restarting)
 	require.NotNil(t, restarted)
 
@@ -1210,6 +1137,11 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 			}
 
 			require.NotEmpty(t, nodes, "slot %d validator %d not signed", slot, d.ValidatorIndex)
+
+			// bcast submitted it to the beacon node as an Izar single attestation.
+			require.True(t, slices.ContainsFunc(submitted, func(a beaconmock.IzarAttestation) bool {
+				return uint64(a.Data.Slot) == slot && a.AttesterIndex == uint64(d.ValidatorIndex) && a.Signature == izar.XMSSSignature(*sig)
+			}), "slot %d validator %d not submitted to the beacon node", slot, d.ValidatorIndex)
 
 			rows = append(rows, fmt.Sprintf("slot %d (epoch %d +%2d) round %d val %d: combined %s", slot, slot/pqSlotsPerEpoch, slot%pqSlotsPerEpoch,
 				round, d.ValidatorIndex, strings.Join(nodes, " ")))

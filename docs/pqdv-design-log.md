@@ -430,7 +430,7 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
 
       The key ceremony and the dealer write a fresh mark, so a new cluster resumes at once. The explicit modes remain
       only for the ceremony and tests. BLS duties are unaffected.
-37. **Open: a node that decides before it prepares releases no shares** (12-31, seen once in four readiness runs).
+37. **A node that decides before it prepares releases no shares: accepted** (12-31, seen once in four readiness runs).
     - **What happened:** in slot 71 of one run, one node reached a quorum of COMMITs before a quorum of PREPAREs. It
       decided without sending its own COMMIT, so its round-1 shares were never released. Node 2, restarted in slot 68
       and holding no shares that epoch, was in every decision certificate. No complete quorum formed within RhoWait,
@@ -439,7 +439,8 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       value in that round. So a node that decides from COMMITs could send its COMMIT for the decided round and value
       afterwards, carrying its shares. Releasing shares for a decided value is no weaker than releasing them on a
       prepared certificate.
-    - **Status:** the change is in the consensus rules, so it waits for a decision. The miss costs liveness only.
+    - **Decision (01-01):** no change. The consensus rules stay as they are, for simplicity, and the rare miss costs
+      liveness only.
 38. **Keystores name their chain; the deposit proof is back at leaf 1** (12-31, tlxmss `checksum-and-deposit-pop`).
     - **Checksum and chain:** the threshold keystore's checksum now covers every clear field (ERC-8519 style), with new
       `chain_id` and `role` fields. charon passes the lock network's chain id to the export and the dealer, refuses a
@@ -450,3 +451,23 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       `--max-effective-balance`. It signs with local shares only, since the key ceremony precomputes round 1 for leaf
       0 alone. The file has no calldata until the contract is fixed. A draft: a change to the message burns leaf 1 of
       any key that signed the old one.
+39. **`charon run` serves a v2 lock** (01-01, charon v2 step 5).
+    - **One assembly:** `app/leanxmss.Wire` builds a leanXMSS node from the lock (`pq.RunLock`, which the loader
+      verified, honouring `--no-verify` as for v1) and its caches: the scheduler with the lock's keys, the fetcher,
+      QBFT with the commit attachment, dutydb (with the BLS workflow's retention), the validator API with the
+      selections routes and no BLS shares, parsigex with the leanXMSS partial check, the combining component and
+      bcast. `charon run` calls it for a v2 lock with peerinfo and the monitoring API, and subscribes the beacon node's
+      head and reorg events; the readiness harness calls it for every node, with its fault hooks on the attachment
+      and the sniffer.
+    - **Startup checks:** the beacon node's Izar fork epoch must equal the lock network's, since the leaf layout
+      counts epochs from it. A share keystore, password or signer record readable in charon's data or lock dir is
+      a warning, not a refusal.
+    - **Broadcast:** the component's combined signature becomes a `core.IzarAttestation` (the decided data, the
+      duty's committee and validator index), and bcast submits it with `SubmitIzarAttestations`. The harness checks
+      every combined attestation reached the beacon node.
+    - **Not a scheme interface in parsigdb and sigagg:** a PRAWNS combine needs one complete named quorum, rho and the
+      leaf, which "any t matching partials" can't express. The component stays the leanXMSS collector and combiner,
+      and the workflow is shared at the edges: consensus, parsigex's verify function, the validator API and bcast.
+    - **Limits:** validator indices resolve once at startup (a validator the beacon node doesn't know yet needs a
+      restart, and none known refuses to start), and the run takes either key origin, with a warning for a dealer's
+      keys.

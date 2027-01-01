@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"google.golang.org/protobuf/proto"
 
@@ -150,14 +151,15 @@ func EarliestStartFunc(genesis time.Time, slotDuration time.Duration, offset cor
 	}
 }
 
-// Signed is a combined and verified leanXMSS signature of a DV.
+// Signed is a combined and verified leanXMSS signature of a DV, with the decided attestation it signs.
 type Signed struct {
-	Duty      core.Duty
-	PubKey    core.PubKey
-	Root      [32]byte
-	Leaf      uint32
-	Quorum    uint16
-	Signature [SignatureSize]byte
+	Duty        core.Duty
+	PubKey      core.PubKey
+	Attestation core.AttestationData
+	Root        [32]byte
+	Leaf        uint32
+	Quorum      uint16
+	Signature   [SignatureSize]byte
 }
 
 // Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil while it hasn't formed;
@@ -202,8 +204,10 @@ type slotState struct {
 	rejected   map[int]bool
 	selections map[core.PubKey]Selection
 	roots      map[core.PubKey][32]byte
-	partials   map[core.PubKey]map[int]Partial
-	signed     map[core.PubKey]bool
+	// atts are the decided attestation data and duties, which a combined signature is published with.
+	atts     map[core.PubKey]core.AttestationData
+	partials map[core.PubKey]map[int]Partial
+	signed   map[core.PubKey]bool
 }
 
 // Component is the PQ attester signing path of one node.
@@ -480,6 +484,7 @@ func (c *Component) slot(slot uint64) *slotState {
 			rejected:   make(map[int]bool),
 			selections: make(map[core.PubKey]Selection),
 			roots:      make(map[core.PubKey][32]byte),
+			atts:       make(map[core.PubKey]core.AttestationData),
 			partials:   make(map[core.PubKey]map[int]Partial),
 			signed:     make(map[core.PubKey]bool),
 		}
@@ -777,7 +782,7 @@ func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int6
 // attestation data and duty of the duty's slot, with the target epoch of that slot, for the DV's validator index, at a
 // leaf the DV's key holds. Other entries and an
 // invalid value give no member: nothing is released for them.
-func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]eth2p0.AttestationData {
+func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]core.AttestationData {
 	pb, ok := value.(*pbv1.UnsignedDataSet)
 	if !ok {
 		log.Warn(ctx, "PQ duty value is not an unsigned data set", nil, z.Any("duty", duty))
@@ -796,7 +801,7 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 		return nil
 	}
 
-	resp := make(map[core.PubKey]eth2p0.AttestationData)
+	resp := make(map[core.PubKey]core.AttestationData)
 
 	for pubkey, data := range set {
 		key, ok := c.conf.Keys[pubkey]
@@ -812,7 +817,7 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 			continue
 		}
 
-		resp[pubkey] = att.Data
+		resp[pubkey] = att
 	}
 
 	return resp
@@ -854,9 +859,10 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	}
 
 	roots := make(map[core.PubKey][32]byte)
+	atts := c.members(ctx, duty, value)
 
-	for pubkey, data := range c.members(ctx, duty, value) {
-		root, err := c.conf.SigningRoot(ctx, data)
+	for pubkey, att := range atts {
+		root, err := c.conf.SigningRoot(ctx, att.Data)
 		if err != nil {
 			log.Warn(ctx, "No PQ signing root, nothing released for the validator", err, z.Any("pubkey", pubkey))
 			continue
@@ -891,7 +897,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	}
 
 	s.decided, s.valueHash, s.round, s.committers = true, valueHash, round, committers
-	s.roots = roots
+	s.roots, s.atts = roots, atts
 
 	// The certificate holds exactly a quorum of COMMITs; add the other COMMITs of the decided round and value seen so
 	// far, so rho can come from a quorum without an operator whose shares fail. The certificate's are kept for the
@@ -1637,6 +1643,7 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 	s := c.slot(duty.Slot)
 	sel, okSel := s.selections[pubkey]
 	root, okRoot := s.roots[pubkey]
+	att := s.atts[pubkey]
 
 	if s.signed[pubkey] || !okSel || sel.Rho == nil || !okRoot || c.pastDeadline(duty.Slot) {
 		c.mu.Unlock()
@@ -1710,7 +1717,7 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 			return
 		}
 
-		signed := Signed{Duty: duty, PubKey: pubkey, Root: root, Leaf: sel.Leaf, Quorum: set, Signature: sig}
+		signed := Signed{Duty: duty, PubKey: pubkey, Attestation: att, Root: root, Leaf: sel.Leaf, Quorum: set, Signature: sig}
 
 		log.Debug(ctx, "PQ attestation signed", z.Any("pubkey", pubkey), z.U64("leaf", uint64(sel.Leaf)), z.U64("quorum", uint64(set)))
 
@@ -1720,4 +1727,17 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 
 		return
 	}
+}
+
+// IzarAttestation returns the signed Izar single attestation: the decided data, the duty's committee and validator
+// index, and the combined signature.
+func (s Signed) IzarAttestation() core.IzarAttestation {
+	data := s.Attestation.Data
+
+	return core.NewIzarAttestation(&izar.SingleAttestation{
+		CommitteeIndex: s.Attestation.Duty.CommitteeIndex,
+		AttesterIndex:  s.Attestation.Duty.ValidatorIndex,
+		Data:           &data,
+		Signature:      izar.XMSSSignature(s.Signature),
+	})
 }

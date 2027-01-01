@@ -39,12 +39,12 @@ type Lock struct {
 
 // LockValidator is a validator of a v2 lock with its key plan: what a signer or combiner pins.
 type LockValidator struct {
-	Scheme      string
-	Threshold   int
-	Operators   int
-	XMSSPubKey  string
-	VRFRoot     string
-	VRFSlots    uint32
+	Scheme     string
+	Threshold  int
+	Operators  int
+	XMSSPubKey string
+	VRFRoot    string
+	VRFSlots   uint32
 	// ChainID is the keystores' chain_id: the lock network's chain id (KeyChainID).
 	ChainID     uint32
 	Leaves      []LeafRange
@@ -214,6 +214,17 @@ func readLock(path string) (Lock, error) {
 	}
 
 	return lock, verifyLock(lock)
+}
+
+// RunLock returns the view of a v2 lock that charon run loaded, with each validator's key plan. charon run's loader
+// has verified its hashes and signatures already, with the execution client for contract signatures. The run takes
+// either origin: the operators signed it in the lock, every pin carries it, and the run warns for a dealer's keys.
+func RunLock(cl cluster.Lock) (Lock, error) {
+	if !cluster.IsV2(cl.Version) {
+		return Lock{}, errors.New("not a v2 (leanXMSS) cluster lock", z.Str("version", cl.Version))
+	}
+
+	return lockView(cl)
 }
 
 // ImportMode is how the importer expects a cluster lock's keys to have been made. There is no inference from the lock

@@ -13,6 +13,7 @@ import (
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/altair"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
@@ -576,4 +577,41 @@ func TestBuilderPreferencesReload(t *testing.T) {
 	broadcast("relay-b.example.com")
 
 	require.Equal(t, []string{"https://relay-a.example.com", "https://relay-b.example.com"}, submitted)
+}
+
+// TestBroadcastIzarAttestations submits a set of leanXMSS attestations as Izar single attestations.
+func TestBroadcastIzarAttestations(t *testing.T) {
+	mock, err := beaconmock.New(t.Context(), beaconmock.WithIzarHTTP(beaconmock.IzarHTTPConfig{}))
+	require.NoError(t, err)
+
+	bcaster, err := bcast.New(t.Context(), mock, func() eth2wrap.ForkForkSchedule { return nil })
+	require.NoError(t, err)
+
+	data := &eth2p0.AttestationData{Slot: 17, BeaconBlockRoot: eth2p0.Root{1}, Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 2}}
+	att := core.NewIzarAttestation(&izar.SingleAttestation{CommitteeIndex: 3, AttesterIndex: 12, Data: data, Signature: izar.XMSSSignature{1, 2, 3}})
+
+	root, err := att.MessageRoot()
+	require.NoError(t, err)
+
+	want, err := data.HashTreeRoot()
+	require.NoError(t, err)
+	require.Equal(t, want, root)
+
+	set := core.SignedDataSet{testutil.RandomCorePubKey(t): att}
+	require.NoError(t, bcaster.Broadcast(t.Context(), core.Duty{Type: core.DutyAttester, Slot: 17}, set))
+
+	got := mock.IzarAttestations()
+	require.Len(t, got, 1)
+	require.EqualValues(t, 12, got[0].AttesterIndex)
+	require.EqualValues(t, 3, got[0].CommitteeIndex)
+	require.Equal(t, *data, got[0].Data)
+	require.Equal(t, att.SingleAttestation.Signature, got[0].Signature)
+
+	// A changed signature is a copy; the original keeps its own.
+	changed, err := att.SetSignature(make(core.Signature, izar.SignatureLength))
+	require.NoError(t, err)
+	require.NotEqual(t, att.Signature(), changed.Signature())
+
+	_, err = att.SetSignature(make(core.Signature, 96))
+	require.Error(t, err)
 }

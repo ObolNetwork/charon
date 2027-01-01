@@ -85,7 +85,8 @@ What runs on this branch today:
 - key rotation (EIP-8581, Draft).
 
 **What remains:**
-- `charon run` wiring and broadcast. The duty path, scheduler and deadlines are built.
+- Re-resolving validator indices while running: `charon run` resolves them once at startup, so a validator that
+  activates later attests only after a restart.
 - A multi-host devnet, over real links and against a real beacon node.
 - Proposals and PTC.
 - Round timers that scale with the slot, in case slots shorten.
@@ -136,8 +137,9 @@ on ethresear.ch.
 | Carrier hardening: `no-store` on every response, explicit rejection of malformed PQ submissions. The PQ routes ride the normal validator API listener, which, as for BLS, must not be exposed beyond the VC (selections aren't scoped per caller) | works |
 | Validator lookups and attester, proposer and PTC duties for the VC with 40-byte keys (`validatorapi.WithPQ` with a `PQDutySource`): the cluster's validators only, entries as the beacon node wrote them, no proposer or PTC duty (charon doesn't run them as PQ DV duties yet); a replay of silver-vc's requests passes | works, from the scheduler's cached view (`NewPQSchedulerDuties`) |
 | Izar beacon API shapes: Silver's answers as fixtures (`testutil/beaconmock/testdata/izar`), the typed Izar client in our go-eth2-client fork (`spec/izar`, `api/v1/izar`: validators by 40 B key or index, attester, proposer (v2) and PTC duties, the leanXMSS attestation submit), served to the VC re-encoded from the typed answers, and the beaconmock's Izar routes and event stream (`WithIzarHTTP`) | works; tested against the fixtures, which host captures of a running node will confirm |
-| charon's startup against an Izar beacon node (`TestIzarStartup`): Heze and Izar in the fork schedule (`ForkAt`, `ConsensusVersion` "izar"; go-eth2-client objects stay Gloas-shaped), an active fork unknown to charon is an error, and the event subscription drops topics the beacon node refuses (Silver serves no `chain_reorg` or `block_gossip`) and keeps `head` mandatory | works against the fixtures and the Izar beaconmock; `charon run` itself isn't wired for PQ yet |
-| `charon run` wiring, a devnet | not yet; real VCs (Silver, on all four nodes) run against charon in the readiness test |
+| charon's startup against an Izar beacon node (`TestIzarStartup`): Heze and Izar in the fork schedule (`ForkAt`, `ConsensusVersion` "izar"; go-eth2-client objects stay Gloas-shaped), an active fork unknown to charon is an error, and the event subscription drops topics the beacon node refuses (Silver serves no `chain_reorg` or `block_gossip`) and keeps `head` mandatory | works against the fixtures and the Izar beaconmock |
+| `charon run` with a v2 lock: one assembly (`app/leanxmss`) of the scheduler, fetcher, QBFT with the commit attachment, dutydb, the validator API with the selections routes, parsigex, the combining component and bcast, which submits Izar single attestations | works; the readiness test assembles every node with it (design log 39) |
+| A devnet | not yet; real VCs (Silver, on all four nodes) run against charon in the readiness test |
 | Proposer, PTC, proposer preferences, aggregation | not yet |
 | VC test vectors and conformance harness | planned |
 
@@ -236,7 +238,7 @@ this order:
    precomputed round 1 for leaf 0 in `validator_keys/one_off/keystore-<i>/` (design log 31).
 
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
-5. **`charon run` wiring and a devnet,** with a PQ-capable validator client and kurtosis configs.
+5. **A devnet,** with a PQ-capable validator client and kurtosis configs. `charon run` serves a v2 lock (design log 39).
 
 ## consensus-specs v1.7.3
 

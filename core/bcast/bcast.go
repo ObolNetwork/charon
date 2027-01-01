@@ -15,6 +15,7 @@ import (
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/altair"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
+	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -132,6 +133,17 @@ func (b Broadcaster) Broadcast(ctx context.Context, duty core.Duty, set core.Sig
 	//nolint:revive // `case core.DutyRandao` and `case core.DutyPrepareAggregator` having same result is not an issue, it improves readability.
 	switch duty.Type {
 	case core.DutyAttester:
+		if izarAtts, ok := setToIzarAttestations(set); ok {
+			// leanXMSS attestations: single attestations with the attester index, no BLS checks.
+			err := b.eth2Cl.SubmitIzarAttestations(ctx, &eth2api.SubmitIzarAttestationsOpts{Attestations: izarAtts})
+			if err == nil {
+				log.Info(ctx, "Successfully submitted leanXMSS attestations to beacon node", z.Int("count", len(izarAtts)),
+					z.Any("delay", b.delayFunc(duty.Slot, duty.Type)))
+			}
+
+			return err
+		}
+
 		atts, err := setToAttestations(set)
 		if err != nil {
 			return err
@@ -738,6 +750,22 @@ func setToAttestations(set core.SignedDataSet) ([]*eth2spec.VersionedAttestation
 	}
 
 	return resp, nil
+}
+
+// setToIzarAttestations returns the set's Izar single attestations, and false unless the set holds only those.
+func setToIzarAttestations(set core.SignedDataSet) ([]*izar.SingleAttestation, bool) {
+	resp := make([]*izar.SingleAttestation, 0, len(set))
+
+	for _, data := range set {
+		att, ok := data.(core.IzarAttestation)
+		if !ok {
+			return nil, false
+		}
+
+		resp = append(resp, &att.SingleAttestation)
+	}
+
+	return resp, len(resp) > 0
 }
 
 // newDelayFunc returns a function that calculates the delay since the expected duty submission.

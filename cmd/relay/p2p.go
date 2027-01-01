@@ -4,6 +4,7 @@ package relay
 
 import (
 	"context"
+	"encoding/hex"
 	"time"
 
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -17,7 +18,6 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/obolnetwork/charon/app"
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/peerinfo"
@@ -199,7 +199,7 @@ func getPeerInfo(ctx context.Context, p2pNode host.Host, pID peer.ID, name strin
 		return unknownCluster, true, nil
 	}
 
-	clusterHash := app.Hex7(info.GetLockHash())
+	clusterHash := hex7(info.GetLockHash())
 	peerPingLatency.WithLabelValues(name, clusterHash).Observe(rtt.Seconds() / 2)
 
 	return clusterHash, true, nil
@@ -234,3 +234,13 @@ func (l connLogger) Disconnected(_ network.Network, conn network.Conn) {
 func (connLogger) Listen(network.Network, ma.Multiaddr) {}
 
 func (connLogger) ListenClose(network.Network, ma.Multiaddr) {}
+
+// hex7 returns the first 7 hex characters of input, as the cluster hash label (app.Hex7, without importing app).
+func hex7(input []byte) string {
+	resp := hex.EncodeToString(input)
+	if len(resp) <= 7 {
+		return resp
+	}
+
+	return resp[:7]
+}
