@@ -104,6 +104,7 @@ func TestPQDVReadiness(t *testing.T) {
 
 	slotDuration := pqSlotDuration.Truncate(time.Second)
 	require.GreaterOrEqual(t, slotDuration, 2*time.Second)
+	require.True(t, *pqSilverSigner == "" || *pqSilverVC != "", "-pq-silver-remote-signer needs -pq-silver-vc")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -143,7 +144,7 @@ func TestPQDVReadiness(t *testing.T) {
 		})
 	}
 
-	bmock, err := beaconmock.New(ctx,
+	opts := []beaconmock.Option{
 		beaconmock.WithGenesisTime(genesis),
 		beaconmock.WithSlotDuration(slotDuration),
 		beaconmock.WithSlotsPerEpoch(pqSlotsPerEpoch),
@@ -165,15 +166,26 @@ func TestPQDVReadiness(t *testing.T) {
 		beaconmock.WithAttestationDataLatency(func(slot eth2p0.Slot) time.Duration {
 			return 20*time.Millisecond + time.Duration(uint64(slot)%5)*10*time.Millisecond
 		}),
-	)
+	}
+	if *pqSilverSigner != "" {
+		// The beaconmock's static genesis validators root is Hoodi's, which DVTEE takes for the public network.
+		opts = append(opts, beaconmock.WithGenesisValidatorsRoot(pqDVTEEGenesisValidatorsRoot))
+	}
+
+	bmock, err := beaconmock.New(ctx, opts...)
 	require.NoError(t, err)
 
 	h := newPQHarness(t, ctx, bmock, lock, p2pKeys, keys, genesis, slotDuration, set, anchor)
-	if *pqSilverVC != "" {
-		h.silver = newPQSilver(t, h)
-	}
 
 	firstEpoch := anchor + 1
+	if *pqSilverSigner != "" {
+		// Keyless silver-vcs sign through DVTEEs, which first sign pqDVTEEFence epochs past their boot epoch.
+		firstEpoch = anchor + pqDVTEEFence
+	}
+
+	if *pqSilverVC != "" {
+		h.silver = newPQSilver(t, h, firstEpoch)
+	}
 	restartSlot := h.firstDutySlot(t, firstEpoch*pqSlotsPerEpoch+4)
 	// The offline node leads round 1 of the first duty slot of its epoch, so that slot decides in round 2.
 	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
@@ -229,6 +241,10 @@ func TestPQDVReadiness(t *testing.T) {
 	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(slotDuration))
 
 	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
+
+	if h.silver != nil && h.silver.dvtees != nil {
+		h.silver.dvtees.report(t)
+	}
 }
 
 // pqLeader is the QBFT leader of a round of the attester duty of a slot (core/consensus/qbft).

@@ -120,11 +120,14 @@ type pqSilver struct {
 	logs    []string // Each silver-vc's stdout and stderr.
 	dataDir []string // Each silver-vc's --data-dir, XDG_DATA_HOME (its spine's shared memory) and LOG_PATH.
 	nodes   int      // Nodes 0..nodes-1 run silver-vc.
+	// dvtees are the remote signers of keyless silver-vcs (-pq-silver-remote-signer), nil when each holds its share.
+	dvtees *pqDVTEEs
 }
 
 // newPQSilver writes the devnet metadata silver-vc reads for the harness's chain, and checks that Silver and charon
-// compute the same attestation signing root on it.
-func newPQSilver(t *testing.T, h *pqHarness) *pqSilver {
+// compute the same attestation signing root on it. With -pq-silver-remote-signer it starts each silver-vc node's DVTEE,
+// whose restart fence must lie before firstEpoch, the first measured epoch.
+func newPQSilver(t *testing.T, h *pqHarness, firstEpoch uint64) *pqSilver {
 	t.Helper()
 
 	bin, err := filepath.Abs(*pqSilverVC)
@@ -157,6 +160,8 @@ func newPQSilver(t *testing.T, h *pqHarness) *pqSilver {
 
 	fmt.Fprintf(&cfg, "GLOAS_FORK_VERSION: %q\nGLOAS_FORK_EPOCH: 0\nIZAR_FORK_VERSION: %q\nIZAR_FORK_EPOCH: 0\n",
 		pqGloasForkVersion, pqIzarForkVersion)
+	// The keystores name their chain, which silver-vc and DVTEE check against DEPOSIT_CHAIN_ID.
+	fmt.Fprintf(&cfg, "DEPOSIT_CHAIN_ID: %d\n", pqKeystoreChainID(t, h.vals[0].files[0].keystore))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "config.yaml"), []byte(cfg.String()), 0o600))
 
 	// genesis.ssz: Silver reads only a state's first two fields, genesis_time and genesis_validators_root.
@@ -175,7 +180,27 @@ func newPQSilver(t *testing.T, h *pqHarness) *pqSilver {
 
 	s.checkSigningRoot(t)
 
+	if *pqSilverSigner != "" {
+		s.dvtees = startPQDVTEEs(t, s, cfg.String(), firstEpoch)
+	}
+
 	return s
+}
+
+// pqKeystoreChainID returns the chain_id a threshold keystore names.
+func pqKeystoreChainID(t *testing.T, path string) uint64 {
+	t.Helper()
+
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	var ks struct {
+		ChainID uint64 `json:"chain_id"`
+	}
+	require.NoError(t, json.Unmarshal(b, &ks))
+	require.NotZero(t, ks.ChainID, "keystore %s names no chain_id", path)
+
+	return ks.ChainID
 }
 
 // checkSigningRoot compares charon's signing root of one attestation with silver-vc's, as the silver-signing-root
@@ -215,28 +240,31 @@ func (s *pqSilver) checkSigningRoot(t *testing.T) {
 func (s *pqSilver) runs(i int) bool { return i < s.nodes }
 
 // start runs node i's silver-vc: its key shares from the node's PQ ceremony output, opened without the cache, and
-// its leaf records created on this first start. Each silver-vc has its own XDG_DATA_HOME: its spine's shared memory
+// its leaf records created on this first start; or, keyless, no share and node i's DVTEE as its signer. Each silver-vc has its own XDG_DATA_HOME: its spine's shared memory
 // is named under it, so two clients with one would share queues, and see each other's keys (the same group keys).
 func (s *pqSilver) start(t *testing.T, i int) {
 	t.Helper()
 
 	dataHome := filepath.Join(s.dataDir[i], "xdg")
 
-	keysDir := filepath.Dir(s.h.vals[0].files[i].keystore)
+	args := []string{
+		"--network", s.dir,
+		"--beacon-node", "http://" + s.addrs[i],
+		"--distributed",
+		"--dv-attester-rounds", strconv.Itoa(pqRounds),
+		"--data-dir", s.dataDir[i],
+	}
+	if s.dvtees != nil {
+		args = append(args, "--remote-signer-url", s.dvtees.urls[i], "--dv-share-index", strconv.Itoa(i))
+	} else {
+		args = append(args, "--keystores-dir", filepath.Dir(s.h.vals[0].files[i].keystore), "--init-leaf-records")
+	}
 
 	logFile, err := os.Create(s.logs[i])
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(s.h.ctx)
-	cmd := exec.CommandContext(ctx, s.bin,
-		"--network", s.dir,
-		"--beacon-node", "http://"+s.addrs[i],
-		"--distributed",
-		"--keystores-dir", keysDir,
-		"--dv-attester-rounds", strconv.Itoa(pqRounds),
-		"--data-dir", s.dataDir[i],
-		"--init-leaf-records",
-	)
+	cmd := exec.CommandContext(ctx, s.bin, args...)
 	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dataHome, "LOG_PATH="+filepath.Join(s.dataDir[i], "logs"), "RUST_LOG=info")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	require.NoError(t, cmd.Start())
@@ -347,6 +375,10 @@ func (s *pqSilver) report(t *testing.T) {
 	for i := range s.nodes {
 		logs, _ := filepath.Glob(filepath.Join(s.dataDir[i], "logs", "*"))
 		logs = append([]string{s.logs[i]}, logs...)
+
+		if s.dvtees != nil {
+			logs = append(logs, s.dvtees.logs[i])
+		}
 
 		for _, path := range logs {
 			s.reportLog(t, i, path)
