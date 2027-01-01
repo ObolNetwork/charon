@@ -127,7 +127,7 @@ func TestApplyBuilderURLsCreatesBlock(t *testing.T) {
 	require.Equal(t, &Builder{
 		MinBid:              "0",
 		BuilderBoostFactor:  "100",
-		MaxExecutionPayment: "0",
+		MaxExecutionPayment: "18446744073709551615",
 		Builders:            []BuilderEntry{{URL: "https://b1.example"}, {URL: "https://b2.example"}}, // Sorted.
 	}, res.DefaultConfig.Builder)
 

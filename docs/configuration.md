@@ -162,8 +162,8 @@ The first signed revision is derived from the cluster definition, so operators p
 - The gas limit is the definition's `target_gas_limit` (`--target-gas-limit` of `charon create dkg` and `charon create cluster`),
   or 200000000 for a definition older than `v1.10.0`.
 - The builders are the definition's `builders` (`--proposer-config-builder-urls` of `charon create dkg` and
-  `charon create cluster`), with `min_bid` 0, `builder_boost_factor` 100 and `max_execution_payment` 0. A definition older than
-  `v1.12.0` has no builders.
+  `charon create cluster`), with `min_bid` 0, `builder_boost_factor` 100 and `max_execution_payment` 18446744073709551615
+  (uncapped, so a builder bid counts its execution layer payment in full). A definition older than `v1.12.0` has no builders.
 
 Charon writes the builders sorted by URL to the proposer config file, so the order they are given in, by flag or in the definition, does not change the config.
 
@@ -367,7 +367,7 @@ Flags:
       --private-key-file-lock[=true|false]                   Enables private key locking to prevent multiple instances using the same key.
       --proc-directory string                                Directory to look into in order to detect other stack components running on the host. Enabling this exports the command lines of detected validator clients to the monitoring endpoint and debug logs, with the values of secret-shaped flags redacted.
       --proposer-config-builder-boost-factor uint            Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster. (default 100)
-      --proposer-config-builder-max-execution-payment uint   Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
+      --proposer-config-builder-max-execution-payment uint   Maximum execution layer payment in gwei counted when valuing a builder bid, the default counts it in full and 0 counts none of it (trustless bid values only). Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster. (default 18446744073709551615)
       --proposer-config-builder-min-bid uint                 Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
       --proposer-config-builder-urls strings                 Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. Seeds a new proposer config file only, disregarded once the cluster has a signed one or if the cluster lock is v1.12 or newer. Must be identical on all nodes in the cluster.
       --proposer-config-file string                          The path to the validator client proposer config file. Written from the cluster lock and the proposer-config seeding flags if absent, verified on start and reloaded when it changes otherwise. (default ".charon/vc-config/proposer-config.json")

@@ -10,6 +10,7 @@ package proposerconfig
 
 import (
 	"encoding/hex"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,9 @@ const (
 	DefaultGasLimit uint64 = 200_000_000
 	// DefaultBuilderBoostFactor is the default builder bid boost factor percentage.
 	DefaultBuilderBoostFactor uint64 = 100
+	// DefaultBuilderMaxExecutionPayment is the default maximum execution layer payment in gwei counted when
+	// valuing a builder bid: uncapped, so the bid with the highest total payment wins.
+	DefaultBuilderMaxExecutionPayment uint64 = math.MaxUint64
 )
 
 // Settings holds one validator's proposer settings. All fields are set on default_config;

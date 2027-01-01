@@ -620,7 +620,7 @@ func TestInitialProposerConfigDefinitionSeed(t *testing.T) {
 		require.Equal(t, &proposerconfig.Builder{
 			MinBid:              "0",
 			BuilderBoostFactor:  "100",
-			MaxExecutionPayment: "0",
+			MaxExecutionPayment: "18446744073709551615",
 			Builders:            []proposerconfig.BuilderEntry{{URL: "https://builder-a.example"}},
 		}, doc.Config.DefaultConfig.Builder)
 	})

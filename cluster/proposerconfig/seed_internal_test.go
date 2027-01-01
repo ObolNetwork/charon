@@ -3,6 +3,7 @@
 package proposerconfig
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestSeedValidate(t *testing.T) {
-	valid := Seed{GasLimit: DefaultGasLimit, BuilderBoostFactor: DefaultBuilderBoostFactor}
+	valid := Seed{GasLimit: DefaultGasLimit, BuilderBoostFactor: DefaultBuilderBoostFactor, BuilderMaxExecutionPayment: DefaultBuilderMaxExecutionPayment}
 	withURL := func(s Seed) Seed {
 		s.BuilderURLs = []string{"https://builder.example"}
 		return s
@@ -25,8 +26,14 @@ func TestSeedValidate(t *testing.T) {
 		return s
 	}
 
+	maxPaymentSet := func(s Seed) Seed {
+		s.NonDefault = []string{"proposer-config-builder-max-execution-payment"}
+		return s
+	}
+
 	require.NoError(t, valid.Validate())
 	require.NoError(t, boostSet(withURL(valid)).Validate())
+	require.NoError(t, maxPaymentSet(withURL(valid)).Validate())
 
 	const withoutURLs = "proposer-config-builder-min-bid, proposer-config-builder-boost-factor and " +
 		"proposer-config-builder-max-execution-payment require proposer-config-builder-urls"
@@ -41,6 +48,7 @@ func TestSeedValidate(t *testing.T) {
 		{"min bid without urls", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderMinBid: 1}, withoutURLs},
 		{"max payment without urls", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderMaxExecutionPayment: 1}, withoutURLs},
 		{"boost set without urls", boostSet(valid), withoutURLs},
+		{"max payment set without urls", maxPaymentSet(valid), withoutURLs},
 		{"non-http url", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"ftp://x"}}, "proposer-config-builder-urls entry is not a valid http(s) URL"},
 		{"duplicate url", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: []string{"https://a.example", "https://b.example", "https://a.example"}}, "proposer-config-builder-urls entry is duplicated"},
 		{"too many urls", Seed{GasLimit: 1, BuilderBoostFactor: 100, BuilderURLs: manyURLs(sszMaxBuilders + 1)}, "proposer-config-builder-urls has too many entries"},
@@ -169,12 +177,12 @@ func TestDefinitionSeed(t *testing.T) {
 
 	t.Run("builders", func(t *testing.T) {
 		seed := DefinitionSeed(cluster.Definition{TargetGasLimit: 60_000_000, BuilderURLs: urls})
-		require.Equal(t, Seed{GasLimit: 60_000_000, BuilderURLs: urls, BuilderBoostFactor: 100}, seed)
+		require.Equal(t, Seed{GasLimit: 60_000_000, BuilderURLs: urls, BuilderBoostFactor: 100, BuilderMaxExecutionPayment: math.MaxUint64}, seed)
 		require.NoError(t, seed.Validate())
 		require.Equal(t, &Builder{
 			MinBid:              "0",
 			BuilderBoostFactor:  "100",
-			MaxExecutionPayment: "0",
+			MaxExecutionPayment: "18446744073709551615",
 			Builders:            []BuilderEntry{{URL: urls[0]}, {URL: urls[1]}},
 		}, seed.Builder())
 	})

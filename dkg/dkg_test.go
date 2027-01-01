@@ -505,7 +505,7 @@ func verifyDKGResults(t *testing.T, def cluster.Definition, dir string) {
 
 		var wantBuilder *proposerconfig.Builder
 		if len(def.BuilderURLs) > 0 {
-			wantBuilder = &proposerconfig.Builder{MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "0"}
+			wantBuilder = &proposerconfig.Builder{MinBid: "0", BuilderBoostFactor: "100", MaxExecutionPayment: "18446744073709551615"}
 			for _, u := range def.BuilderURLs {
 				wantBuilder.Builders = append(wantBuilder.Builders, proposerconfig.BuilderEntry{URL: u})
 			}

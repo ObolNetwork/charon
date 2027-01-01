@@ -39,9 +39,10 @@ func DefinitionSeed(def cluster.Definition) Seed {
 	}
 
 	return Seed{
-		GasLimit:           gasLimit,
-		BuilderURLs:        def.BuilderURLs,
-		BuilderBoostFactor: DefaultBuilderBoostFactor,
+		GasLimit:                   gasLimit,
+		BuilderURLs:                def.BuilderURLs,
+		BuilderBoostFactor:         DefaultBuilderBoostFactor,
+		BuilderMaxExecutionPayment: DefaultBuilderMaxExecutionPayment,
 	}
 }
 
@@ -195,7 +196,9 @@ func (s Seed) Validate() error {
 	}
 
 	boostFactorSet := s.BuilderBoostFactor != DefaultBuilderBoostFactor || slices.Contains(s.NonDefault, "proposer-config-builder-boost-factor")
-	if len(s.BuilderURLs) == 0 && (s.BuilderMinBid != 0 || boostFactorSet || s.BuilderMaxExecutionPayment != 0) {
+	maxPaymentSet := s.BuilderMaxExecutionPayment != DefaultBuilderMaxExecutionPayment || slices.Contains(s.NonDefault, "proposer-config-builder-max-execution-payment")
+
+	if len(s.BuilderURLs) == 0 && (s.BuilderMinBid != 0 || boostFactorSet || maxPaymentSet) {
 		return errors.New("proposer-config-builder-min-bid, proposer-config-builder-boost-factor and " +
 			"proposer-config-builder-max-execution-payment require proposer-config-builder-urls")
 	}

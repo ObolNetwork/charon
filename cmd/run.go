@@ -189,7 +189,7 @@ func bindProposerConfigSeedFlags(cmd *cobra.Command, seed *proposerconfig.Seed) 
 	cmd.Flags().StringSliceVar(&seed.BuilderURLs, seedFlag("proposer-config-builder-urls"), nil, "Comma separated list of builder API URLs to request execution payload bids from directly, from the gloas fork onwards. "+proposerConfigSeedUsage)
 	cmd.Flags().Uint64Var(&seed.BuilderMinBid, seedFlag("proposer-config-builder-min-bid"), 0, "Minimum builder bid value in gwei, bids below it lose to the locally built payload. Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
 	cmd.Flags().Uint64Var(&seed.BuilderBoostFactor, seedFlag("proposer-config-builder-boost-factor"), proposerconfig.DefaultBuilderBoostFactor, "Percentage multiplier applied to builder bid values when comparing them to the locally built payload. Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
-	cmd.Flags().Uint64Var(&seed.BuilderMaxExecutionPayment, seedFlag("proposer-config-builder-max-execution-payment"), 0, "Maximum execution layer payment in gwei counted when valuing a builder bid, 0 counts no execution payment (trustless bids only). Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
+	cmd.Flags().Uint64Var(&seed.BuilderMaxExecutionPayment, seedFlag("proposer-config-builder-max-execution-payment"), proposerconfig.DefaultBuilderMaxExecutionPayment, "Maximum execution layer payment in gwei counted when valuing a builder bid, the default counts it in full and 0 counts none of it (trustless bid values only). Requires proposer-config-builder-urls. "+proposerConfigSeedUsage)
 
 	wrapPreRunE(cmd, func(cc *cobra.Command, _ []string) error {
 		seed.NonDefault = nil
