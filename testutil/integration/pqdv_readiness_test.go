@@ -1284,11 +1284,20 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		t.Log("  " + f)
 	}
 
+	var reposts int
+
 	for _, p := range h.vcPosts {
-		if p.Err != nil {
+		switch {
+		case p.Repost && p.Err == nil:
+			reposts += p.Entries
+		case p.Repost:
+			t.Logf("round-1 repost of epoch %d to a restarted charon failed: %v", p.Epoch, p.Err)
+		case p.Err != nil:
 			t.Logf("round-1 post of epoch %d failed: %v", p.Epoch, p.Err)
 		}
 	}
+
+	t.Logf("round-1 entries posted again to restarted charons: %d", reposts)
 }
 
 // slotRounds returns the decided round of a slot by node. The caller holds evMu.

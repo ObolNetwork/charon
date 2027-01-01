@@ -587,6 +587,10 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **The four "round-1 post of epoch 1 failed" lines at startup** are the fresh-mark guard (log 40) refusing
       epoch-1 shares as LATE on a node started mid-epoch with a fresh mark. Not a bug.
     - **New metric** `core_pqdv_rho_total{outcome}`: decided, waited and later.
+    - **With the VC re-post on reconnect** (01-01; Silver `f25013c1`, the mock VC `4dfe6cc4f`): the VC posts its
+      remaining entries again when charon restarts. Restart after the post: 72 of 72, and every rho now forms from the
+      decided COMMITs (288 decided, no waits; before, 79 waits), p50 94 ms, max 338 ms after kickoff. Restart plus
+      another node offline: 71 of 72 (before, 40 of 72); only the restart slot itself was lost. p50 121 ms, max 1.20 s.
 44. **The participation fence is written when an instance starts, not at a round deadline** (01-01, host job-0006 B1
     slot 79).
     - **Cause:** with the round-1 leader offline, each node's first message of the slot is its round-2 ROUND-CHANGE, at

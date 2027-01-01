@@ -30,9 +30,9 @@ import (
 //
 //   - post-restart: a node restarts at slot 21 of E, after posting E+1's shares to its old process. The new process
 //     holds none of E's or E+1's shares; the other three form a quorum, so no duty is lost.
-//   - post-restart-offline: the same restart, and another node offline from then until the end of E+1. Only two
-//     nodes hold shares for the rest of E and all of E+1, so those duties are lost at every node; at E+2 the restarted
-//     node holds the shares its VC posted to it, so three do, and every duty combines again.
+//   - post-restart-offline: the same restart, and another node offline from then until the end of E+1. The
+//     restarted node's VC posts its remaining entries of E and E+1 again when charon's URL changes (the restart), so
+//     three nodes hold shares again from the slot after the restart, and every duty from then on combines.
 //   - delayed-commits: one node's COMMITs leave 300 to 800 ms late (its instance pauses while it waits) through E and
 //     E+1; the other three decide and form rho, so no duty is lost.
 func TestPQDVLiveness(t *testing.T) {
@@ -105,13 +105,11 @@ func pqPostRestart(offline bool) func(t *testing.T, ctx context.Context, h *pqHa
 				return
 			}
 
-			// The rest of E and all of E+1 have two nodes with shares: every duty there is lost. E+2 recovers.
+			// The restarted node's VC posts its entries again from the slot after the restart: three nodes hold shares
+			// again, so every duty from slot restartSlot+2 on combines.
 			for slot, d := range o.slots {
-				switch {
-				case slot > restartSlot && slot < (e+2)*pqSlotsPerEpoch:
-					require.Zero(t, d.combined, "slot %d combined with two nodes holding shares", slot)
-				case slot >= (e+2)*pqSlotsPerEpoch:
-					require.Equal(t, d.expected, d.combined, "slot %d did not recover", slot)
+				if slot > restartSlot+1 {
+					require.Equal(t, d.expected, d.combined, "slot %d did not combine after the repost", slot)
 				}
 			}
 		}
@@ -279,7 +277,8 @@ func (h *pqHarness) outcomes(t *testing.T, first, last uint64) pqOutcome {
 	return out
 }
 
-// posted returns how many VCs posted an epoch's round-1 shares without an error.
+// posted returns how many VCs posted an epoch's round-1 shares without an error (first posts, not reposts to a
+// restarted charon).
 func (h *pqHarness) posted(epoch uint64) int {
 	h.evMu.Lock()
 	defer h.evMu.Unlock()
@@ -287,7 +286,7 @@ func (h *pqHarness) posted(epoch uint64) int {
 	var n int
 
 	for _, p := range h.vcPosts {
-		if p.Epoch == epoch && p.Err == nil && p.Entries > 0 {
+		if p.Epoch == epoch && p.Err == nil && p.Entries > 0 && !p.Repost {
 			n++
 		}
 	}

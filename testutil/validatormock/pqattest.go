@@ -101,6 +101,8 @@ type PQPost struct {
 	Entries int
 	Proofs  int
 	Err     error
+	// Repost marks a post of identical entries to a restarted charon.
+	Repost bool
 }
 
 // RunPQAttester runs a PQ DV validator client's attester loop until the context is cancelled:
@@ -109,6 +111,9 @@ type PQPost struct {
 //     its post slot has passed;
 //   - at the post slot of every epoch, it fetches the next epoch's duties and posts their round-1 shares for rounds
 //     1..K to distributed_validator_selections, and gives each commitment proof of the reply to the signer;
+//   - when charon's URL changes (a restart: the new process holds none of the shares posted to its predecessor), it
+//     posts the identical entries of its remaining duties of every epoch it posted again, as a VC does when the
+//     middleware's event stream reopens; the shares are deterministic, so this releases nothing new;
 //   - for every duty, at the attestation due time it fetches attestation_data with the Eth-DV-Selections header,
 //     checks the header's signing root against the body, and, for a validator with a selection (none means no rho:
 //     the duty is missed and nothing is signed), runs round 2 for every listed quorum (refetching a missing commitment
@@ -136,6 +141,8 @@ func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
+	url := conf.URL()
+
 	for next := slot + 1; ; next++ {
 		slot := next
 
@@ -143,6 +150,12 @@ func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Until(vc.slotStart(slot))):
+		}
+
+		if now := conf.URL(); now != url {
+			url = now
+
+			wg.Go(func() { vc.repost(ctx, slot) })
 		}
 
 		if slot%conf.SlotsPerEpoch == conf.PostSlot {
@@ -292,6 +305,56 @@ func (vc *pqVC) post(ctx context.Context, epoch, now uint64) {
 	}
 
 	report.Proofs, report.Err = vc.postShares(ctx, entries)
+}
+
+// repost posts the identical entries of the VC's remaining duties (from the slot now) of the epochs it already
+// posted, the current and the next, to a restarted charon. Its outcome is a PQPost like any other; charon refuses an
+// entry past its cutoff.
+func (vc *pqVC) repost(ctx context.Context, now uint64) {
+	current := now / vc.conf.SlotsPerEpoch
+
+	for _, epoch := range []uint64{current, current + 1} {
+		vc.mu.Lock()
+		posted := vc.posted[epoch]
+		vc.mu.Unlock()
+
+		if !posted {
+			continue
+		}
+
+		report := PQPost{Epoch: epoch, At: time.Now(), Repost: true}
+
+		duties, err := vc.epochDuties(ctx, epoch)
+		if err != nil {
+			report.Err = err
+		} else {
+			var entries []pqdv.SharesEntry
+
+			for _, duty := range duties {
+				key, ok := vc.keys[duty.ValidatorIndex]
+				if !ok || uint64(duty.Slot) < now {
+					continue
+				}
+
+				e, err := vc.entry(key, uint64(duty.Slot))
+				if err != nil {
+					report.Err = err
+					break
+				}
+
+				entries = append(entries, e)
+			}
+
+			report.Entries = len(entries)
+			if report.Err == nil && len(entries) > 0 {
+				report.Proofs, report.Err = vc.postShares(ctx, entries)
+			}
+		}
+
+		if vc.conf.Post != nil {
+			vc.conf.Post(report)
+		}
+	}
 }
 
 // postShares posts entries and gives the signer the commitment proof of each result that matches the entry at its
