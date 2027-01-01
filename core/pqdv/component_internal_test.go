@@ -138,8 +138,11 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 	t.Helper()
 
 	keys := make(map[core.PubKey]ValidatorKey)
+	indices := make(map[core.PubKey]eth2p0.ValidatorIndex)
+
 	for _, pubkey := range pubkeys {
-		keys[pubkey] = ValidatorKey{Key: xorKey{rho: [ShareSize]byte{9}}, Index: testIndices[pubkey]}
+		keys[pubkey] = ValidatorKey{Key: xorKey{rho: [ShareSize]byte{9}}}
+		indices[pubkey] = testIndices[pubkey]
 	}
 
 	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
@@ -154,6 +157,7 @@ func newTestComponentKeys(t *testing.T, idx int, boot uint64, pubkeys ...core.Pu
 		SlotsPerEpoch: 16,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: testK},
 		Keys:          keys,
+		Indices:       indices,
 		SigningRoot:   func(context.Context, eth2p0.AttestationData) ([32]byte, error) { return [32]byte{}, nil },
 		Verify:        func([PublicKeySize]byte, [RootSize]byte, []byte) bool { return true },
 		CurrentSlot:   func() uint64 { return boot },
@@ -1337,4 +1341,28 @@ func TestFreshFenceGuard(t *testing.T) {
 			require.Equal(t, fenceOpen{mark: want, hasMark: true}, o)
 		})
 	}
+}
+
+// TestSetIndices records the validator indices the scheduler resolves: keys outside the cluster are ignored, and a
+// later index of a DV replaces its earlier one.
+func TestSetIndices(t *testing.T) {
+	c := newTestComponentKeys(t, 0, 0, testPubkey)
+
+	c.SetIndices(map[core.PubKey]eth2p0.ValidatorIndex{testOther: 41})
+
+	_, ok := c.pubkeyOf(41)
+	require.False(t, ok, "not a DV of the cluster")
+
+	c.SetIndices(map[core.PubKey]eth2p0.ValidatorIndex{testPubkey: 50})
+
+	_, ok = c.pubkeyOf(testVal)
+	require.False(t, ok, "replaced")
+
+	pubkey, ok := c.pubkeyOf(50)
+	require.True(t, ok)
+	require.Equal(t, testPubkey, pubkey)
+
+	index, ok := c.indexOf(testPubkey)
+	require.True(t, ok)
+	require.Equal(t, eth2p0.ValidatorIndex(50), index)
 }

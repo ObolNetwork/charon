@@ -3,6 +3,8 @@
 package scheduler
 
 import (
+	"context"
+	"maps"
 	"math"
 	"testing"
 	"time"
@@ -137,4 +139,72 @@ func TestLeanXMSSDutiesLaggingHead(t *testing.T) {
 	}
 
 	require.Empty(t, s.lean.duties)
+}
+
+// TestLeanXMSSLaterValidator gives a validator that the beacon node learns after start (a later deposit) duties from
+// the next resolution, without a restart, and publishes its index to the subscribers, as the BLS path resolves its
+// validators each epoch.
+func TestLeanXMSSLaterValidator(t *testing.T) {
+	const (
+		slotsPerEpoch = 8
+		epoch         = 3
+	)
+
+	var early, later izar.XMSSPubKey
+
+	early[0], later[0] = 1, 2
+
+	known := map[eth2p0.ValidatorIndex]*apiv1izar.Validator{5: {Index: 5, Validator: &izar.Validator{PublicKey: early}}}
+
+	eth2Cl := mocks.NewClient(t)
+	eth2Cl.On("IzarValidators", mock.Anything, mock.Anything).Return(
+		func(context.Context, *eth2api.IzarValidatorsOpts) (*eth2api.Response[map[eth2p0.ValidatorIndex]*apiv1izar.Validator], error) {
+			return &eth2api.Response[map[eth2p0.ValidatorIndex]*apiv1izar.Validator]{Data: maps.Clone(known)}, nil
+		})
+	eth2Cl.On("IzarAttesterDuties", mock.Anything, mock.Anything).Return(
+		func(_ context.Context, opts *eth2api.AttesterDutiesOpts) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error) {
+			var data []*apiv1izar.AttesterDuty
+			for i, index := range opts.Indices {
+				data = append(data, &apiv1izar.AttesterDuty{
+					PubKey: known[index].Validator.PublicKey, Slot: eth2p0.Slot(uint64(opts.Epoch)*slotsPerEpoch + uint64(i)), ValidatorIndex: index,
+				})
+			}
+
+			return &eth2api.Response[[]*apiv1izar.AttesterDuty]{Data: data, Metadata: map[string]any{}}, nil
+		})
+
+	forks := eth2wrap.ForkForkSchedule{eth2wrap.Gloas: {Epoch: 0}, eth2wrap.Izar: {Epoch: 0}}
+
+	s := &Scheduler{
+		eth2Cl:         eth2Cl,
+		forkSchedule:   func() eth2wrap.ForkForkSchedule { return forks },
+		duties:         make(map[core.Duty]core.DutyDefinitionSet),
+		dutiesByEpoch:  make(map[uint64][]core.Duty),
+		epochResolved:  make(map[uint64]chan struct{}),
+		resolvedEpoch:  math.MaxInt64,
+		resolvingEpoch: math.MaxInt64,
+	}
+	s.SetLeanXMSSKeys([]izar.XMSSPubKey{early, later})
+
+	indices := make(map[core.PubKey]eth2p0.ValidatorIndex)
+
+	s.SubscribeLeanXMSSIndices(func(m map[core.PubKey]eth2p0.ValidatorIndex) { maps.Copy(indices, m) })
+
+	// At start the beacon node knows one of the cluster's two validators: only it has duties.
+	s.lean.tick(epoch - 1)
+	slot := core.Slot{Slot: epoch * slotsPerEpoch, Time: time.Now(), SlotDuration: time.Second, SlotsPerEpoch: slotsPerEpoch}
+	require.NoError(t, s.resolveDuties(t.Context(), slot))
+	require.Equal(t, map[core.PubKey]eth2p0.ValidatorIndex{core.PubKeyFromXMSS(early): 5}, indices)
+
+	// The other's deposit is processed: the next epoch's resolution gives it duties and its index.
+	known[6] = &apiv1izar.Validator{Index: 6, Validator: &izar.Validator{PublicKey: later}}
+
+	s.lean.tick(epoch)
+	next := core.Slot{Slot: (epoch + 1) * slotsPerEpoch, Time: time.Now(), SlotDuration: time.Second, SlotsPerEpoch: slotsPerEpoch}
+	require.NoError(t, s.resolveDuties(t.Context(), next))
+	require.Equal(t, eth2p0.ValidatorIndex(6), indices[core.PubKeyFromXMSS(later)])
+
+	defSet, ok := s.getDutyDefinitionSet(core.NewAttesterDuty((epoch+1)*slotsPerEpoch + 1))
+	require.True(t, ok)
+	require.Contains(t, defSet, core.PubKeyFromXMSS(later))
 }

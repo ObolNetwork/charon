@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	eth2api "github.com/attestantio/go-eth2-client/api"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -34,8 +33,8 @@ import (
 	"github.com/obolnetwork/charon/eth2util/signing"
 )
 
-// Wire assembles the leanXMSS workflow of a node. It opens each validator's combiner from the lock and its cache, and
-// resolves the validator indices from the beacon node.
+// Wire assembles the leanXMSS workflow of a node. It opens each validator's combiner from the lock and its cache. The
+// scheduler resolves the validator indices from the beacon node each epoch, as for BLS validators.
 func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	lock, eth2Cl, forks := conf.Lock, conf.Eth2Cl, conf.ForkSchedule
 	def := lock.Definition
@@ -89,7 +88,7 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 		}
 	}()
 
-	keys, xmssKeys, err := openKeys(ctx, conf, n)
+	keys, xmssKeys, err := openKeys(conf, n)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +215,7 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	}
 
 	n.Scheduler.SetLeanXMSSKeys(xmssKeys)
+	n.Scheduler.SubscribeLeanXMSSIndices(n.Component.SetIndices)
 
 	duties := validatorapi.NewPQSchedulerDuties(eth2Cl, xmssKeys, n.Scheduler.LeanXMSSAttesterDuties)
 
@@ -235,10 +235,10 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	return n, nil
 }
 
-// openKeys opens each lock validator's combiner from its public cache and resolves its validator index.
-func openKeys(ctx context.Context, conf Config, n *Node) (map[core.PubKey]pqdv.ValidatorKey, []izar.XMSSPubKey, error) {
+// openKeys opens each lock validator's combiner from its public cache.
+func openKeys(conf Config, n *Node) (map[core.PubKey]pqdv.ValidatorKey, []izar.XMSSPubKey, error) {
+	keys := make(map[core.PubKey]pqdv.ValidatorKey, len(conf.Lock.Validators))
 	xmssKeys := make([]izar.XMSSPubKey, 0, len(conf.Lock.Validators))
-	combiners := make(map[izar.XMSSPubKey]*pqdv.Combiner)
 
 	for _, v := range conf.Lock.Validators {
 		c, err := pq.OpenCombiner(v, pq.CacheFile(conf.LockDir, v.XMSSPubKey))
@@ -250,36 +250,7 @@ func openKeys(ctx context.Context, conf Config, n *Node) (map[core.PubKey]pqdv.V
 
 		key := izar.XMSSPubKey(c.PublicKey())
 		xmssKeys = append(xmssKeys, key)
-		combiners[key] = c
-	}
-
-	resp, err := conf.Eth2Cl.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: "head", PubKeys: xmssKeys})
-	if err != nil {
-		return nil, nil, errors.Wrap(err, "resolve validator indices")
-	}
-
-	keys := make(map[core.PubKey]pqdv.ValidatorKey)
-
-	for _, v := range resp.Data {
-		if v == nil || v.Validator == nil {
-			continue
-		}
-
-		c, ok := combiners[v.Validator.PublicKey]
-		if !ok {
-			continue
-		}
-
-		keys[core.PubKeyFromXMSS(v.Validator.PublicKey)] = pqdv.ValidatorKey{Key: c, Index: v.Index, Context: v.Validator.PublicKey}
-	}
-
-	if len(keys) == 0 {
-		return nil, nil, errors.New("the beacon node knows no validator of the lock")
-	}
-
-	if len(keys) < len(xmssKeys) {
-		log.Warn(ctx, "Some validators of the lock are not known to the beacon node: they do not attest until charon restarts", nil,
-			z.Int("known", len(keys)), z.Int("validators", len(xmssKeys)))
+		keys[core.PubKeyFromXMSS(key)] = pqdv.ValidatorKey{Key: c, Context: key}
 	}
 
 	return keys, xmssKeys, nil

@@ -107,11 +107,13 @@ func TestSelectionsFollowResponseRoot(t *testing.T) {
 			ctx := t.Context()
 
 			keys := make(map[core.PubKey]pqdv.ValidatorKey)
+			indices := make(map[core.PubKey]eth2p0.ValidatorIndex)
 			set := make(core.UnsignedDataSet)
 			decided := make(map[eth2p0.ValidatorIndex][32]byte)
 
 			for _, v := range vals {
-				keys[v.pubkey] = pqdv.ValidatorKey{Key: anyKey{}, Index: v.index}
+				keys[v.pubkey] = pqdv.ValidatorKey{Key: anyKey{}}
+				indices[v.pubkey] = v.index
 				set[v.pubkey] = attData(v)
 
 				root, err := signingRoot(ctx, attData(v).Data)
@@ -130,6 +132,7 @@ func TestSelectionsFollowResponseRoot(t *testing.T) {
 				Layout:        layout,
 				SlotsPerEpoch: 16,
 				Keys:          keys,
+				Indices:       indices,
 				SigningRoot:   signingRoot,
 				Verify:        func([pqdv.PublicKeySize]byte, [pqdv.RootSize]byte, []byte) bool { return true },
 				CurrentSlot:   func() uint64 { return 0 },

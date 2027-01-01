@@ -29,10 +29,10 @@ import (
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-// ValidatorKey is a DV of the cluster: its combining key, its validator index and its round-1 key context.
+// ValidatorKey is a DV of the cluster: its combining key and its round-1 key context. Its validator index comes from
+// the beacon node, once the validator is known to it (Config.Indices, SetIndices).
 type ValidatorKey struct {
-	Key   Key
-	Index eth2p0.ValidatorIndex
+	Key Key
 	// Context is the key context of the round-1 mask context: the 40-byte group public key.
 	Context [PublicKeySize]byte
 }
@@ -57,6 +57,9 @@ type Config struct {
 	Rounds map[core.DutyType]int
 	// Keys are the DVs by root public key.
 	Keys map[core.PubKey]ValidatorKey
+	// Indices are the validator indices of the DVs known at start, if any. The scheduler adds the others as the beacon
+	// node learns them (SetIndices); a DV without an index has no duties.
+	Indices map[core.PubKey]eth2p0.ValidatorIndex
 	// SigningRoot returns the 32-byte signing root of attestation data (DOMAIN_BEACON_ATTESTER); the component pads
 	// it to the 40-byte signed message (PadRoot).
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
@@ -212,7 +215,11 @@ type slotState struct {
 
 // Component is the PQ attester signing path of one node.
 type Component struct {
-	conf    Config
+	conf Config
+
+	// indexMu guards the validator indices of the DVs, which grow as validators become known to the beacon node.
+	indexMu sync.RWMutex
+	indices map[core.PubKey]eth2p0.ValidatorIndex
 	byIndex map[eth2p0.ValidatorIndex]core.PubKey
 	// quorums are the quorums of each operator in canonical (ascending) order.
 	quorums [][]uint16
@@ -331,6 +338,7 @@ func New(conf Config) (*Component, error) {
 
 	c := &Component{
 		conf:      conf,
+		indices:   make(map[core.PubKey]eth2p0.ValidatorIndex),
 		byIndex:   make(map[eth2p0.ValidatorIndex]core.PubKey),
 		shares:    make(map[dutyKey][][]byte),
 		leafSlots: make(map[leafKey]uint64),
@@ -344,9 +352,7 @@ func New(conf Config) (*Component, error) {
 		fenceSet:    hasBootMark,
 	}
 
-	for pubkey, key := range conf.Keys {
-		c.byIndex[key.Index] = pubkey
-	}
+	c.SetIndices(conf.Indices)
 
 	for i := range conf.Operators {
 		c.quorums = append(c.quorums, Quorums(conf.Operators, conf.Threshold, i))
@@ -388,6 +394,46 @@ func (c *Component) useKeys(fn func()) bool {
 	fn()
 
 	return true
+}
+
+// SetIndices records the validator indices of the cluster's DVs that the beacon node knows, as the scheduler resolves
+// them each epoch. A later index of a DV replaces its earlier one; keys outside the cluster are ignored.
+func (c *Component) SetIndices(indices map[core.PubKey]eth2p0.ValidatorIndex) {
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+
+	for pubkey, index := range indices {
+		if _, ok := c.conf.Keys[pubkey]; !ok {
+			continue
+		}
+
+		if old, ok := c.indices[pubkey]; ok {
+			delete(c.byIndex, old)
+		}
+
+		c.indices[pubkey] = index
+		c.byIndex[index] = pubkey
+	}
+}
+
+// indexOf returns the DV's validator index, if known.
+func (c *Component) indexOf(pubkey core.PubKey) (eth2p0.ValidatorIndex, bool) {
+	c.indexMu.RLock()
+	defer c.indexMu.RUnlock()
+
+	index, ok := c.indices[pubkey]
+
+	return index, ok
+}
+
+// pubkeyOf returns the DV with the validator index, if known.
+func (c *Component) pubkeyOf(index eth2p0.ValidatorIndex) (core.PubKey, bool) {
+	c.indexMu.RLock()
+	defer c.indexMu.RUnlock()
+
+	pubkey, ok := c.byIndex[index]
+
+	return pubkey, ok
 }
 
 // Close stops every use of the combining keys and waits for the combines in flight: the caller may then close the
@@ -565,7 +611,7 @@ func (c *Component) entryProof(e SharesEntry) *CommitmentProof {
 		return nil
 	}
 
-	pubkey, ok := c.byIndex[eth2p0.ValidatorIndex(vIdx)]
+	pubkey, ok := c.pubkeyOf(eth2p0.ValidatorIndex(vIdx))
 	if !ok {
 		return nil
 	}
@@ -624,7 +670,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		return codeBadShares, "invalid number"
 	}
 
-	pubkey, ok := c.byIndex[eth2p0.ValidatorIndex(vIdx)]
+	pubkey, ok := c.pubkeyOf(eth2p0.ValidatorIndex(vIdx))
 	if !ok {
 		return codeUnknownDuty, "unknown validator"
 	}
@@ -809,8 +855,10 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 			continue
 		}
 
+		index, known := c.indexOf(pubkey)
+
 		att, ok := data.(core.AttestationData)
-		if !ok || uint64(att.Data.Slot) != duty.Slot || uint64(att.Duty.Slot) != duty.Slot || att.Duty.ValidatorIndex != key.Index ||
+		if !ok || !known || uint64(att.Data.Slot) != duty.Slot || uint64(att.Duty.Slot) != duty.Slot || att.Duty.ValidatorIndex != index ||
 			att.Data.Source == nil || att.Data.Target == nil || uint64(att.Data.Target.Epoch) != c.epoch(duty.Slot) ||
 			!dvlayout.Contains(key.Key.Ranges(), leaf) {
 			log.Warn(ctx, "Invalid PQ duty value entry, nothing released for it", nil, z.Any("duty", duty), z.Any("pubkey", pubkey))
@@ -916,7 +964,12 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 			continue
 		}
 
-		sel := Selection{PubKey: pubkey, Index: key.Index, Leaf: leaf, Root: roots[pubkey]}
+		index, known := c.indexOf(pubkey)
+		if !known {
+			continue // Unreachable: a decided duty's DV has a known index.
+		}
+
+		sel := Selection{PubKey: pubkey, Index: index, Leaf: leaf, Root: roots[pubkey]}
 
 		rho, set, rejected, err := c.combineRho(key.Key, leaf, pubkey, bySource)
 		c.reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
@@ -1446,7 +1499,7 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 		return codeBadPartial, "invalid attester index"
 	}
 
-	pubkey, ok := c.byIndex[eth2p0.ValidatorIndex(vIdx)]
+	pubkey, ok := c.pubkeyOf(eth2p0.ValidatorIndex(vIdx))
 	if !ok {
 		return codeUnknownDuty, "unknown validator"
 	}

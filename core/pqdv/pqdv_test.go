@@ -549,8 +549,9 @@ func (tc *testCluster) config(i int, combiner pqdv.Key, fencePath string) pqdv.C
 		SlotsPerEpoch: slotsPerEpoch,
 		Rounds:        map[core.DutyType]int{core.DutyAttester: maxRound},
 		Keys: map[core.PubKey]pqdv.ValidatorKey{
-			tc.pubkey: {Key: combiner, Index: valIdx, Context: tc.xmss},
+			tc.pubkey: {Key: combiner, Context: tc.xmss},
 		},
+		Indices:     map[core.PubKey]eth2p0.ValidatorIndex{tc.pubkey: valIdx},
 		SigningRoot: tc.signingRoot,
 		Verify:      pqdv.Verify,
 		RhoWait:     time.Second,

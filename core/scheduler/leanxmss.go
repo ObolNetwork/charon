@@ -36,6 +36,10 @@ type leanXMSS struct {
 	mu         sync.Mutex
 	duties     map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.AttesterDuty]
 	prefetched eth2p0.Epoch // The next epoch fetched ahead, once per epoch.
+	known      int          // The number of the cluster's validators the beacon node knew at the last resolution.
+
+	// indexSubs receive the validator indices of the cluster's validators at each resolution.
+	indexSubs []func(map[core.PubKey]eth2p0.ValidatorIndex)
 }
 
 // fixed returns whether the epoch's attesting set is fixed: it is at most one epoch ahead of the current one.
@@ -78,6 +82,13 @@ func (s *Scheduler) SetLeanXMSSKeys(keys []izar.XMSSPubKey) {
 	}
 }
 
+// SubscribeLeanXMSSIndices subscribes to the validator indices of the cluster's leanXMSS validators that the beacon
+// node knows. The scheduler resolves them with each epoch's duties, as it does for BLS validators, so a validator that
+// becomes known later (a new deposit) gets duties without a restart. Call it before Run.
+func (s *Scheduler) SubscribeLeanXMSSIndices(fn func(map[core.PubKey]eth2p0.ValidatorIndex)) {
+	s.lean.indexSubs = append(s.lean.indexSubs, fn)
+}
+
 // leanActive returns whether the epoch's duties are the cluster's leanXMSS duties.
 func (s *Scheduler) leanActive(epoch uint64) bool {
 	return s.lean != nil && s.forkSchedule().Active(eth2wrap.Izar, eth2p0.Epoch(epoch))
@@ -106,14 +117,17 @@ func (s *Scheduler) LeanXMSSAttesterDuties(ctx context.Context, epoch eth2p0.Epo
 	}
 
 	indices := make([]eth2p0.ValidatorIndex, 0, len(vals.Data))
+	byKey := make(map[core.PubKey]eth2p0.ValidatorIndex, len(vals.Data))
 
 	for index, v := range vals.Data {
 		if v != nil && v.Validator != nil && s.lean.cluster[v.Validator.PublicKey] {
 			indices = append(indices, index)
+			byKey[core.PubKeyFromXMSS(v.Validator.PublicKey)] = index
 		}
 	}
 
 	slices.Sort(indices)
+	s.publishLeanXMSSIndices(ctx, byKey)
 
 	resp := &eth2api.Response[[]*apiv1izar.AttesterDuty]{Data: []*apiv1izar.AttesterDuty{}, Metadata: map[string]any{}}
 
@@ -148,6 +162,27 @@ func (s *Scheduler) LeanXMSSAttesterDuties(ctx context.Context, epoch eth2p0.Epo
 	}
 
 	return resp, nil
+}
+
+// publishLeanXMSSIndices gives the subscribers the validator indices the beacon node knows, and logs when the number of
+// known validators changes.
+func (s *Scheduler) publishLeanXMSSIndices(ctx context.Context, byKey map[core.PubKey]eth2p0.ValidatorIndex) {
+	if len(byKey) == 0 {
+		return // A lagging head: keep the indices known so far.
+	}
+
+	s.lean.mu.Lock()
+	changed := len(byKey) != s.lean.known
+	s.lean.known = len(byKey)
+	s.lean.mu.Unlock()
+
+	if changed {
+		log.Info(ctx, "Resolved leanXMSS validators", z.Int("known", len(byKey)), z.Int("validators", len(s.lean.keys)))
+	}
+
+	for _, fn := range s.lean.indexSubs {
+		fn(byKey)
+	}
 }
 
 // resolveLeanXMSSDuties resolves the attester duties of the cluster's leanXMSS validators for the slot's epoch.
