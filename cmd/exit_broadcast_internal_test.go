@@ -536,3 +536,73 @@ func TestExitBcastFullExitNotActivated(t *testing.T) {
 
 	require.NoError(t, runBcastFullExit(ctx, config))
 }
+
+// TestExitBcastFullExitNoExits ensures that broadcasting all exits succeeds without fetching the full beacon
+// state, which the beacon mock doesn't serve, when no full exits are available.
+func TestExitBcastFullExitNoExits(t *testing.T) {
+	const (
+		valAmt      = 2
+		operatorAmt = 4
+	)
+
+	ctx := t.Context()
+	random := rand.New(rand.NewSource(int64(0)))
+
+	lock, enrs, keyShares := cluster.NewForT(t, valAmt, operatorAmt, operatorAmt, 0, random)
+
+	operatorShares := make([][]tbls.PrivateKey, operatorAmt)
+
+	for opIdx := range operatorAmt {
+		for _, share := range keyShares {
+			operatorShares[opIdx] = append(operatorShares[opIdx], share[opIdx])
+		}
+	}
+
+	mBytes, err := json.Marshal(lock)
+	require.NoError(t, err)
+
+	root := t.TempDir()
+	writeAllLockData(t, root, enrs, operatorShares, mBytes)
+
+	beaconMock, err := beaconmock.New(ctx)
+	require.NoError(t, err)
+
+	defer func() {
+		require.NoError(t, beaconMock.Close())
+	}()
+
+	eth2Cl, err := eth2Client(ctx, []string{}, map[string]string{}, []string{beaconMock.Address()}, 10*time.Second, [4]byte(lock.ForkVersion))
+	require.NoError(t, err)
+
+	handler, addLockFiles := obolapimock.MockServer(false, eth2Cl)
+	srv := httptest.NewServer(handler)
+
+	defer srv.Close()
+
+	addLockFiles(lock)
+
+	tests := []struct {
+		name    string
+		exitDir string
+	}{
+		{name: "from api"},
+		{name: "from empty dir", exitDir: t.TempDir()},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			baseDir := filepath.Join(root, "op0")
+
+			require.NoError(t, runBcastFullExit(ctx, exitConfig{
+				BeaconNodeEndpoints: []string{beaconMock.Address()},
+				PrivateKeyPath:      filepath.Join(baseDir, "charon-enr-private-key"),
+				LockFilePath:        filepath.Join(baseDir, "cluster-lock.json"),
+				PublishAddress:      srv.URL,
+				ExitFromFileDir:     test.exitDir,
+				BeaconNodeTimeout:   10 * time.Second,
+				PublishTimeout:      10 * time.Second,
+				All:                 true,
+			}))
+		})
+	}
+}
