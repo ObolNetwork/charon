@@ -471,3 +471,12 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Limits:** validator indices resolve once at startup (a validator the beacon node doesn't know yet needs a
       restart, and none known refuses to start), and the run takes either key origin, with a warning for a dealer's
       keys.
+40. **A fresh participation mark after the first possible duty waits out the epoch** (01-01, lead decision).
+    - **Case:** a data dir restored to the key ceremony's state holds a fresh mark ("never voted") on a node that did
+      vote. The clock fence already covers instances in flight at boot.
+    - **Rule:** in the default mode, a fresh mark found once the cluster's first possible duty slot (the layout's
+      anchor epoch) has begun rises to the last slot of the current epoch, durably, with the restart-barrier warning
+      and gauge. The node observes for the rest of the epoch, at most 6.4 min, once. A cluster started before its
+      first duties, or a node with a mark, resumes at once.
+    - **Cost:** a post-Izar cluster's first start waits out its epoch, while its validators aren't active anyway; an
+      Izar-genesis devnet started after genesis loses up to one epoch of attestations, once.

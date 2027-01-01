@@ -23,7 +23,10 @@ import (
 // default mode (FenceAuto) needs no operator input: a readable file resumes; a missing or unreadable file is never
 // taken as a first start, because a wiped, replaced or rolled-back data directory looks the same, so it recovers:
 // the mark rises to the last slot before BootFenceEpoch of the current epoch, durably, before the component runs, and
-// this node takes part in no PQ instance before that earliest participation time (C + 3 epochs). The explicit modes
+// this node takes part in no PQ instance before that earliest participation time (C + 3 epochs). A fresh file (no
+// slot) found once the cluster's first possible duty slot has begun may be a data directory restored to the
+// ceremony's state: the mark rises to the last slot of the current epoch, durably, so the node observes for the rest
+// of the epoch, once. A new cluster started before its first duties pays nothing. The explicit modes
 // remain for the key ceremony and tests: FenceProvision makes the file and refuses an existing one, FenceResume needs
 // the file, FenceRecover always recovers.
 
@@ -97,14 +100,15 @@ type fenceOpen struct {
 
 // openFence opens the fence file in mode and returns the boot mark and whether there is one.
 func openFence(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (uint64, bool, error) {
-	o, err := openFenceAs(path, mode, currentSlot, slotsPerEpoch)
+	o, err := openFenceAs(path, mode, currentSlot, slotsPerEpoch, 0)
 
 	return o.mark, o.hasMark, err
 }
 
 // openFenceAs opens the fence file in mode. FenceAuto resumes from a readable file, and recovers, saying why, from a
-// missing or unreadable one: never a first start.
-func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch uint64) (fenceOpen, error) {
+// missing or unreadable one: never a first start. It also holds back a fresh file found from firstDutySlot on, the
+// cluster's first possible duty slot, for the rest of the current epoch.
+func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPerEpoch, firstDutySlot uint64) (fenceOpen, error) {
 	mark, hasMark, exists, err := readFence(path)
 
 	if mode == FenceAuto {
@@ -115,8 +119,20 @@ func openFenceAs(path string, mode FenceMode, currentSlot func() uint64, slotsPe
 			reason = "unreadable participation fence: " + err.Error()
 		case !exists:
 			reason = "missing participation fence"
-		default:
+		case hasMark || currentSlot == nil || slotsPerEpoch == 0:
 			return fenceOpen{mark: mark, hasMark: hasMark}, nil
+		default:
+			now := currentSlot()
+			if now < firstDutySlot {
+				return fenceOpen{}, nil // A new cluster before its first duties.
+			}
+
+			end := (now/slotsPerEpoch+1)*slotsPerEpoch - 1
+			if err := writeFence(path, end); err != nil {
+				return fenceOpen{}, err
+			}
+
+			return fenceOpen{mark: end, hasMark: true, recovered: "fresh participation fence after the cluster's first possible duty"}, nil
 		}
 
 		mark, hasMark, err := recoverFence(path, currentSlot, slotsPerEpoch, false, 0)

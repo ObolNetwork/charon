@@ -274,7 +274,7 @@ func New(conf Config) (*Component, error) {
 		return nil, errors.New("pq participation fence directory does not exist", z.Str("path", conf.FencePath))
 	}
 
-	fence, err := openFenceAs(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch)
+	fence, err := openFenceAs(conf.FencePath, conf.FenceMode, conf.CurrentSlot, conf.SlotsPerEpoch, conf.Layout.AnchorEpoch*conf.SlotsPerEpoch)
 	if err != nil {
 		return nil, err
 	}

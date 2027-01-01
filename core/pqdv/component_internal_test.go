@@ -1283,3 +1283,58 @@ func submitErr(c *Component, ctx context.Context, body []byte) error {
 
 	return err
 }
+
+// TestFreshFenceGuard: a fresh participation fence (the key ceremony's, no slot) found once the cluster's first
+// possible duty slot has begun may be a data directory restored to the ceremony's state, so the default mode observes
+// for the rest of the current epoch, durably and once. A new cluster started before its first duties resumes at once.
+func TestFreshFenceGuard(t *testing.T) {
+	const (
+		slotsPerEpoch = 16
+		firstDuty     = 2 * slotsPerEpoch
+	)
+
+	for _, tc := range []struct {
+		name    string
+		now     uint64
+		guarded bool
+	}{
+		{name: "before the first duty", now: firstDuty - 1},
+		{name: "at the first duty", now: firstDuty, guarded: true},
+		{name: "epochs later, mid-epoch", now: 5*slotsPerEpoch + 7, guarded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ParticipationFile)
+			require.NoError(t, ProvisionFence(path))
+
+			now := func() uint64 { return tc.now }
+
+			o, err := openFenceAs(path, FenceAuto, now, slotsPerEpoch, firstDuty)
+			require.NoError(t, err)
+
+			mark, ok, exists, err := readFence(path)
+			require.NoError(t, err)
+			require.True(t, exists)
+
+			if !tc.guarded {
+				require.False(t, o.hasMark)
+				require.Empty(t, o.recovered)
+				require.False(t, ok, "the fresh file stays fresh")
+
+				return
+			}
+
+			want := (tc.now/slotsPerEpoch+1)*slotsPerEpoch - 1
+
+			require.True(t, o.hasMark)
+			require.Equal(t, want, o.mark, "the rest of the current epoch")
+			require.NotEmpty(t, o.recovered)
+			require.True(t, ok)
+			require.Equal(t, want, mark, "durably")
+
+			// Once: the next start resumes from the mark.
+			o, err = openFenceAs(path, FenceAuto, func() uint64 { return tc.now + 1 }, slotsPerEpoch, firstDuty)
+			require.NoError(t, err)
+			require.Equal(t, fenceOpen{mark: want, hasMark: true}, o)
+		})
+	}
+}

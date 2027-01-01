@@ -127,7 +127,7 @@ on ethresear.ch.
 | Combining from public data only: charon opens the cache and the keystore's clear fields, never a password or share | works |
 | Randomness released only for validators in the decided value; rho from the decided round's COMMITs (also those outside the certificate), else no selection and the duty is missed: no post-decision round 0 (design log 27) | works |
 | One deadline per duty; late signatures are never published | works |
-| Restart safety: persisted participation fence and observer mode for PQ duties | works |
+| Restart safety: persisted participation fence and observer mode for PQ duties. A missing or unreadable mark waits until C + 3; a fresh mark found after the cluster's first possible duty waits out the epoch, once (design logs 36, 40) | works |
 | Output: charon's `cluster-lock.json`, `caches/<0xkey>.ssz` and a fresh `participation.json`; the VC's `validator_keys/keystore-<i>.json` and `.txt`, published in one rename after lock agreement, with each share's one-off record and leaf-0 round 1 in `validator_keys/one_off/`. charon derives its combiner's metadata from the lock, with no public keystore file | works (design logs 29, 31) |
 | Cluster lock v2.0.0 (`cluster` package): the definition carries the scheme, layout and lifetime; each validator its 40-byte key, its VRF root and its cache's root, SHA-256 and size; every node signs the lock hash; the key origin is `dkg_algorithm` (`leanxmss-dkg/1` or `dealer/1`), stated by every import path (`--dealer`) and pinned into tlxmss | works (design log 29) |
 | Trusted dealer: `charon create cluster --dealer` writes every node's v2 output | works, for disposable keys |
