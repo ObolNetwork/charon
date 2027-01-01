@@ -522,4 +522,29 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Kept:** `dkg_algorithm` in the lock and the keystore origin, pinned into tlxmss so a keystore and its lock
       agree. It names the ceremony type for incident response and v1 parity.
     - Supersedes the import flags of design log 29 and the dealer warning noted in design log 39.
-
+42. **charon run learns the Izar epoch from the beacon node; custom networks run at standard timing** (01-01, lead
+    decision).
+    - **Bug:** `charon run` panicked on every v2 lock. `newETH2Client` read the lock's 40-byte leanXMSS keys as 48-byte
+      BLS keys for the simnet beacon mock. The readiness harness calls `leanxmss.Wire` directly, so it never ran that
+      code. `eth2PubKeys` now returns none for a v2 lock. `TestPQDVCharonRun` runs `app.Run` on a key ceremony's v2
+      lock against the Izar beacon mock over HTTP, and closes the gap.
+    - **No new flags.** `charon run` keeps its existing custom-network flags (`--testnet-name`, `-fork-version`,
+      `-chain-id`, `-genesis-timestamp`). It takes slot timing (`FetchSlotsConfig`) and the Izar fork epoch (the fork
+      schedule) from the beacon node's spec, as the BLS path learns its forks.
+    - **The anchor check:**
+      - On a network charon knows, the keys' anchor is the network's Izar epoch, and the beacon node must agree.
+      - On a custom network, the anchor is the definition epoch at standard timing (12 s slots, 32 slots per epoch):
+        the lock spec's start = max(Izar, definition epoch), with Izar assumed at or before the definition epoch,
+        which holds for an Izar-at-genesis devnet. `charon run` refuses a beacon node that schedules Izar later. It
+        warns when Izar is earlier, because signers anchored at the network's Izar epoch then derive other leaves and
+        refuse every duty.
+      - `TestPQDVCharonRun` shows the beacon node's value decides: a mock of the same chain that schedules Izar one
+        epoch later is refused.
+    - **Why a beacon node value is safe to rely on:** the signers derive each leaf themselves. DVTEE anchors its layout
+      at its own `config.yaml` `IZAR_FORK_EPOCH` (`signer/src/leanxmss.rs`), and Silver at its chain spec's PQ fork
+      epoch (`crates/vc/src/args.rs`). Silver refuses a selection that names another leaf. tlxmss records one root
+      per leaf. A wrong anchor at one charon therefore yields refusals and missed duties, never a second message at a
+      leaf.
+    - **Removed:** `--testnet-izar-fork-epoch` and `--testnet-slot-duration` from `charon create cluster`, `create
+      dkg`, `dkg`, `create registration`, `create deposit` and `alpha test registration`. Shorter slots and fewer slots
+      per epoch remain only in tests (the readiness harness, the beacon mock, test networks registered in code).

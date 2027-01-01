@@ -26,7 +26,7 @@ func TestCreateClusterDealer(t *testing.T) {
 	stdout, code, err := runCLI(t, "create", "cluster", "--nodes", "4", "--threshold", "3",
 		"--num-validators", "2", "--insecure-keys", "--cluster-dir", dir, "--key-lifetime-epochs", "4",
 		"--testnet-name", "leanxmss-create", "--testnet-fork-version", "0x9c9c0001", "--testnet-chain-id", "39996",
-		"--testnet-genesis-timestamp", "1700000000", "--testnet-slot-duration", "12", "--testnet-izar-fork-epoch", "0")
+		"--testnet-genesis-timestamp", "1700000000")
 	require.NoError(t, err, stdout)
 	require.Equal(t, exitOK, code)
 	require.Contains(t, stdout, "Created a leanXMSS cluster with a trusted dealer")

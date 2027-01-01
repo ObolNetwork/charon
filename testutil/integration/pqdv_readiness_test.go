@@ -102,12 +102,68 @@ func TestPQDVReadiness(t *testing.T) {
 		t.Skip("minutes of wall clock")
 	}
 
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	h, firstEpoch := newPQCluster(t, ctx)
+
+	restartSlot := h.firstDutySlot(t, firstEpoch*pqSlotsPerEpoch+4)
+	// The offline node leads round 1 of the first duty slot of its epoch, so that slot decides in round 2.
+	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
+	restarting := (offline + 2) % pqOperators
+
+	// The peers hold their COMMITs of the restart slot until the restarted process runs the slot's instance, so the
+	// instance is still undecided when the node comes back.
+	h.hold = pqHold{slot: restartSlot, node: restarting, release: make(chan struct{}), observing: make(chan struct{}), once: new(sync.Once)}
+	defer h.hold.releaseOnce()
+
+	startPQCluster(t, h)
+
+	// The restart: crash 50 ms after the node's first message in the slot's instance (its PREPARE, then its round-1
+	// COMMIT with randomness shares), stay down 0.5 s, restart with the same data directory.
+	h.waitParticipating(t, restarting, restartSlot)
+	time.Sleep(50 * time.Millisecond)
+
+	_, err := os.Stat(filepath.Join(h.dataDir[restarting], pqdv.ParticipationFile))
+	require.NoError(t, err, "no participation fence on disk before the crash")
+	h.stop(restarting)
+	time.Sleep(500 * time.Millisecond)
+	h.start(t, restarting)
+
+	// Both fences cover the slot: the persisted participation mark, and the clock (its instance can start 1 s before
+	// the slot). TestAttesterRestart in core/pqdv isolates the persisted one.
+	require.True(t, h.node(restarting).comp.Observer(core.NewAttesterDuty(restartSlot)), "restarted node not fenced in the slot it voted in")
+
+	select {
+	case <-h.hold.observing:
+	case <-time.After(time.Until(h.deadline(restartSlot))):
+		t.Fatal("the restarted node did not run the restart slot's instance")
+	}
+
+	h.hold.releaseOnce()
+
+	// The offline node: down for the whole next epoch.
+	h.sleepUntil(t, h.slotStart((firstEpoch+1)*pqSlotsPerEpoch))
+	h.stop(offline)
+
+	lastSlot := (firstEpoch+2)*pqSlotsPerEpoch - 1
+	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(h.slotDuration))
+
+	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
+
+	if h.silver != nil && h.silver.dvtees != nil {
+		h.silver.dvtees.report(t)
+	}
+}
+
+// newPQCluster makes the readiness test's cluster: the PQ DKG of its keys, the beacon mock and the harness, with the
+// nodes not yet started. It returns the first measured epoch.
+func newPQCluster(t *testing.T, ctx context.Context) (*pqHarness, uint64) {
+	t.Helper()
+
 	slotDuration := pqSlotDuration.Truncate(time.Second)
 	require.GreaterOrEqual(t, slotDuration, 2*time.Second)
 	require.True(t, *pqSilverSigner == "" || *pqSilverVC != "", "-pq-silver-remote-signer needs -pq-silver-vc")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 
 	random := rand.New(rand.NewSource(1))
 	lock, p2pKeys, _ := cluster.NewForT(t, pqValidators, pqThreshold, pqOperators, 1, random)
@@ -176,6 +232,7 @@ func TestPQDVReadiness(t *testing.T) {
 	require.NoError(t, err)
 
 	h := newPQHarness(t, ctx, bmock, lock, p2pKeys, keys, genesis, slotDuration, set, anchor)
+	h.bmockOpts = opts
 
 	firstEpoch := anchor + 1
 	if *pqSilverSigner != "" {
@@ -186,15 +243,13 @@ func TestPQDVReadiness(t *testing.T) {
 	if *pqSilverVC != "" {
 		h.silver = newPQSilver(t, h, firstEpoch)
 	}
-	restartSlot := h.firstDutySlot(t, firstEpoch*pqSlotsPerEpoch+4)
-	// The offline node leads round 1 of the first duty slot of its epoch, so that slot decides in round 2.
-	offline := pqLeader(h.firstDutySlot(t, (firstEpoch+1)*pqSlotsPerEpoch), 1)
-	restarting := (offline + 2) % pqOperators
 
-	// The peers hold their COMMITs of the restart slot until the restarted process runs the slot's instance, so the
-	// instance is still undecided when the node comes back.
-	h.hold = pqHold{slot: restartSlot, node: restarting, release: make(chan struct{}), observing: make(chan struct{}), once: new(sync.Once)}
-	defer h.hold.releaseOnce()
+	return h, firstEpoch
+}
+
+// startPQCluster starts every node and its VC (the mock, or silver-vc where it runs).
+func startPQCluster(t *testing.T, h *pqHarness) {
+	t.Helper()
 
 	for i := range pqOperators {
 		h.start(t, i)
@@ -208,42 +263,6 @@ func TestPQDVReadiness(t *testing.T) {
 
 	if h.silver != nil {
 		h.silver.checkEvents(t)
-	}
-
-	// The restart: crash 50 ms after the node's first message in the slot's instance (its PREPARE, then its round-1
-	// COMMIT with randomness shares), stay down 0.5 s, restart with the same data directory.
-	h.waitParticipating(t, restarting, restartSlot)
-	time.Sleep(50 * time.Millisecond)
-
-	_, err = os.Stat(filepath.Join(h.dataDir[restarting], pqdv.ParticipationFile))
-	require.NoError(t, err, "no participation fence on disk before the crash")
-	h.stop(restarting)
-	time.Sleep(500 * time.Millisecond)
-	h.start(t, restarting)
-
-	// Both fences cover the slot: the persisted participation mark, and the clock (its instance can start 1 s before
-	// the slot). TestAttesterRestart in core/pqdv isolates the persisted one.
-	require.True(t, h.node(restarting).comp.Observer(core.NewAttesterDuty(restartSlot)), "restarted node not fenced in the slot it voted in")
-
-	select {
-	case <-h.hold.observing:
-	case <-time.After(time.Until(h.deadline(restartSlot))):
-		t.Fatal("the restarted node did not run the restart slot's instance")
-	}
-
-	h.hold.releaseOnce()
-
-	// The offline node: down for the whole next epoch.
-	h.sleepUntil(t, h.slotStart((firstEpoch+1)*pqSlotsPerEpoch))
-	h.stop(offline)
-
-	lastSlot := (firstEpoch+2)*pqSlotsPerEpoch - 1
-	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(slotDuration))
-
-	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
-
-	if h.silver != nil && h.silver.dvtees != nil {
-		h.silver.dvtees.report(t)
 	}
 }
 
@@ -393,6 +412,9 @@ type pqHarness struct {
 
 	// hold is set before the nodes start, and read only after.
 	hold pqHold
+	// bmockOpts are the beacon mock's options, for another mock of the same chain.
+	bmockOpts []beaconmock.Option
+	anchor    uint64
 
 	mu      sync.Mutex
 	nodes   []*pqNode // nil while down.
@@ -460,7 +482,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 
 	h := &pqHarness{
 		t: t, ctx: ctx, bmock: bmock, forks: forks, slotOffset: slotOffset, genesis: genesis, slotDuration: slotDuration,
-		layout: layout, set: set, p2pKeys: p2pKeys,
+		layout: layout, set: set, p2pKeys: p2pKeys, anchor: anchor,
 		nodes:         make([]*pqNode, pqOperators),
 		started:       make(map[int]bool),
 		urls:          make([]atomic.Value, pqOperators),
@@ -1065,10 +1087,10 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 		// VC signs (the fork's attestation due bps of the slot): all of them, and in slots decided after round 1.
 		combKick  []time.Duration
 		laterKick []time.Duration
-		servedLat  []time.Duration
-		submitLat  []time.Duration
-		roots      = make(map[[2]uint64]map[[32]byte]bool) // (validator, leaf) → roots opened by any VC.
-		rows       []string
+		servedLat []time.Duration
+		submitLat []time.Duration
+		roots     = make(map[[2]uint64]map[[32]byte]bool) // (validator, leaf) → roots opened by any VC.
+		rows      []string
 	)
 
 	for _, r := range h.vcReports {

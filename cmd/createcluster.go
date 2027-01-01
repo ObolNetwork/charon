@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,39 +175,7 @@ func bindTestnetFlags(flags *pflag.FlagSet, testnetConfig *eth2util.Network) {
 	flags.StringVar(&testnetConfig.GenesisForkVersionHex, "testnet-fork-version", "", "Genesis fork version of the custom test network (in hex).")
 	flags.Uint64Var(&testnetConfig.ChainID, "testnet-chain-id", 0, "Chain ID of the custom test network.")
 	flags.Int64Var(&testnetConfig.GenesisTimestamp, "testnet-genesis-timestamp", 0, "Genesis timestamp of the custom test network.")
-	bindTestnetPQFlags(flags, testnetConfig)
 }
-
-// bindTestnetPQFlags binds the custom test network's slot duration and Izar fork epoch: a leanXMSS key's leaves are
-// anchored at the Izar fork epoch, and its start is the epoch of the definition timestamp.
-func bindTestnetPQFlags(flags *pflag.FlagSet, testnetConfig *eth2util.Network) {
-	flags.Uint64Var(&testnetConfig.SlotDuration, "testnet-slot-duration", 12, "Slot duration of the custom test network, in seconds.")
-	flags.Var(&uint64Ptr{p: &testnetConfig.PQForkEpoch}, "testnet-izar-fork-epoch", "Izar (post-quantum) fork epoch of the custom test network.")
-}
-
-// uint64Ptr is a pflag.Value that sets *p only when the flag is given.
-type uint64Ptr struct{ p **uint64 }
-
-func (u *uint64Ptr) String() string {
-	if u.p == nil || *u.p == nil {
-		return ""
-	}
-
-	return strconv.FormatUint(**u.p, 10)
-}
-
-func (u *uint64Ptr) Set(s string) error {
-	v, err := strconv.ParseUint(s, 10, 64)
-	if err != nil {
-		return errors.Wrap(err, "parse uint64")
-	}
-
-	*u.p = &v
-
-	return nil
-}
-
-func (*uint64Ptr) Type() string { return "uint64" }
 
 func bindInsecureFlags(flags *pflag.FlagSet, insecureKeys *bool) {
 	flags.BoolVar(insecureKeys, "insecure-keys", false, "Generates insecure keystore files. This should never be used. It is not supported on mainnet.")

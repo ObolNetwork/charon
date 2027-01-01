@@ -1113,6 +1113,10 @@ func currentEpochFunc(genesisTime time.Time, slotDuration time.Duration, slotsPe
 
 // eth2PubKeys returns a list of BLS pubkeys of validators in the cluster lock.
 func eth2PubKeys(lock *cluster.Lock) []eth2p0.BLSPubKey {
+	if cluster.IsV2(lock.Version) {
+		return nil // A v2 lock's keys are 40-byte leanXMSS keys; only the simnet beacon mock's BLS validator set uses these.
+	}
+
 	var pubkeys []eth2p0.BLSPubKey
 
 	for _, dv := range lock.Validators {

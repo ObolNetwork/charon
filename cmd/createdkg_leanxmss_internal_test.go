@@ -13,22 +13,19 @@ import (
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/pq"
-	"github.com/obolnetwork/charon/eth2util"
 	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
 
-// TestCreateDKGKeyPlan takes charon create dkg's definition the way charon dkg loads it, and checks the key plan of the
-// definition and its test network: the anchor is the Izar fork epoch, the start the epoch of the definition timestamp.
+// TestCreateDKGKeyPlan takes charon create dkg's definition on a custom test network the way charon dkg loads it, and
+// checks the key plan: a custom network's Izar epoch isn't a flag, so the anchor is the definition epoch at standard
+// timing (12 s slots, 32 slots per epoch), and the window starts at leaf A.
 func TestCreateDKGKeyPlan(t *testing.T) {
-	const (
-		genesis = 1_700_000_000
-		izar    = 5
-	)
+	const genesis = 1_700_000_000
 
 	dir := t.TempDir()
 	testnet := []string{
 		"--testnet-name=create-dkg-plan", "--testnet-fork-version=0x9c9c0003", "--testnet-chain-id=39998",
-		"--testnet-genesis-timestamp=1700000000", "--testnet-slot-duration=12", "--testnet-izar-fork-epoch=5",
+		"--testnet-genesis-timestamp=1700000000",
 	}
 
 	cmd := newCreateCmd(newCreateDKGCmd(runCreateDKG))
@@ -37,13 +34,6 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir, "--key-lifetime-epochs=8",
 	}, testnet...))
 	require.NoError(t, cmd.Execute())
-
-	// charon dkg registers the test network from the same flags, then loads and verifies the definition.
-	anchor := uint64(izar)
-	eth2util.AddTestNetwork(eth2util.Network{
-		ChainID: 39998, Name: "create-dkg-plan", GenesisForkVersionHex: "0x9c9c0003", GenesisTimestamp: genesis,
-		SlotDuration: 12, PQForkEpoch: &anchor,
-	})
 
 	def, err := pq.LoadDefinition(t.Context(), pq.Config{
 		DefFile: filepath.Join(dir, "cluster-definition.json"), Log: log.DefaultConfig(),
@@ -55,13 +45,13 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 
 	layout, ranges, err := pq.KeyPlan(def)
 	require.NoError(t, err)
-	require.EqualValues(t, izar, layout.AnchorEpoch)
 
 	ts, err := time.Parse(time.RFC3339, def.Timestamp)
 	require.NoError(t, err)
 
-	start := uint64(ts.Unix()-genesis) / 12 / 32
-	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + uint32(start-izar), Last: 1<<24 + uint32(start-izar) + 7}}, ranges)
+	defEpoch := uint64(ts.Unix()-genesis) / 12 / 32
+	require.Equal(t, defEpoch, layout.AnchorEpoch)
+	require.Equal(t, []dvlayout.Range{{First: 0, Last: 15}, {First: 1 << 24, Last: 1<<24 + 7}}, ranges)
 }
 
 // TestCreateDKGNoIzar: charon create dkg accepts a network that hasn't scheduled Izar (keys made for a migration

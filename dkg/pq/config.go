@@ -180,6 +180,10 @@ func VRFSlots(def cluster.Definition) (uint32, error) {
 }
 
 // definitionEpoch returns the epoch of the definition timestamp on its network, 0 before genesis.
+// standardSlotDuration is the slot duration, in seconds, of a custom test network: charon supports custom networks at
+// standard timing only (12 s slots, 32 slots per epoch).
+const standardSlotDuration = 12
+
 func definitionEpoch(def cluster.Definition) (uint64, error) {
 	genesis, err := eth2util.ForkVersionToGenesisTime(def.ForkVersion)
 	if err != nil {
@@ -192,8 +196,10 @@ func definitionEpoch(def cluster.Definition) (uint64, error) {
 	}
 
 	slotDuration, err := eth2util.NetworkToSlotDuration(network)
-	if err != nil || slotDuration == 0 {
-		return 0, errors.New("the network's slot duration is unknown; for a test network give --testnet-slot-duration", z.Str("network", network))
+	if err != nil {
+		return 0, err
+	} else if slotDuration == 0 {
+		slotDuration = standardSlotDuration // A custom test network: standard timing.
 	}
 
 	ts, err := time.Parse(time.RFC3339, def.Timestamp)

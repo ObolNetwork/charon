@@ -38,8 +38,6 @@ func TestDKGLeanXMSSFlags(t *testing.T) {
 		"--report-file", "report.json",
 		"--testnet-fork-version", "0x9b9b0001",
 		"--testnet-genesis-timestamp", "1700000000",
-		"--testnet-slot-duration", "6",
-		"--testnet-izar-fork-epoch", "0",
 	})
 	require.NoError(t, root.Execute())
 
@@ -51,9 +49,8 @@ func TestDKGLeanXMSSFlags(t *testing.T) {
 	require.Equal(t, "pw.txt", got.LeanXMSS.PasswordFile)
 	require.Equal(t, "report.json", got.LeanXMSS.ReportFile)
 	require.Equal(t, "0x9b9b0001", got.LeanXMSS.Testnet.GenesisForkVersionHex)
-	require.EqualValues(t, 6, got.LeanXMSS.Testnet.SlotDuration)
-	require.NotNil(t, got.LeanXMSS.Testnet.PQForkEpoch)
-	require.Zero(t, *got.LeanXMSS.Testnet.PQForkEpoch)
+	require.Zero(t, got.LeanXMSS.Testnet.SlotDuration, "a custom network has standard timing")
+	require.Nil(t, got.LeanXMSS.Testnet.PQForkEpoch, "a custom network's Izar epoch comes from the definition epoch")
 }
 
 // TestDKGRefusesBLSDefinition: this charon makes leanXMSS keys only.

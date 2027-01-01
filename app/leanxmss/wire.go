@@ -39,20 +39,25 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	lock, eth2Cl, forks := conf.Lock, conf.Eth2Cl, conf.ForkSchedule
 	def := lock.Definition
 
-	anchor, ok := pq.NetworkAnchor(def.ForkVersion)
-	if !ok {
-		return nil, errors.New("the lock's network has no Izar fork epoch scheduled")
-	}
-
-	// The leaf layout counts epochs from the Izar fork epoch: the beacon node must schedule Izar at the same epoch.
-	if izarFork, ok := forks()[eth2wrap.Izar]; !ok || uint64(izarFork.Epoch) != anchor {
-		return nil, errors.New("the beacon node's Izar fork epoch differs from the lock network's", z.U64("network_izar_epoch", anchor),
-			z.Any("beacon_node_izar_epoch", izarFork.Epoch))
-	}
-
 	if len(lock.Validators) == 0 {
 		return nil, errors.New("lock without validators")
 	}
+
+	anchor := lock.Validators[0].AnchorEpoch
+	_, known := pq.NetworkAnchor(def.ForkVersion)
+
+	izarFork, scheduled := forks()[eth2wrap.Izar]
+	if err := checkIzarAnchor(known, anchor, uint64(izarFork.Epoch), scheduled); err != nil {
+		return nil, err
+	}
+
+	if !known && uint64(izarFork.Epoch) < anchor {
+		log.Warn(ctx, "The beacon node schedules Izar before the keys' anchor: signers anchored at the network's Izar epoch will derive other leaves and refuse", nil,
+			z.U64("beacon_node_izar_epoch", uint64(izarFork.Epoch)), z.U64("key_anchor_epoch", anchor))
+	}
+
+	log.Info(ctx, "Izar fork epoch from the beacon node", z.U64("beacon_node_izar_epoch", uint64(izarFork.Epoch)),
+		z.U64("key_anchor_epoch", anchor), z.Bool("known_network", known))
 
 	layout, err := dvlayout.New(lock.Validators[0].Layout, dvlayout.RoleCore, anchor)
 	if err != nil {
@@ -251,4 +256,25 @@ func openKeys(conf Config, n *Node) (map[core.PubKey]pqdv.ValidatorKey, []izar.X
 	}
 
 	return keys, xmssKeys, nil
+}
+
+// checkIzarAnchor checks the beacon node's Izar fork epoch (from its spec, as the BLS path learns its fork schedule)
+// against the keys' layout anchor. On a network charon knows, the anchor is the network's Izar epoch, and the beacon
+// node must agree. On a custom network, the anchor is the definition epoch (pq.KeyPlan: Izar assumed at or before
+// it), so a beacon node scheduling Izar later is refused. The signers anchor their own layouts (DVTEE from its
+// config.yaml, a VC from its chain spec), so a wrong anchor here yields refused selections, never a second message
+// at a leaf.
+func checkIzarAnchor(knownNetwork bool, anchor, beaconNodeIzar uint64, scheduled bool) error {
+	switch {
+	case !scheduled:
+		return errors.New("the beacon node schedules no Izar fork")
+	case knownNetwork && beaconNodeIzar != anchor:
+		return errors.New("the beacon node's Izar fork epoch differs from the lock network's",
+			z.U64("network_izar_epoch", anchor), z.U64("beacon_node_izar_epoch", beaconNodeIzar))
+	case !knownNetwork && beaconNodeIzar > anchor:
+		return errors.New("the beacon node's Izar fork epoch is after the keys' anchor, the definition epoch of this custom network",
+			z.U64("key_anchor_epoch", anchor), z.U64("beacon_node_izar_epoch", beaconNodeIzar))
+	}
+
+	return nil
 }
