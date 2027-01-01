@@ -80,6 +80,8 @@ func TestRunAddValidators(t *testing.T) {
 		require.Equal(t, bearerAuthToken[0], "Bearer")
 		require.Equal(t, bearerAuthToken[1], testAuthToken)
 
+		testutil.WriteKeymanagerImportResp(t, w, r, "imported")
+
 		allReceivedKeystores.Add(1)
 	}))
 	defer srv.Close()

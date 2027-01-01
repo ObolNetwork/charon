@@ -84,7 +84,8 @@ func TestImportKeystores(t *testing.T) {
 				receivedSecrets = append(receivedSecrets, hex.EncodeToString(secret[:]))
 			}
 
-			w.WriteHeader(http.StatusOK)
+			_, err = w.Write([]byte(`{"data":[{"status":"imported"},{"status":"imported"},{"status":"imported"},{"status":"imported"}]}`))
+			require.NoError(t, err)
 		}))
 		defer srv.Close()
 
@@ -99,6 +100,58 @@ func TestImportKeystores(t *testing.T) {
 		}
 
 		require.Equal(t, originalSecrets, receivedSecrets)
+	})
+
+	t.Run("2xx response results", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			body   string
+			errMsg string
+		}{
+			{
+				name: "duplicate",
+				body: `{"data":[{"status":"imported"},{"status":"duplicate"},{"status":"imported"},{"status":"duplicate"}]}`,
+			},
+			{
+				name:   "error status",
+				body:   `{"data":[{"status":"imported"},{"status":"imported"},{"status":"error","message":"could not store key"},{"status":"imported"}]}`,
+				errMsg: "keymanager did not import keystore",
+			},
+			{
+				name:   "unknown status",
+				body:   `{"data":[{"status":"imported"},{"status":"imported"},{"status":"imported"},{"status":"pending"}]}`,
+				errMsg: "keymanager did not import keystore",
+			},
+			{
+				name:   "fewer results than keystores",
+				body:   `{"data":[{"status":"imported"}]}`,
+				errMsg: "keymanager response results mismatch",
+			},
+			{
+				name:   "empty body",
+				errMsg: "unmarshal keymanager response",
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte(test.body))
+					require.NoError(t, err)
+				}))
+				defer srv.Close()
+
+				cl := keymanager.New(srv.URL, testAuthToken)
+				err := cl.ImportKeystores(ctx, keystores, passwords)
+
+				if test.errMsg == "" {
+					require.NoError(t, err)
+					return
+				}
+
+				require.ErrorContains(t, err, test.errMsg)
+			})
+		}
 	})
 
 	t.Run("4xx response", func(t *testing.T) {

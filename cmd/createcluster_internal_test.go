@@ -1372,7 +1372,8 @@ func newKeymanagerHandler(ctx context.Context, t *testing.T, id int, results cha
 			secret: secret,
 		}
 
-		w.WriteHeader(http.StatusOK)
+		_, err = w.Write([]byte(`{"data":[{"status":"imported"}]}`))
+		require.NoError(t, err)
 
 		select {
 		case <-ctx.Done():

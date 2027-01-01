@@ -521,14 +521,21 @@ func Run(ctx context.Context, conf Config) (err error) {
 	// Write keystores, deposit data and cluster lock files after exchange of partial signatures in order
 	// to prevent partial data writes in case of peer connection lost
 
+	// importErr is only returned after the ceremony completes, since the other nodes need this node until then.
+	var importErr error
+
 	if conf.KeymanagerAddr != "" { // Save to keymanager
 		// KeyManager always gets the new keys shares
-		if err = writeKeysToKeymanager(ctx, conf.KeymanagerAddr, conf.KeymanagerAuthToken, shares); err != nil {
-			return err
+		importErr = writeKeysToKeymanager(ctx, conf.KeymanagerAddr, conf.KeymanagerAuthToken, shares)
+		if importErr != nil {
+			log.Warn(ctx, "Keymanager import failed, saving keyshares to disk instead", importErr, z.Str("keymanager_address", conf.KeymanagerAddr))
+		} else {
+			log.Debug(ctx, "Imported keyshares to keymanager", z.Str("keymanager_address", conf.KeymanagerAddr), z.Int("total", len(shares)))
 		}
+	}
 
-		log.Debug(ctx, "Imported keyshares to keymanager", z.Str("keymanager_address", conf.KeymanagerAddr), z.Int("total", len(shares)))
-	} else { // Else save to disk
+	// The new key shares exist nowhere else, so they are also saved to disk if the keymanager did not import them.
+	if conf.KeymanagerAddr == "" || importErr != nil {
 		// Always write all key shares to disk
 		allShares := slices.Concat(existingShares, shares)
 		if err = writeKeysToDisk(conf, allShares); err != nil {
@@ -602,6 +609,10 @@ func Run(ctx context.Context, conf Config) (err error) {
 
 	log.Debug(ctx, "Graceful shutdown delay", z.Int("seconds", int(conf.ShutdownDelay.Seconds())))
 	time.Sleep(conf.ShutdownDelay)
+
+	if importErr != nil {
+		return errors.Wrap(importErr, "import keyshares to keymanager, saved them to disk instead", z.Str("data_dir", conf.DataDir))
+	}
 
 	log.Info(ctx, "Successfully completed DKG ceremony 🎉")
 

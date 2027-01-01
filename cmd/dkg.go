@@ -71,7 +71,7 @@ this command at the same time.`,
 }
 
 func bindKeymanagerFlags(flags *pflag.FlagSet, addr, authToken *string) {
-	flags.StringVar(addr, "keymanager-address", "", "The keymanager URL to import validator keyshares.")
+	flags.StringVar(addr, "keymanager-address", "", "The keymanager URL to import validator keyshares. If the import fails, the keyshares are saved to disk instead and the command returns an error.")
 	flags.StringVar(authToken, "keymanager-auth-token", "", "Authentication bearer token to interact with keymanager API. Don't include the \"Bearer\" symbol, only include the api-token.")
 }
 
