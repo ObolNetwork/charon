@@ -8,18 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCreateClusterDealerFlags: charon create cluster makes leanXMSS keys as a trusted dealer, only with --dealer, and
-// refuses the BLS-only features.
-func TestCreateClusterDealerFlags(t *testing.T) {
+// TestCreateClusterPQFlags: charon create cluster, a trusted dealer as in v1, refuses the BLS-only features, and
+// has no --dealer confirmation flag.
+func TestCreateClusterPQFlags(t *testing.T) {
 	base := []string{"create", "cluster", "--nodes", "4", "--num-validators", "1", "--network", "hoodi", "--cluster-dir", t.TempDir()}
 
 	for _, tc := range []struct {
 		args []string
 		err  string
 	}{
-		{nil, "give --dealer to confirm"},
-		{[]string{"--dealer", "--zipped"}, "do not support"},
-		{[]string{"--dealer", "--compounding"}, "deposits are unsigned"},
+		{[]string{"--dealer"}, "unknown flag: --dealer"},
+		{[]string{"--zipped"}, "do not support"},
+		{[]string{"--compounding"}, "deposits are unsigned"},
 	} {
 		_, _, err := runCLI(t, append(base, tc.args...)...)
 		require.ErrorContains(t, err, tc.err, tc.args)

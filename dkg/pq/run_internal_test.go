@@ -253,9 +253,8 @@ func TestLockHash(t *testing.T) {
 	require.ErrorContains(t, verifyLock(forged), "node signature")
 }
 
-// TestImportMode: import names the mode it expects, DKG by default; a stripped lock, the diagnostic file of a failed
-// ceremony, a dealer mode and no mode are all refused.
-func TestImportMode(t *testing.T) {
+// TestReadLock: a completed ceremony's lock and a dealer's lock both read, with their ceremony type in the pins; a stripped lock and the diagnostic file of a failed ceremony are refused.
+func TestReadLock(t *testing.T) {
 	cl, keys, _ := cluster.NewForT(t, 1, 2, 3, 1, rand.New(rand.NewSource(1)))
 	def := V2DefinitionForT(t, cl.Definition, 4, false)
 	vals := testLockVals(1)
@@ -265,17 +264,11 @@ func TestImportMode(t *testing.T) {
 	path := filepath.Join(dir, lockFileName)
 	require.NoError(t, writeLock(path, good))
 
-	_, err := ReadLock(path, ImportDKG)
+	_, err := ReadLock(path)
 	require.NoError(t, err)
-	_, err = ReadLock(path, ImportDealer)
-	require.ErrorContains(t, err, "drop --dealer")
-	_, err = ReadLock(path, 0)
-	require.ErrorContains(t, err, "explicit mode")
-	require.Equal(t, ImportDealer, ImportModeOf(true))
-	require.Equal(t, ImportDKG, ImportModeOf(false))
 
-	// A dealer's lock: its definition says dealer/1, inside the hash and the signatures. It opens only as a dealer's,
-	// and its pin carries the origin to tlxmss.
+	// A dealer's lock: its definition says dealer/1, inside the hash and the signatures. It reads like any lock, and its
+	// pin carries the origin to tlxmss, so a keystore and its lock agree.
 	_, err = NewDealerLock(def, vals, keys)
 	require.ErrorContains(t, err, "dkg_algorithm")
 
@@ -287,10 +280,7 @@ func TestImportMode(t *testing.T) {
 	dealerPath := filepath.Join(dir, "dealer.json")
 	WriteLockForT(t, dealerPath, dealer)
 
-	_, err = ReadLock(dealerPath, ImportDKG)
-	require.ErrorContains(t, err, "give --dealer")
-
-	read, err := ReadLock(dealerPath, ImportDealer)
+	read, err := ReadLock(dealerPath)
 	require.NoError(t, err)
 
 	pin, err := read.Validators[0].Pin()
@@ -313,7 +303,7 @@ func TestImportMode(t *testing.T) {
 	stripped := setNodeSigs(good, nil)
 	strippedPath := filepath.Join(dir, "stripped.json")
 	require.NoError(t, writeLock(strippedPath, stripped))
-	_, err = ReadLock(strippedPath, ImportDKG)
+	_, err = ReadLock(strippedPath)
 	require.ErrorContains(t, err, "node signature")
 
 	// A failed ceremony writes a diagnostic file, never a lock, whatever its unsigned lock holds.
@@ -322,7 +312,7 @@ func TestImportMode(t *testing.T) {
 
 	report := filepath.Join(dir, mismatchFileName)
 	require.NoError(t, writeMismatch(report, unsigned, []string{"peer"}))
-	_, err = ReadLock(report, ImportDKG)
+	_, err = ReadLock(report)
 	require.Error(t, err)
 }
 

@@ -54,8 +54,9 @@ type LockValidator struct {
 	CacheSHA256 string
 	CacheRoot   string
 	CacheSize   uint64
-	// Origin is who made the key: empty for a key ceremony, OriginDealer for a trusted dealer (the definition's
-	// dkg_algorithm). Every open pins it: tlxmss refuses a dealer's keystore under a ceremony's pin and the other way.
+	// Origin is the type of ceremony that made the key: empty for a key ceremony, OriginDealer for charon create
+	// cluster (the definition's dkg_algorithm). Every open pins it, so a keystore and its lock agree. The operators'
+	// signatures in the lock, not this field, attest that they completed the ceremony.
 	Origin string
 }
 
@@ -217,8 +218,7 @@ func readLock(path string) (Lock, error) {
 }
 
 // RunLock returns the view of a v2 lock that charon run loaded, with each validator's key plan. charon run's loader
-// has verified its hashes and signatures already, with the execution client for contract signatures. The run takes
-// either origin: the operators signed it in the lock, every pin carries it, and the run warns for a dealer's keys.
+// has verified its hashes and signatures already, with the execution client for contract signatures.
 func RunLock(cl cluster.Lock) (Lock, error) {
 	if !cluster.IsV2(cl.Version) {
 		return Lock{}, errors.New("not a v2 (leanXMSS) cluster lock", z.Str("version", cl.Version))
@@ -227,47 +227,13 @@ func RunLock(cl cluster.Lock) (Lock, error) {
 	return lockView(cl)
 }
 
-// ImportMode is how the importer expects a cluster lock's keys to have been made. There is no inference from the lock
-// itself: a dealer's lock never passes for a ceremony's.
-type ImportMode int
-
-const (
-	// ImportDKG expects a lock of a completed key ceremony (dkg_algorithm leanxmss-dkg/1), signed by every operator.
-	ImportDKG ImportMode = iota + 1
-	// ImportDealer expects a trusted dealer's lock (dkg_algorithm dealer/1). The dealer made the operators' keys too, so
-	// the signatures show the lock is the dealer's, not that the operators agreed: callers take it only behind an
-	// explicit --dealer.
-	ImportDealer
-)
-
-// ReadLock reads a v2 cluster lock made as mode expects and verifies its hashes and every operator's node signature,
-// so a failed ceremony's unsigned lock, or a signed lock with its signatures removed, is refused. Import a key only
-// with the pin of a lock read this way (LockValidator.Pin), which carries its origin to tlxmss.
-func ReadLock(path string, mode ImportMode) (Lock, error) {
-	lock, err := readLock(path)
-	if err != nil {
-		return Lock{}, err
-	}
-
-	switch {
-	case mode == ImportDKG && lock.Definition.IsDealer():
-		return Lock{}, errors.New("the lock's keys were made by a trusted dealer, who saw every secret: give --dealer to accept them")
-	case mode == ImportDealer && !lock.Definition.IsDealer():
-		return Lock{}, errors.New("the lock's keys were made by a key ceremony, not a dealer: drop --dealer")
-	case mode != ImportDKG && mode != ImportDealer:
-		return Lock{}, errors.New("lock import needs an explicit mode", z.Int("mode", int(mode)))
-	}
-
-	return lock, nil
-}
-
-// ImportModeOf returns the import mode of the --dealer flag of an import or run path.
-func ImportModeOf(dealer bool) ImportMode {
-	if dealer {
-		return ImportDealer
-	}
-
-	return ImportDKG
+// ReadLock reads a v2 cluster lock and verifies its hashes and every operator's node signature, so a failed
+// ceremony's unsigned lock, or a signed lock with its signatures removed, is refused. Import a key only with the pin
+// of a lock read this way (LockValidator.Pin). The lock's dkg_algorithm names the type of ceremony; the operators'
+// signatures attest the cluster terms and the completed ceremony, so whoever relies on the cluster checks with its
+// operators (as in v1), and no reader gates on the field.
+func ReadLock(path string) (Lock, error) {
+	return readLock(path)
 }
 
 // NewDealerLock returns the lock of a trusted dealer's keys (the definition's dkg_algorithm is dealer/1), signed by

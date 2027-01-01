@@ -268,8 +268,6 @@ type pqDepositConfig struct {
 	PublishAddress   string
 	PublishTimeout   time.Duration
 	Unsafe           bool
-	// Dealer expects the lock's keys to be a trusted dealer's (charon create cluster --dealer).
-	Dealer bool
 	// Testnet is the lock's custom test network, if charon does not know it.
 	Testnet eth2util.Network
 	Log     log.Config
@@ -301,9 +299,8 @@ func (c pqDepositConfig) withResult() pqDepositConfig {
 
 func bindPQDepositLockFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
-	f.StringVar(&c.LockFile, "lock-file", ".charon/cluster-lock.json", "leanXMSS cluster lock (v2.0.0, charon dkg or create cluster --dealer). Each validator's public cache is read from caches/<0xkey>.ssz next to it.")
+	f.StringVar(&c.LockFile, "lock-file", ".charon/cluster-lock.json", "leanXMSS cluster lock (v2.0.0, from charon dkg or charon create cluster). Each validator's public cache is read from caches/<0xkey>.ssz next to it.")
 	bindTestnetFlags(f, &c.Testnet)
-	f.BoolVar(&c.Dealer, "dealer", false, "Expect the PQ lock's keys to be a trusted dealer's (charon create cluster --dealer), who saw every secret. Without it a dealer's lock is refused, and with it a key ceremony's.")
 	f.BoolVar(&c.JSON, "json", false, "Print one JSON result object to stdout: entries with per-entry status, written files, errors with stable codes. Logs go to stderr.")
 	bindLogFlags(f, &c.Log)
 }
@@ -323,7 +320,7 @@ func bindPQDepositKeyFlags(cmd *cobra.Command, c *pqDepositConfig) {
 	f := cmd.Flags()
 	f.StringSliceVar(&c.Keystores, "validator-private-keys", nil, "tlxmss keystores (key shares) to sign with, comma separated; empty uses validator_keys/keystore-*.json next to the lock. Each share's one-off record must be in one_off_records/<operator index> next to its keystore.")
 	f.StringVar(&c.PasswordFile, "keystore-password-file", "", "Password file of all keystores; empty reads keystore.txt next to each keystore. Never prompted for.")
-	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster --dealer write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
+	f.BoolVar(&c.Unsafe, unsafeOneOffFlag, false, "Developer override: sign even if a share's one-off record is missing (a fresh one is made) or not bound to the lock's chain. The key ceremony and charon create cluster write both, so only keys made otherwise need it. A missing record may have signed another message at the same leaf: this risks key leakage. Never use it with real funds.")
 }
 
 func bindPQDepositOutputFlags(cmd *cobra.Command, c *pqDepositConfig) {
@@ -1136,10 +1133,13 @@ func loadOneOffLock(c pqDepositConfig) (oneOffLock, error) {
 		eth2util.AddTestNetwork(c.Testnet)
 	}
 
-	l, err := pq.ReadLock(c.LockFile, pq.ImportModeOf(c.Dealer))
+	l, err := pq.ReadLock(c.LockFile)
 	if err != nil {
 		return oneOffLock{}, usageErr(errors.Wrap(err, "read PQ lock: give --lock-file", z.Str("path", c.LockFile)))
 	}
+
+	// The type of ceremony that made the keys, for the record (pq.ReadLock).
+	log.Info(context.Background(), "leanXMSS lock read", z.Str("dkg_algorithm", l.Definition.DKGAlgorithm), z.Str("lock_hash", l.LockHash))
 
 	lock := oneOffLock{Lock: l, Dir: filepath.Dir(c.LockFile), be: c.backend.withDefaults()}
 

@@ -213,7 +213,7 @@ gave the same numbers on 2026-12-29; 12 s slots are below.
 
 ## Gaps
 
-- **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster --dealer`, `tlxmss deal`), but
+- **Keys come from the DKG.** A trusted dealer now exists (`charon create cluster`, `tlxmss deal`), but
   the test exercises the ceremony, which is the default.
 - **All keys are core-role.** The orbit shape comes only from the duties; every key has the same epoch window.
 - **The gloas attester round timer is fixed in seconds, not scaled to the slot.** It anchors 3 s before the due time

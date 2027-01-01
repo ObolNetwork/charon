@@ -23,7 +23,7 @@ import (
 func TestCreateClusterDealer(t *testing.T) {
 	dir := t.TempDir()
 
-	stdout, code, err := runCLI(t, "create", "cluster", "--dealer", "--nodes", "4", "--threshold", "3",
+	stdout, code, err := runCLI(t, "create", "cluster", "--nodes", "4", "--threshold", "3",
 		"--num-validators", "2", "--insecure-keys", "--cluster-dir", dir, "--key-lifetime-epochs", "4",
 		"--testnet-name", "leanxmss-create", "--testnet-fork-version", "0x9c9c0001", "--testnet-chain-id", "39996",
 		"--testnet-genesis-timestamp", "1700000000", "--testnet-slot-duration", "12", "--testnet-izar-fork-epoch", "0")
@@ -33,15 +33,12 @@ func TestCreateClusterDealer(t *testing.T) {
 
 	node := func(i int) string { return filepath.Join(dir, "node"+strconv.Itoa(i)) }
 
-	lock, err := pq.ReadLock(filepath.Join(node(0), "cluster-lock.json"), pq.ImportDealer)
+	lock, err := pq.ReadLock(filepath.Join(node(0), "cluster-lock.json"))
 	require.NoError(t, err)
 	require.Len(t, lock.Validators, 2)
 	require.True(t, cluster.IsV2(lock.Definition.Version))
 	require.Equal(t, cluster.DKGAlgoDealer, lock.Definition.DKGAlgorithm)
 	require.EqualValues(t, 4, lock.Definition.LifetimeEpochs)
-
-	_, err = pq.ReadLock(filepath.Join(node(0), "cluster-lock.json"), pq.ImportDKG)
-	require.ErrorContains(t, err, "give --dealer")
 
 	for i := range 4 {
 		a, err := os.ReadFile(filepath.Join(node(0), "cluster-lock.json"))

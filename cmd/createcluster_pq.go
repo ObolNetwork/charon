@@ -26,18 +26,16 @@ func bindLeanXMSSKeyFlags(cmd *cobra.Command, lifetime *uint64) {
 		dvlayout.MainnetLifetimeEpochs, dvlayout.DevnetLifetimeEpochs))
 }
 
-func bindDealerFlags(cmd *cobra.Command, conf *clusterConfig) {
+// bindPQClusterFlags binds the leanXMSS flags of charon create cluster.
+func bindPQClusterFlags(cmd *cobra.Command, conf *clusterConfig) {
 	f := cmd.Flags()
-	f.BoolVar(&conf.Dealer, "dealer", false, "Confirm that this command is a trusted dealer: it makes every validator key alone and deals the shares, so it sees every secret. Use it for disposable keys, or where the dealer is trusted; a key ceremony (charon create dkg, then charon dkg) needs no trusted party.")
 	f.StringVar(&conf.PQConf.PasswordFile, "keystore-password-file", "", "File with the password of every keystore; empty generates a random password per keystore (keystore-<i>.txt).")
 	bindLeanXMSSKeyFlags(cmd, &conf.KeyLifetimeEpochs)
 }
 
-// checkDealerFlags requires the dealer's explicit consent and refuses the BLS-only features.
-func checkDealerFlags(conf *clusterConfig) error {
+// checkPQClusterFlags refuses the BLS-only features.
+func checkPQClusterFlags(conf *clusterConfig) error {
 	switch {
-	case !conf.Dealer:
-		return errors.New("charon create cluster makes every key itself, as a trusted dealer who sees every secret: give --dealer to confirm, or use charon create dkg and charon dkg for a key ceremony")
 	case conf.SplitKeys || len(conf.KeymanagerAddrs) > 0 || conf.Publish || conf.Zipped:
 		return errors.New("leanXMSS clusters do not support --split-existing-keys, --keymanager-addresses, --publish or --zipped")
 	case len(conf.DepositAmounts) > 0 || conf.Compounding:
@@ -48,7 +46,7 @@ func checkDealerFlags(conf *clusterConfig) error {
 }
 
 func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) error {
-	if err := checkDealerFlags(&conf); err != nil {
+	if err := checkPQClusterFlags(&conf); err != nil {
 		return err
 	}
 

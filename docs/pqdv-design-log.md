@@ -503,3 +503,23 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       first duties, or a node with a mark, resumes at once.
     - **Cost:** a post-Izar cluster's first start waits out its epoch, while its validators aren't active anyway; an
       Izar-genesis devnet started after genesis loses up to one epoch of attestations, once.
+41. **`dkg_algorithm` names the ceremony type; the operators' signatures are the attestation** (01-01, lead
+    decision).
+    - **What each field says:** `dkg_algorithm` names the type of key ceremony that made the keys (`leanxmss-dkg/1`,
+      `dealer/1`). The operators' signatures in the lock are their attestation: each operator's address signs the
+      cluster terms, and its ENR signature covers the completed ceremony, so together they say the terms are correct
+      and that operator completed the DKG.
+    - **Who relies on it:** whoever relies on a cluster checks with its operators, ideally through something credible,
+      such as the operator company's ENS name resolving to the operator address. That ties the signing key to the
+      operator and to its attestation that it ran the DKG. This is the v1 trust model, unchanged.
+    - **So no command gates on the field:** the operators' attestation carries the assurance, and per-command
+      `--dealer` flags and refusals added none.
+    - **Changes:**
+      - `charon create cluster` has no `--dealer` confirmation: as in v1, it is a trusted dealer, and its help says so.
+      - `charon create registration`, `create deposit` and `alpha test registration` have no `--dealer` flag. They read
+        the origin from the lock and log it; they refuse neither origin.
+      - charon run no longer warns about a dealer's keys; `pq.ReadLock` takes no import mode.
+    - **Kept:** `dkg_algorithm` in the lock and the keystore origin, pinned into tlxmss so a keystore and its lock
+      agree. It names the ceremony type for incident response and v1 parity.
+    - Supersedes the import flags of design log 29 and the dealer warning noted in design log 39.
+

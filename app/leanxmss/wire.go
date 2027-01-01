@@ -39,10 +39,6 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	lock, eth2Cl, forks := conf.Lock, conf.Eth2Cl, conf.ForkSchedule
 	def := lock.Definition
 
-	if lock.Definition.IsDealer() {
-		log.Warn(ctx, "The lock's keys were made by a trusted dealer, who saw every secret: use them only for disposable validators", nil)
-	}
-
 	anchor, ok := pq.NetworkAnchor(def.ForkVersion)
 	if !ok {
 		return nil, errors.New("the lock's network has no Izar fork epoch scheduled")

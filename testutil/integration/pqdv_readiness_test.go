@@ -331,7 +331,7 @@ func pqKeys(t *testing.T, def cluster.Definition, p2pKeys []*k1.PrivateKey, anch
 	resp := make([][]pqKeyFiles, pqValidators)
 
 	for _, dir := range dirs {
-		lock, err := pq.ReadLock(filepath.Join(dir, "cluster-lock.json"), pq.ImportDKG)
+		lock, err := pq.ReadLock(filepath.Join(dir, "cluster-lock.json"))
 		require.NoError(t, err)
 		require.Len(t, lock.Validators, pqValidators)
 
@@ -734,7 +734,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	// fault hooks on the commit attachment.
 	dkgDir := filepath.Dir(filepath.Dir(h.vals[0].files[i].cache))
 
-	lock, err := pq.ReadLock(filepath.Join(dkgDir, "cluster-lock.json"), pq.ImportDKG)
+	lock, err := pq.ReadLock(filepath.Join(dkgDir, "cluster-lock.json"))
 	require.NoError(t, err)
 
 	node, err := leanxmss.Wire(ctx, leanxmss.Config{

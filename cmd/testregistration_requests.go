@@ -58,17 +58,15 @@ type testRegistrationConfig struct {
 	Request string
 
 	// Key inputs.
-	BLSPubkey    string
-	TargetPubkey string
-	XMSSPubkey   string
-	VRFRoot      string
-	Keystores    []string
-	PasswordFile string
-	CacheFile    string
-	LockFile     string
-	PQLockFile   string
-	// Dealer expects the PQ lock's keys to be a trusted dealer's.
-	Dealer        bool
+	BLSPubkey     string
+	TargetPubkey  string
+	XMSSPubkey    string
+	VRFRoot       string
+	Keystores     []string
+	PasswordFile  string
+	CacheFile     string
+	LockFile      string
+	PQLockFile    string
 	Testnet       eth2util.Network
 	ValidatorIdxs []int
 	// ValidatorIdx is the validator of one request, from ValidatorIdxs.
@@ -313,7 +311,6 @@ func bindTestRegistrationFlags(cmd *cobra.Command, c *testRegistrationConfig) {
 	f.StringVar(&c.PQLockFile, "lock-file", "", "leanXMSS cluster lock (v2.0.0, charon dkg) for the leanXMSS public key and VRF root, and for the keygen group the cluster's operators and validators (there, empty reads .charon/cluster-lock.json unless --operators or --definition-file).")
 	f.StringVar(&c.LockFile, "bls-lock-file", "", "Cluster lock (v1.x) of the BLS validators, for each validator's BLS public key and withdrawal address. Validators pair with --lock-file's by order.")
 	bindTestnetFlags(f, &c.Testnet)
-	f.BoolVar(&c.Dealer, "dealer", false, "Expect the --lock-file keys to be a trusted dealer's (charon create cluster --dealer). Without it a dealer's key is refused, and with it a key ceremony's.")
 	f.IntSliceVar(&c.ValidatorIdxs, "validator-indices", nil, "Indexes of the validators in --lock-file and --bls-lock-file, comma separated, one request each; empty checks every validator of the locks (or index 0 with a single-key input such as --keystore or --signature).")
 	f.BoolVar(&c.SignPoP, "sign-pop", false, "Sign the EIP-8483 proof of possession at leaf 0 with threshold many --keystore shares on this machine. Needs --records-dir. Signs only the canonical message for (chain id, BLS key, leanXMSS key).")
 	f.BoolVar(&c.ProvisionRecords, "provision-records", false, "With --sign-pop, create fresh leaf records for a share whose records dir is empty. Only for a key that has never signed: fresh records do not know an earlier leaf-0 message.")
@@ -827,7 +824,7 @@ func requestFromFlags(_ context.Context, cfg *testRegistrationConfig) *regReques
 
 	// The PQ lock: leanXMSS public key and VRF root.
 	if cfg.PQLockFile != "" {
-		lock, err := pq.ReadLock(cfg.PQLockFile, pq.ImportModeOf(cfg.Dealer))
+		lock, err := pq.ReadLock(cfg.PQLockFile)
 		if err != nil {
 			return fail(errors.Wrap(err, "read PQ lock file"))
 		}

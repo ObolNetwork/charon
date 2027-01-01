@@ -622,19 +622,17 @@ func TestRegistrationFromLocks(t *testing.T) {
 	require.Equal(t, mustHex(t, pqLock.Validators[0].VRFRoot), r.VRFRoot[:])
 	require.Equal(t, "0", r.LockIdx)
 
-	// The lock's key origin must be the expected one: --dealer for a dealer's key, and only then.
-	cfg.Dealer = true
-	cfg.requests = nil
-	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
-	require.ErrorContains(t, cfg.requests[0].loadErr, "drop --dealer")
-
+	// A dealer's lock (charon create cluster) reads the same way: dkg_algorithm names the ceremony type.
 	_, keys, _ := cluster.NewForT(t, 1, 3, 4, 7, rand.New(rand.NewSource(7)))
 	dealt := filepath.Join(t.TempDir(), "cluster-lock.json")
 	pq.WriteLockForT(t, dealt, pq.NewLockForT(t, pq.V2DefinitionForT(t, v1.Definition, 4, true), keys, testLockValidators()))
 
-	cfg.Dealer, cfg.PQLockFile, cfg.requests = false, dealt, nil
+	cfg.PQLockFile, cfg.requests = dealt, nil
 	require.NoError(t, loadRegistrationRequests(t.Context(), &cfg))
-	require.ErrorContains(t, cfg.requests[0].loadErr, "give --dealer")
+
+	if err := cfg.requests[0].loadErr; err != nil {
+		require.NotContains(t, err.Error(), "dealer")
+	}
 
 	// A keystore of another key than the lock's is refused.
 	cfg.PQLockFile, cfg.requests = f.lockPath(0), nil

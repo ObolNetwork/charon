@@ -87,7 +87,7 @@ on how an individual `distributed_validator` looks like.
 ### Cluster Config Change Log
 
 The following is the historical change log of the cluster config:
-- `v2.0.0` (leanXMSS clusters; written by `charon create cluster --dealer`, `charon create dkg` and `charon dkg` of charon v2):
+- `v2.0.0` (leanXMSS clusters; written by `charon create cluster`, `charon create dkg` and `charon dkg` of charon v2):
   - Added `scheme` (`leanxmss`), `layout` (`orbit-v0`) and `lifetime_epochs` to the definition. The keys' anchor is the
     network's Izar fork epoch and their start is the later of it and the epoch of the definition `timestamp`; neither is stored.
   - `dkg_algorithm` names the key ceremony as protocol/version: `leanxmss-dkg/1`, or `dealer/1` for a trusted dealer's keys.

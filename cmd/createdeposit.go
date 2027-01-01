@@ -21,7 +21,7 @@ func newCreateDepositCmd(runFunc func(context.Context, pqDepositConfig) error) *
 	cmd := &cobra.Command{
 		Use:   "deposit",
 		Short: "Create the experimental EIP-8394 Izar deposit proofs of a leanXMSS cluster's validators",
-		Long: `Sign the deposit proof of possession of the validators of a leanXMSS lock (charon dkg or create cluster --dealer) at
+		Long: `Sign the deposit proof of possession of the validators of a leanXMSS lock (charon dkg or charon create cluster) at
 their fixed leaf 1, once per key: keccak256 over the chain id and the configuration (leanXMSS key, VRF root, execution
 address, maximum effective balance), as ethereum/EIPs#12968 revises EIP-8394. The execution address is each
 validator's withdrawal address in the lock. The amount is not signed. Leaf 1 signs only once: signing again with the

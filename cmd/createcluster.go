@@ -100,8 +100,6 @@ type clusterConfig struct {
 	// PQ makes a leanXMSS (v2) cluster with a trusted dealer: the charon create cluster command always sets it. The
 	// BLS path remains for tests of the v1 tooling that call runCreateCluster directly.
 	PQ bool
-	// Dealer is the operator's explicit consent to a trusted dealer, who sees every secret.
-	Dealer bool
 	// KeyLifetimeEpochs is the leanXMSS keys' attestation window in epochs.
 	KeyLifetimeEpochs uint64
 	PQConf            pq.Config
@@ -114,6 +112,8 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 		Use:   "cluster",
 		Short: "Create private keys and configuration files needed to run a distributed validator cluster locally",
 		Long: "Creates a local charon cluster configuration including validator keys, charon p2p keys, cluster-lock.json and deposit-data.json file(s). " +
+			"As in v1, this command is a trusted dealer: it makes every key on this machine and sees every secret. " +
+			"For keys no single party ever holds, use charon create dkg, then charon dkg. " +
 			"See flags for supported features.",
 		RunE: func(cmd *cobra.Command, args []string) error { //nolint:revive // keep args variable name for clarity
 			return runFunc(cmd.Context(), cmd.OutOrStdout(), conf)
@@ -124,7 +124,7 @@ func newCreateClusterCmd(runFunc func(context.Context, io.Writer, clusterConfig)
 	bindInsecureFlags(cmd.Flags(), &conf.InsecureKeys)
 	bindNetworkFlags(cmd.Flags(), &conf.Network, &conf.testnetConfig)
 	bindBuilderURLsFlag(cmd, &conf.BuilderURLs)
-	bindDealerFlags(cmd, &conf)
+	bindPQClusterFlags(cmd, &conf)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
 		conf.PQ = true

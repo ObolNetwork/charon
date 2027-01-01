@@ -32,7 +32,6 @@ type oneOffFixture struct {
 	keys    []string // leanXMSS public keys, in lock order.
 	bls     []string // BLS public keys of the v1 lock, in lock order.
 	blsLock string
-	dealer  bool
 }
 
 // newOneOffV1 returns the v1 BLS lock of a 3-of-4 cluster of n validators and its operator keys, and writes the lock
@@ -154,12 +153,7 @@ func (f oneOffFixture) rhoFile(t *testing.T) string {
 
 // lockArgs are the lock flags of operator op.
 func (f oneOffFixture) lockArgs(op int) []string {
-	args := []string{"--json", "--lock-file", f.lockPath(op)}
-	if f.dealer {
-		args = append(args, "--dealer")
-	}
-
-	return args
+	return []string{"--json", "--lock-file", f.lockPath(op)}
 }
 
 // regArgs are the flags of operator 0's charon create registration.
@@ -184,7 +178,6 @@ func (f oneOffFixture) config(t *testing.T, op int) pqDepositConfig {
 		LockFile:    f.lockPath(op),
 		Keystores:   strings.Split(f.keystores(op), ","),
 		BLSLockFile: f.blsLock,
-		Dealer:      f.dealer,
 		OutputDir:   t.TempDir(),
 		PartialsDir: t.TempDir(),
 		now:         func() time.Time { return time.Unix(1_765_000_000, 0) },

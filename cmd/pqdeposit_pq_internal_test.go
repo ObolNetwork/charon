@@ -24,12 +24,12 @@ import (
 	pqreg "github.com/obolnetwork/charon/eth2util/pqregistration"
 )
 
-// newDealtFixture deals one 3-of-4 leanXMSS key with its VRF tree as charon create cluster --dealer does: every
+// newDealtFixture deals one 3-of-4 leanXMSS key with its VRF tree as charon create cluster does: every
 // operator's data dir has the v2 lock, the cache, the keystore and its one-off record and round-1 value of leaf 0.
 func newDealtFixture(t *testing.T) oneOffFixture {
 	t.Helper()
 
-	f := oneOffFixture{root: t.TempDir(), n: 1, dealer: true}
+	f := oneOffFixture{root: t.TempDir(), n: 1}
 
 	v1, keys, bls, blsLock := newOneOffV1(t, f.root, 1)
 	f.bls, f.blsLock = bls, blsLock

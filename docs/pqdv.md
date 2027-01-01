@@ -138,8 +138,8 @@ on ethresear.ch.
 | One deadline per duty; late signatures are never published | works |
 | Restart safety: persisted participation fence and observer mode for PQ duties. A missing or unreadable mark waits until C + 3; a fresh mark found after the cluster's first possible duty waits out the epoch, once; a node started before genesis resumes at once (design logs 36, 40) | works for charon's own mark states. A stale but readable mark (a restored backup) resumes as normal, so the signer's rollback protection and exclusive ownership of each share need their own controls (DVTEE recovers on every start) |
 | Output: charon's `cluster-lock.json`, `caches/<0xkey>.ssz` and a fresh `participation.json`; the VC's `validator_keys/keystore-<i>.json` and `.txt`, published in one rename after lock agreement, with each share's one-off record and leaf-0 round 1 in `validator_keys/one_off/`. charon derives its combiner's metadata from the lock, with no public keystore file | works (design logs 29, 31) |
-| Cluster lock v2.0.0 (`cluster` package): the definition carries the scheme, layout and lifetime; each validator its 40-byte key, its VRF root and its cache's root, SHA-256 and size; every node signs the lock hash; the key origin is `dkg_algorithm` (`leanxmss-dkg/1` or `dealer/1`), stated by every import path (`--dealer`) and pinned into tlxmss | works (design log 29) |
-| Trusted dealer: `charon create cluster --dealer` writes every node's v2 output | works, for disposable keys |
+| Cluster lock v2.0.0 (`cluster` package): the definition carries the scheme, layout and lifetime; each validator its 40-byte key, its VRF root and its cache's root, SHA-256 and size; every node signs the lock hash; `dkg_algorithm` (`leanxmss-dkg/1` or `dealer/1`) names the type of key ceremony, pinned into tlxmss so a keystore and its lock agree; the operators' signatures attest the terms and the completed ceremony (design log 41) | works (design log 29) |
+| Trusted dealer: `charon create cluster` writes every node's v2 output, as in v1 | works |
 | Migration registration: `charon create registration` pairs the v2 lock's validators with the v1 BLS lock's by order (`--bls-lock-file`) and signs each proof of possession at leaf 0; `sign`, `combine` and `fetch` under it carry a `--prepare` request between cold machines, as files or through the stubbed API; no override for keys of the ceremony or the dealer | works (design log 32); the p2p ceremony is a stub |
 | `charon alpha test registration`: checks a registration, consolidation or Izar deposit before anyone sends it (`--request registration`, `consolidation`, `izar-deposit`), and a `keygen` group that runs one operator's ceremony work, measures the link and estimates a key's time | works; never sends anything |
 | Leaf-record interchange as EIP-8559 files | tlxmss exports and imports them (`tlxmss signing-protection`); charon's tools don't write them yet |
@@ -246,10 +246,10 @@ this order:
    made by neither the key ceremony nor the dealer. A custom network takes the `--testnet-*` flags. The EIP-8559 file
    per share is still to do.
 
-   `charon create cluster --dealer` is a trusted dealer for disposable keys: it calls tlxmss `tlxmss_deal` per
-   validator and writes every operator's node directory in the v2 layout (design log 29), with a lock whose
-   `dkg_algorithm` is `dealer/1`, signed by every node key. Every command that loads a dealer's lock needs `--dealer`,
-   and refuses a ceremony's lock with it. Its output, like the ceremony's, carries each share's one-off record and the
+   `charon create cluster` is a trusted dealer, as in v1: it calls tlxmss `tlxmss_deal` per validator and writes
+   every operator's node directory in the v2 layout (design log 29), with a lock whose `dkg_algorithm` is `dealer/1`,
+   signed by every node key. Commands read that field and print it; none refuses a lock for it (design log 41). Its
+   output, like the ceremony's, carries each share's one-off record and the
    precomputed round 1 for leaf 0 in `validator_keys/one_off/keystore-<i>/` (design log 31).
 
    Unregistered validators are exited at the fork, and a ceremony takes hours, so this has a deadline.
@@ -301,7 +301,7 @@ followed:
 
 ## Wishlist
 
-- **Keys made by a dealer from an existing key:** `charon create cluster --dealer` deals fresh keys today; an
+- **Keys made by a dealer from an existing key:** `charon create cluster` deals fresh keys today; an
   owner moving an existing validator into a DV is still to do. The artifacts and VC code are the same as after a DKG.
 - **More duties:** proposals and payload envelopes, PTC, proposer preferences.
 - **VC test vectors and a conformance harness,** so a validator client team can check its DV mode without running a
