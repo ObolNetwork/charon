@@ -82,7 +82,7 @@ when a normal VC signs (3 s into a 12 s slot, 2 s into an 8 s one). Sources are 
   | 100 keys on one charon | ~2.3 GB RAM, ~120 GB disk | ~0.5 GB RAM, ~60 GB disk on average | under 0.1 GB RAM, ~1 GB disk |
 
   Shorter key lifetimes scale all of these down; an 8-week devnet key (31,360 leaves with its proposer, preferences
-  and PTC ranges) has a 151 MB cache and a 3-year key (279,328 leaves) 1.35 GB. charon opens every lock validator's combiner at startup today; loading only
+  and PTC ranges) has a 151 MB cache, and a 3-year mainnet-class key 2.45 GB (507,878 leaves) or 1.26 GB minimal. charon opens every lock validator's combiner at startup today; loading only
   live validators is planned.
 
 **The heavy cost is key generation,** once per key and before the key signs anything. A 3-year key sends about
@@ -127,7 +127,8 @@ on ethresear.ch.
 |---|---|
 | `charon create dkg` / `charon dkg`: a v2 definition (`scheme: leanxmss`, `layout: orbit-v0`, `lifetime_epochs`) and its dealerless key ceremony over charon's p2p; charon v2 makes only leanXMSS keys (a BLS definition needs charon v1.x) | works |
 | `charon alpha test dkg`: per-peer connectivity, RTT, throughput, hybrid transport, ceremony time estimate | works |
-| Key plan from the definition and its network: `orbit-v0` anchored at the network's Izar fork epoch, the one-off leaves and an attestation window of `lifetime_epochs` from max(Izar epoch, epoch of the definition timestamp); before Izar is scheduled (or when it is later than the definition) the window starts at leaf 2^24; a custom network (the `--testnet-*` flags) has Izar at genesis, and charon run refuses a beacon node that schedules it elsewhere; the class ranges (proposer 4,096 and preferences 2,048 for 8 weeks, and a PTC window of one leaf per epoch up to 2^16 epochs) so the same keys can later propose and vote in the PTC; no overrides | works (`dkg/pq.KeyPlan`, `dvlayout.ClassRanges`, design logs 32, 42 and 47) |
+| Key plan from the definition and its network: `orbit-v0` anchored at the network's Izar fork epoch, the one-off leaves and an attestation window of `lifetime_epochs` from max(Izar epoch, epoch of the definition timestamp); before Izar is scheduled (or when it is later than the definition) the window starts at leaf 2^24; a custom network (the `--testnet-*` flags) has Izar at genesis, and charon run refuses a beacon node that schedules it elsewhere; the class ranges so the same keys can later propose and vote in the PTC: proposer and preferences sized by the network (mainnet-class for a pre-defined network, 378 each for 8 weeks; devnet for a custom one, 4,096 and 2,048) and a PTC window of one leaf per epoch from 2^31, unless the cluster chose `--minimal` (layout `orbit-v0-minimal`, no PTC); no overrides; charon run warns if a key's proposer class looks small for the live stake | works (`dkg/pq.KeyPlan`, `dvlayout.ClassRanges`, design logs 32, 42, 47 and 49) |
+| Key lifetime and expiry: `charon create --key-lifetime` in y/m/d/h (default `3y`, stored as `lifetime_epochs`); `charon run` logs the keys' remaining lifetime at startup, exports `core_pqdv_key_remaining_epochs`, warns once at 90, 30, 7 and 1 days and at expiry (remedy: a new cluster and consolidation, or rotation once the spec adds it), and logs an error at most once per epoch per key when a key has no leaf left for a duty, which it skips (`core_pqdv_key_exhausted_total`) | works (design log 49) |
 | One group VRF seed per key from the ceremony or the dealer, its tree over slots 0 to the end of epoch (definition epoch + 2 × `lifetime_epochs`) − 1; the root in the lock (`vrf_root`), the keystore and the registration's `pq_data`. No proposal signing yet | works (design log 32) |
 | leanXMSS at leanVM bindings-v0.26.0, the ethereum/lean-xmss format (`P ‖ root` keys, big-endian leaf index, context `leanXMSS:160-v1`): 40 B keys, messages and VRF roots, 20 B shares and ρ, 2,264 B signatures; v0 key formats | works |
 | Hybrid post-quantum transport: TLS 1.3 with X25519MLKEM768 on all p2p (always, no flag: no Noise, no QUIC, no classical fallback). Released charon already negotiates X25519MLKEM768 on TCP and QUIC through Go's TLS defaults, with Noise as a fallback | works; peer identities are still secp256k1 |
@@ -187,7 +188,7 @@ Measured unless marked *derived*. Here, "one host" means one 12-core machine run
 | Hot path once the VC has the data, PQ DV against BLS DV | ~53 ms against ~22 ms at 35 ms RTT; ~105 ms against ~74 ms at 140 ms (*derived* from the rows above and one network hop) | [pqdv costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md#signing-in-a-slot) |
 | Partial, signature | 2,264 B each (BLS: 96 B) | leanVM bindings-v0.26.0 |
 | charon RAM per loaded key | ~23 MB for a 3-year key; ~5 MB planned | sizes of its tree levels, commitments and proof tree ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
-| Public cache on disk | 4,820 B per leaf: 151 MB for an 8-week devnet key (31,360 leaves), 1.35 GB for a 3-year key (279,328) | same |
+| Public cache on disk | 4,820 B per leaf: 151 MB for an 8-week devnet key (31,360 leaves), 2.45 GB for a 3-year mainnet-class key (507,878), 1.26 GB minimal (261,334) | same |
 | Key generation traffic | 1.42 MB per leaf per operator at 3-of-4 | tlxmss bench ([costs](https://github.com/ObolNetwork/pqdv/blob/main/docs/costs.md)) |
 | Key generation time, 3-year key | ≥47 min at 1 Gbps from the upload alone; ~1.7 h at 1 Gbps and 35 ms RTT (*derived*) | linear projection from host runs with every operator on one 6-core AMD Ryzen 5 3600, 2026-12-30: 4,096 leaves in 136 s at 500 Mbps, 16,384 leaves in 378 s at 1 Gbps (within 6% of the projection) |
 | PQ DKG of the test's 32 keys | 34 s | readiness test |
@@ -211,14 +212,15 @@ this order:
      selected. Orbit membership is fixed one epoch ahead, at the start of epoch E for E + 1. At the fork the upgrade
      epoch and the next are drawn late, so round 1 for them runs just in time or the duty is skipped.
 
-   - the rare-duty class ranges, so the same keys can later propose and vote in the PTC (only attestations are signed
-     today): the proposer class (block and envelope, 4,096 for 8 weeks), proposer preferences (2,048), and a PTC
-     window of one leaf per epoch of the key, `2^30 + 2·2^16 + (e − start)`. A validator holds at most one PTC seat
-     per epoch whatever `PTC_SIZE` (64 at v1.7.5) and the core size, so the window never runs out; a key longer than
-     2^16 epochs has none, with a warning at creation.
+   - the rare-duty ranges, so the same keys can later propose and vote in the PTC (only attestations are signed today):
+     the proposer class (block and envelope) and proposer preferences, sized by the network (mainnet-class: 378 each
+     for 8 weeks, 7,387 for 3 years; devnet: 4,096 and 2,048 for 8 weeks), and a PTC window of one leaf per epoch of
+     the key, `2^31 + (e − start)`, for a key of any lifetime. A validator holds at most one PTC seat per epoch
+     whatever `PTC_SIZE` (64 at v1.7.5) and the core size, so the window never runs out. `--minimal` leaves the PTC
+     window out (layout `orbit-v0-minimal`): these validators won't take part in the PTC, which earns no rewards.
 
-   A devnet key is 16 + 12,600 + 4,096 + 2,048 + 12,600 = 31,360 leaves, and its ceremony sends about 45 GB per
-   operator at 3-of-4 ([sizes](../dkg/pq/README.md#ceremony-size)).
+   An 8-week mainnet-class key is 25,972 leaves (13,372 minimal), a devnet key 31,360 (18,760 minimal); the attestation
+   and PTC windows dominate ([sizes](../dkg/pq/README.md#ceremony-size)).
 2. **Signature parameters.** Done for leanVM bindings-v0.26.0 (5693a0f, spec pin lean-xmss 3b90ffe, 160-bit
    leanXMSS, `N = 20`, `V = 80`, keystore and cache scheme `leanxmss-threshold-prawns-v0`): the format of
    ethereum/lean-xmss and of the EIP-8483 contracts of sys-asm#62 (merged at f5e68060). The key is `P ‖ root`, the

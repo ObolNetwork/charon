@@ -65,7 +65,10 @@ definition, so every operator builds the same root; it starts at slot 0 because 
 in the lock (`vrf_root`), the keystore (`vrf.root`) and the registration's `pq_data`. Building it costs about 0.56 µs a
 slot per operator: 4.4 s for a 3-year key made at genesis, about 18 s on mainnet today (31M slots). No duty signs with
 it yet.
-`--key-lifetime-epochs` of `charon create dkg` and `charon create cluster` defaults to 246,544 epochs (about 3 years).
+`--key-lifetime` of `charon create dkg` and `charon create cluster` takes an integer and a unit (`y` years of 365 days,
+`m` months of 30 days, `d` days, `h` hours for tests) and defaults to `3y` (246,375 epochs, rounded up). Izar has no key
+rotation, which is expected in a following fork, so three years leaves a wide margin. The definition keeps
+`lifetime_epochs`.
 
 ### Ceremony size
 
@@ -74,10 +77,24 @@ per epoch of its lifetime. An operator sends about 1.42 MB per leaf at 3-of-4 (1
 bench) and about 1.13 MB at 2-of-3 (scaled by 80/72, not re-measured), so a ceremony sends about leaves × 1.42 MB per
 operator at 3-of-4. The public cache is 4,820 B per leaf.
 
-| Key | Leaves | Sent per operator at 3-of-4 |
-| --- | ---: | ---: |
-| 3 years (246,544 epochs) | 16 + 246,544 + 2 × 16,384 = 279,328 (no PTC window) | about 399 GB, a 1.35 GB cache |
-| devnet (12,600 epochs) | 16 + 12,600 + 4,096 + 2,048 + 12,600 = 31,360 | about 45 GB, a 151 MB cache |
+| Lifetime | Network | Keys | Leaves | Sent per operator | Ceremony | Share: attestation / PTC / proposer / preferences |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 8 weeks | mainnet-class | full | 25,972 | 37.1 GB | 14 min | 49 % / 49 % / 1.5 % / 1.5 % |
+| 8 weeks | mainnet-class | minimal | 13,372 | 19.1 GB | 7 min | 94 % / 0 / 2.8 % / 2.8 % |
+| 8 weeks | devnet | full | 31,360 | 44.8 GB | 17 min | 40 % / 40 % / 13.1 % / 6.5 % |
+| 8 weeks | devnet | minimal | 18,760 | 26.8 GB | 10 min | 67 % / 0 / 21.8 % / 10.9 % |
+| 1 year | mainnet-class | full | 169,304 | 241.6 GB | 1.6 h | 49 % / 49 % / 1.5 % / 1.5 % |
+| 1 year | mainnet-class | minimal | 87,123 | 124.3 GB | 48 min | 94 % / 0 / 2.8 % / 2.8 % |
+| 1 year | devnet | full | 180,762 | 258.0 GB | 1.7 h | 45 % / 45 % / 4.5 % / 4.5 % |
+| 1 year | devnet | minimal | 98,581 | 140.7 GB | 55 min | 83 % / 0 / 8.3 % / 8.3 % |
+| 3 years | mainnet-class | full | 507,878 | 724.8 GB | 4.7 h | 49 % / 49 % / 1.5 % / 1.5 % |
+| 3 years | mainnet-class | minimal | 261,334 | 372.9 GB | 2.4 h | 94 % / 0 / 2.8 % / 2.8 % |
+| 3 years | devnet | full | 525,872 | 750.4 GB | 4.9 h | 47 % / 47 % / 3.1 % / 3.1 % |
+| 3 years | devnet | minimal | 279,328 | 398.6 GB | 2.6 h | 88 % / 0 / 5.9 % / 5.9 % |
+
+Sent per operator at 3-of-4 and 1,427,053 B a leaf; ceremony time projected from the host Stage D rate (500 Mbps, 35 ms
+RTT, one host for all operators, about 33 ms a leaf). The one-offs (16 leaves) round to 0 %. The attestation and PTC
+windows, one leaf per epoch each, dominate; the mainnet-class proposer and preferences classes are small.
 
 Every key has the epoch window whatever its Izar role (core or orbit).
 

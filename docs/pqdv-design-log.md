@@ -711,3 +711,94 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
        the duties and let the VC skip them (wasted instances).
     6. **The beaconmock draws a slot's PTC from that slot's attesters** (at most one seat per validator per epoch), as
        Izar does; its old hash draw gave validators several seats per epoch, which the PTC window forbids.
+
+49. **Key plans by network, minimal keys, and the PTC window in its own region** (01-02, lead decisions; the leaf growth
+    of design log 47 sized every key for a small devnet).
+    - **Counted classes by network** (`pq.KeyProfile`, `dvlayout.ProfileClassLeaves`, tlxmss `Profile`). Keys are made
+      offline, so the profile comes from the network's name, hardcoded with margin, like the anchor:
+      - **mainnet-class** (a pre-defined network): proposer and preferences each
+        `ceil(2 × 2 × 32 × L × 8,192 / 35,000,000)` leaves. That's twice the expected proposer leaves (block and
+        envelope, 2 per proposal) of a maximum-balance 8,192 ETH validator on 35M ETH of stake, since proposers are drawn
+        by effective balance (EIP-8558): 378 for 8 weeks, 2,463 for a year, 7,387 for 3 years. A typical 2,048 ETH
+        validator gets 8× its expected count. At 25M ETH the max-balance margin falls to about 1.4. Preferences take
+        the proposer size (one leaf per proposal).
+      - **devnet** (a custom network): the 8-week paces of design log 47 (4,096 and 2,048), as rare duties are 10–50×
+        more frequent on small networks.
+    - **One size for all keys of a cluster.** There is no per-key balance option; balance only sizes the small
+      counted classes. `charon run` warns, once and in the background, if a key's expected proposer leaves over its
+      remaining lifetime (from the beacon node's total active stake) exceed half its class
+      (`leanxmss.warnProposerClass`). A class that runs out misses proposals; it never signs twice.
+    - **PTC on by default; `--minimal` opts out.** `charon create dkg` and `charon create cluster --minimal` record
+      the definition layout `orbit-v0-minimal`: the same regions with no PTC window, so these validators never take
+      part in the PTC (which earns no rewards in Izar), for about half the key-generation work. The layout is hashed
+      in the definition (field 15) and named in each keystore's `layout` record, so signers see it. `dkg_algorithm`
+      stays the ceremony type only.
+    - **The PTC window moves to its own region from 2^31** (`dvlayout.PTCBase`, tlxmss `PTC_WINDOW_BASE`): epoch `e`
+      at `2^31 + (e − start_epoch)`, for a key of any lifetime. It was in class region 2 and omitted above 2^16 epochs,
+      with a warning at creation, now removed. Class region 2 (counted PTC) stays gasper-v0's. The regions stay
+      disjoint: one-offs below 2^4, attestations in `[2^24, 2^30)`, the counted classes in their 2^16 regions, and the
+      PTC window within `[2^31, 2^32)` (`TestRegionsDisjoint`, tlxmss
+      `the_regions_of_every_profile_are_disjoint_and_fit_the_tree`). Keys made before this are refused: regenerate.
+    - **Sizes:**
+
+      | Lifetime | Network | Keys | Leaves | Sent per operator | Ceremony | Share: attestation / PTC / proposer / preferences |
+      | --- | --- | --- | ---: | ---: | ---: | --- |
+      | 8 weeks | mainnet-class | full | 25,972 | 37.1 GB | 14 min | 49 % / 49 % / 1.5 % / 1.5 % |
+      | 8 weeks | mainnet-class | minimal | 13,372 | 19.1 GB | 7 min | 94 % / 0 / 2.8 % / 2.8 % |
+      | 8 weeks | devnet | full | 31,360 | 44.8 GB | 17 min | 40 % / 40 % / 13.1 % / 6.5 % |
+      | 8 weeks | devnet | minimal | 18,760 | 26.8 GB | 10 min | 67 % / 0 / 21.8 % / 10.9 % |
+      | 1 year | mainnet-class | full | 169,304 | 241.6 GB | 1.6 h | 49 % / 49 % / 1.5 % / 1.5 % |
+      | 1 year | mainnet-class | minimal | 87,123 | 124.3 GB | 48 min | 94 % / 0 / 2.8 % / 2.8 % |
+      | 1 year | devnet | full | 180,762 | 258.0 GB | 1.7 h | 45 % / 45 % / 4.5 % / 4.5 % |
+      | 1 year | devnet | minimal | 98,581 | 140.7 GB | 55 min | 83 % / 0 / 8.3 % / 8.3 % |
+      | 3 years | mainnet-class | full | 507,878 | 724.8 GB | 4.7 h | 49 % / 49 % / 1.5 % / 1.5 % |
+      | 3 years | mainnet-class | minimal | 261,334 | 372.9 GB | 2.4 h | 94 % / 0 / 2.8 % / 2.8 % |
+      | 3 years | devnet | full | 525,872 | 750.4 GB | 4.9 h | 47 % / 47 % / 3.1 % / 3.1 % |
+      | 3 years | devnet | minimal | 279,328 | 398.6 GB | 2.6 h | 88 % / 0 / 5.9 % / 5.9 % |
+
+      Sent per operator at 3-of-4 and 1,427,053 B a leaf; ceremony time projected from the host Stage D rate (500 Mbps, 35 ms
+      RTT, one host for all operators, about 33 ms a leaf). The one-offs (16 leaves) round to 0 %. The attestation and PTC
+      windows, one leaf per epoch each, dominate; the mainnet-class proposer and preferences classes are small.
+    - **Key lifetime and expiry.** `charon create --key-lifetime` takes an integer and a unit: `y` (365 days), `m`
+      (30 days, not minutes), `d`, or `h` (for tests). It rounds up to epochs of 384 s and defaults to `3y`. Izar has
+      no key rotation, and rotation is expected in a following fork, perhaps about nine months after Izar, so three
+      years is a safe default and confident operators may choose one or two. The definition keeps `lifetime_epochs`.
+      `charon run` makes expiry visible without noise:
+      - an info line at startup with the keys' remaining lifetime and last usable epoch;
+      - the gauge `core_pqdv_key_remaining_epochs`;
+      - one warning each as 90, 30, 7 and 1 days are crossed, and at expiry (once at startup for the smallest
+        threshold already inside), naming the remedy: a new cluster and consolidation, or rotation once the spec adds
+        it;
+      - an error at most once per epoch per key when a key has no leaf left for a duty, which is skipped
+        (`core_pqdv_key_exhausted_total`).
+    - **Informed guesses for the lead's review** (made while the lead was offline):
+      1. **The PTC window sits at 2^31 for every orbit-v0 key,** not only for keys longer than 2^16 epochs. One rule
+         for every key is simpler than a second base for long keys. The alternative was to keep short keys in class
+         region 2; it saves nothing, since the leaf count is the same.
+      2. **The mainnet-class constants:** 35M ETH total stake, an 8,192 ETH validator, a margin of 2, at least 16
+         leaves, and preferences at the proposer size (your "equal"). The alternative was to size for 2,048 ETH (four
+         times smaller classes); the classes are already under 3 % of a key.
+      3. **Mainnet-class means every pre-defined network** (`eth2util.IsBuiltinNetwork`: mainnet, Hoodi, Sepolia,
+         Goerli, Gnosis, Chiado). A custom network is devnet-class. The alternative was a mainnet-and-Hoodi-only list.
+      4. **`3y` is 3 × 365 days, 246,375 epochs,** not the earlier 246,544 (3 × 365.25 days + 1), so the flag's units
+         mean what they say.
+      5. **The runtime proposer check warns below a margin of 2** (the key plan's own margin). It reads the stake by
+         paging validator indices 10,000 at a time, once at startup in the background. The typed client won't fetch
+         every validator unfiltered. The alternatives were a margin of 1, or no runtime check.
+      6. **`core_pqdv_key_remaining_epochs` is one cluster-wide gauge, not per key.** A cluster's keys share one key
+         plan and expire together. A pubkey label would add cardinality with no information.
+      7. **Exhaustion is detected at the round-1 post,** the earliest point a duty's leaf is checked against the key.
+         It logs an error once per key per epoch, and the duty is refused there (`LEAF_OUT_OF_RANGE`), which skips it.
+      8. **`alpha test registration`'s keygen bench times a full mainnet-class key,** the key a migration makes.
+      9. **tlxmss `Layout::id` names `orbit-v0-minimal` for an orbit layout without the PTC class.** The dealer
+         refuses a minimal key whose ranges cover the PTC window. `Layout::orbit_v0` stays the devnet profile with
+         the PTC window, which DVTEE and Silver use for leaf mapping only.
+    - **Follow-ups outside this change:**
+      - Silver's distributed mode refuses a keystore whose layout isn't `orbit-v0`
+        (`crates/vc/src/pq_variant/distributed/mod.rs:198`), so it must accept `orbit-v0-minimal` after its tlxmss
+        bump.
+      - DVTEE should be checked for the same.
+      - The devnet scripts (`/workspace/pqdv-devnet/up.sh`, `c2-up.sh`) pass `--key-lifetime-epochs`: switch them to
+        `--key-lifetime` when their charon pin moves.
+      - PTC duties (the other branch) should use `dvlayout.Layout.PTCLeaf` / `HasPTCWindow`, since the window's base
+        moved.
