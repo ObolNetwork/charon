@@ -47,6 +47,9 @@ type PQKey struct {
 type PQAttesterConfig struct {
 	// URL returns the base URL of charon's PQ validator API; it may change when charon restarts.
 	URL func() string
+	// Started returns how many times charon has started, if known: a change means a restart, whose process holds
+	// none of the shares posted to its predecessor, even at the same URL. Without it, a URL change is taken as one.
+	Started func() uint64
 	// Duties returns the attester duties of an epoch for the indices, as the VC's beacon node serves them: up to the
 	// next epoch, whose attesting set is fixed from the start of the current one.
 	Duties func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error)
@@ -131,9 +134,10 @@ type PQPost struct {
 //     its post slot has passed;
 //   - at the post slot of every epoch, it fetches the next epoch's duties and posts their round-1 shares for rounds
 //     1..K to distributed_validator_selections, and gives each commitment proof of the reply to the signer;
-//   - when charon's URL changes (a restart: the new process holds none of the shares posted to its predecessor), it
-//     posts the identical entries of its remaining duties of every epoch it posted again, as a VC does when the
-//     middleware's event stream reopens; the shares are deterministic, so this releases nothing new;
+//   - when charon restarts (its start count, or without one its URL, changes: the new process holds none of the shares
+//     posted to its predecessor), it posts the identical entries of its remaining duties of every epoch it posted
+//     again, as a VC does when the middleware's event stream reopens; the shares are deterministic, so this releases
+//     nothing new;
 //   - for every duty, at the attestation due time it fetches attestation_data with the Eth-DV-Selections header,
 //     checks the header's signing root against the body, and, for a validator with a selection (none means no rho:
 //     the duty is missed and nothing is signed), runs round 2 for every listed quorum (refetching a missing commitment
@@ -170,6 +174,11 @@ func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 
 	url := conf.URL()
 
+	var started uint64
+	if conf.Started != nil {
+		started = conf.Started()
+	}
+
 	for next := slot + 1; ; next++ {
 		slot := next
 
@@ -179,9 +188,7 @@ func RunPQAttester(ctx context.Context, conf PQAttesterConfig) {
 		case <-time.After(time.Until(vc.slotStart(slot))):
 		}
 
-		if now := conf.URL(); now != url {
-			url = now
-
+		if vc.restarted(&url, &started) {
 			wg.Go(func() { vc.repost(ctx, slot) })
 		}
 
@@ -411,6 +418,29 @@ func (vc *pqVC) post(ctx context.Context, epoch, now uint64) {
 	}
 
 	report.Proofs, report.Err = vc.postShares(ctx, entries)
+}
+
+// restarted reports whether charon restarted since the last call: its start count changed (or, without one, its URL).
+func (vc *pqVC) restarted(url *string, started *uint64) bool {
+	if vc.conf.Started != nil {
+		now := vc.conf.Started()
+		if now == *started {
+			return false
+		}
+
+		*started = now
+
+		return true
+	}
+
+	now := vc.conf.URL()
+	if now == *url {
+		return false
+	}
+
+	*url = now
+
+	return true
 }
 
 // repost posts the identical entries of the VC's remaining duties (from the slot now) of the epochs it already

@@ -151,7 +151,7 @@ func TestPQDVReadiness(t *testing.T) {
 	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(h.slotDuration))
 
 	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
-	h.ptcReport(t, firstEpoch*pqSlotsPerEpoch, lastSlot, offline, lastSlot/pqSlotsPerEpoch)
+	h.ptcReport(t, firstEpoch*pqSlotsPerEpoch, lastSlot, offline, lastSlot/pqSlotsPerEpoch, restarting, restartSlot)
 
 	if h.silver != nil && h.silver.dvtees != nil {
 		h.silver.dvtees.report(t)
@@ -429,6 +429,7 @@ type pqHarness struct {
 	nodes   []*pqNode // nil while down.
 	started map[int]bool
 	urls    []atomic.Value
+	starts  []atomic.Uint64 // Each node's start count: a VC reposts its round-1 shares when it changes.
 	// participating is closed before each node's first message of a slot, by (node, slot).
 	participating map[[2]uint64]chan struct{}
 	// messages counts the messages of each node process by (node, boot time in ns, slot).
@@ -501,6 +502,7 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 		nodes:         make([]*pqNode, pqOperators),
 		started:       make(map[int]bool),
 		urls:          make([]atomic.Value, pqOperators),
+		starts:        make([]atomic.Uint64, pqOperators),
 		participating: make(map[[2]uint64]chan struct{}),
 		messages:      make(map[[3]int64]int),
 		decided:       make(map[[2]uint64]time.Time),
@@ -881,6 +883,7 @@ func (h *pqHarness) start(t *testing.T, i int) {
 	h.nodes[i] = n
 	h.mu.Unlock()
 	h.urls[i].Store(n.server.URL)
+	h.starts[i].Add(1)
 
 	h.evMu.Lock()
 	if w := h.downs[i]; len(w) > 0 && w[len(w)-1].to.IsZero() {
@@ -1014,7 +1017,8 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 
 	wg.Go(func() {
 		validatormock.RunPQAttester(vcCtx, validatormock.PQAttesterConfig{
-			URL: func() string { return h.urls[i].Load().(string) },
+			URL:     func() string { return h.urls[i].Load().(string) },
+			Started: h.starts[i].Load,
 			Duties: func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.AttesterDuty, error) {
 				cl, err := charon()
 				if err != nil {
@@ -1446,7 +1450,7 @@ func (h *pqHarness) slotReports(slot uint64, idx eth2p0.ValidatorIndex) []string
 // before the PTC deadline, verifies, opens one root per (validator, leaf) cluster-wide, and reaches the beacon node.
 // Keyless or embedded silver-vc nodes sign no PTC votes, so a run with more than pqOperators-pqThreshold of them
 // can't combine any: it is skipped.
-func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, offlineEpoch uint64) {
+func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, offlineEpoch uint64, restarting int, restartSlot uint64) {
 	t.Helper()
 
 	if h.silver != nil && h.silver.nodes > pqOperators-pqThreshold {
@@ -1481,7 +1485,7 @@ func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, off
 		return dutyKeys[i].validator < dutyKeys[j].validator
 	})
 
-	var offlineLed int
+	var offlineLed, fencedLed int
 
 	for _, k := range dutyKeys {
 		// K = 1 for PTC votes (design logs 48, 50): the round timer ends round 1 after the PTC deadline, so an instance
@@ -1490,6 +1494,16 @@ func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, off
 			offlineLed++
 
 			require.Empty(t, h.ptcCombined[k], "PTC vote of slot %d led by the offline node combined", k.slot)
+
+			continue
+		}
+
+		// The restarted node observes every instance of the slot its participation mark covers, so a PTC vote of that
+		// slot whose round-1 leader it is misses the same way (design log 51).
+		if k.slot == restartSlot && pqDutyLeader(core.DutyPayloadAttestation, k.slot, 1) == restarting {
+			fencedLed++
+
+			require.Empty(t, h.ptcCombined[k], "PTC vote of slot %d led by the fenced restarted node combined", k.slot)
 
 			continue
 		}
@@ -1565,9 +1579,9 @@ func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, off
 		}
 	}
 
-	t.Logf("PTC votes, epochs %d-%d: %d expected, all combined, verified and at the beacon node (%d of the offline epoch led by the offline node in round 1 missed, K = 1); "+
+	t.Logf("PTC votes, epochs %d-%d: %d expected, all combined, verified and at the beacon node (missed, K = 1: %d of the offline epoch led by the offline node in round 1, %d of the restart slot led by the fenced node); "+
 		"combined after the payload due time (%s into the slot) p50/p95/max: %s; into the slot: %s (PTC deadline %s); VC PTC failures (down or fenced nodes): %d",
-		first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, offlineLed,
+		first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, offlineLed, fencedLed,
 		h.slotOffset(core.Duty{Slot: first, Type: core.DutyExecutionPayloadEnvelope}), pqKickStats(afterDue), pqStats(intoSlot),
 		h.ptcDeadline(0).Sub(h.genesis), failed)
 }
