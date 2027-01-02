@@ -851,3 +851,51 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       - Keyless proof retention is 8 per key, in insertion order.
       - A PTC vote of the restart slot whose round-1 leader is the fenced node is an expected miss. The real fix is
         the PTC round timer (log 50, the lead's call).
+
+52. **QBFT on block-sized values: upload dominates, because every message carries the value** (01-02, proposals
+    step 1, `core/consensus/qbft/blockvalue_internal_test.go`).
+    - **Setup:**
+      - charon's real QBFT, transport, signing and libp2p, with 4 nodes in one process;
+      - a proposer duty whose value is an Electra block padded with 1 KB transactions, as a stand-in for an Izar
+        block with about 1.3 MB of leanXMSS attestation signatures;
+      - a link model per node: one upload queue at 1 Gbps or 100 Mbps, plus 35 ms one way;
+      - rounds end at 1.5 s, 3.5 s and 6.5 s (the Gloas proposer round, then linear);
+      - 5 runs per cell.
+    - **Results** (decided at every live node, time from start; wire is bytes sent by all nodes in the instance):
+
+      | Upload | Value | Leader up: p50 / p95 | Wire | Round-1 leader down (round 2): p50 / p95 | Wire |
+      |---|---|---|---|---|---|
+      | 1 Gbps | 100 KB | 122 / 126 ms | 3.6 MB | 1.658 / 1.664 s | 2.8 MB |
+      | 1 Gbps | 500 KB | 160 / 163 ms | 14.3 MB | 1.693 / 1.700 s | 11.1 MB |
+      | 1 Gbps | 1 MB | 191 / 196 ms | 28.5 MB | 1.748 / 1.759 s | 22.1 MB |
+      | 1 Gbps | 1.5 MB | 222 / 241 ms | 42.7 MB | 1.773 / 1.785 s | 33.2 MB |
+      | 100 Mbps | 100 KB | 180 / 183 ms | 3.6 MB | 1.744 / 1.749 s | 2.8 MB |
+      | 100 Mbps | 500 KB | 422 / 423 ms | 14.3 MB | 1.961 / 2.039 s | 11.1 MB |
+      | 100 Mbps | 1 MB | 783 / 785 ms | 28.5 MB | 2.422 / 2.434 s | 22.1 MB |
+      | 100 Mbps | 1.5 MB | 1.120 / 1.126 s | 42.7 MB | 2.643 / 2.827 s | 33.2 MB |
+
+    - **charon's own processing is small.** Without the link model, a 1.5 MB value decides in 59 ms for all four
+      nodes together. The cost is the **wire: about 28× the value per instance**, because PRE-PREPARE, PREPARE, COMMIT
+      and ROUND-CHANGE justifications all attach the full value (`transport.Broadcast`).
+    - **What it means for proposals:**
+      - At 1 Gbps a leanXMSS block decides in about 0.25 s, or about 1.8 s with the round-1 leader down. The second
+        figure is mostly the 1.5 s proposer round. Both leave room before the 3.0 s block timeliness deadline, though
+        not before orb-devnet-2's 2.0 s late-block injection.
+      - At 100 Mbps, 1.5 MB takes 1.1 s with the leader up and 2.6–2.8 s with it down. That's a missed proposal once
+        signing and publishing are added.
+      - **A hash-only justification mode fixes it:** PREPARE, COMMIT and ROUND-CHANGE carry value hashes, and a node
+        missing the value fetches it once by hash. The wire drops from ~28× to ~3–4× the value, because only the
+        PRE-PREPARE carries it. That's roughly 0.5 s at 100 Mbps for 1.5 MB. It benefits BLS Gloas self-built
+        proposals (multi-MB payloads) too.
+    - **Harness lessons:**
+      - `beaconmock.WithGenesisTime(time.Time{})` makes the mock's slot ticker spin. The chain age overflows
+        `time.Duration`, so every next slot is already in the past, burning a core per mock. The slow-fence test has
+        the same setting. Use a recent genesis.
+      - Start nodes only after all have registered their QBFT handler.
+      - A modelled send must outlive its instance.
+    - **Informed guesses for the lead's review:**
+      - The Electra stand-in value: SSZ-carried like a real block, so the per-message CPU cost matches; the byte count
+        is what matters.
+      - The upload model: 35 ms one way and one shared queue per node. The real network, with TCP slow start and
+        relays, is likely worse.
+      - The test-only send seam `Consensus.sendFunc`: nil in production.

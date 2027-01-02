@@ -359,6 +359,7 @@ type Consensus struct {
 	// Immutable state
 	p2pNode             host.Host
 	sender              *p2p.Sender
+	sendFunc            func(context.Context, peer.ID, *pbv1.QBFTConsensusMsg) error // Tests only: models links; nil sends via sender.
 	peerLabels          []string
 	peers               []p2p.Peer
 	pubkeys             map[int64]*k1.PublicKey
@@ -562,6 +563,14 @@ func (c *Consensus) Broadcast(ctx context.Context, msg *pbv1.QBFTConsensusMsg) e
 	for _, peer := range c.peers {
 		if peer.ID == c.p2pNode.ID() {
 			// Do not broadcast to self
+			continue
+		}
+
+		if c.sendFunc != nil {
+			if err := c.sendFunc(ctx, peer.ID, msg); err != nil {
+				return err
+			}
+
 			continue
 		}
 
