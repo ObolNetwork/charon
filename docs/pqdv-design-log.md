@@ -821,3 +821,33 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
     - **Informed guesses for the lead's review:**
       - K = 1 for PTC, reverting the requested K = 3, on the evidence above.
       - No PTC-specific round timer yet, since it would change the BLS path.
+
+51. **Host jobs 0013/0014: a keyless proof eviction, Silver asking for PTC data too early, and restart reposts**
+    (01-02).
+    - **K1/K4 slot 148 (an attestation missed at every node) was a Silver keyless bug, not the harness.**
+      - Node 0's silver-vc sign went to DVTEE without the commitment proof of its leaf (`commitment_proof_required`).
+      - Silver's keyless client kept 4 proofs per key and evicted the smallest leaf. With PTC, each epoch's post adds
+        an attestation leaf and a PTC leaf, and PTC leaves lie above 2^31. So the slot-20 post of epoch E (adding
+        E+1's leaves) evicted E's attestation proof seconds before E's slot-20 duty needed it.
+      - Fixed in the Silver fork: proofs go oldest first, and 8 are kept.
+      - The host misread node 3's mock VC (offline in that epoch, calling the placeholder address) as node 0.
+    - **C1: every PTC vote missed; B1 slot 37 missed.**
+      - silver-vc asked for PTC data on payload-available, near the slot start. charon agrees PTC data only from the
+        payload due time, so Silver's 5 s request timeout expired first.
+      - Fixed in the Silver fork: a distributed validator asks at the payload due time.
+      - charon already waits for the decided value for an early request; `TestPQPTCDataEarlyRequest` pins that.
+      - B1's slot 37 was the restart slot, and its PTC round-1 leader was the restarted node. That node only
+        observes every instance its participation mark covers, so the vote missed as an offline-leader one does
+        (K = 1, log 50). The readiness harness now expects it.
+    - **Restart reposts:** the mock VC noticed a restart only when charon's URL changed at a slot start.
+      - With silver-vc, a node keeps its address, so the mock never reposted ("posted again: 0").
+      - With mocks only, it could see the placeholder mid-restart and repost into nothing.
+      - It now follows the node's start count (`Started`), falling back to the URL.
+    - **K1's 12 PTC waits without ρ** were in slots 34 and 53, in epoch 1. That's before the measured epochs and
+      inside DVTEE's start fence, which refused node 0's PTC round-1 shares (`refused_floor`). This is expected.
+    - **Informed guesses for the lead's review:**
+      - In distributed mode Silver fetches PTC data at the payload due time (its 50 % phase) and ignores
+        payload-available. The other option was to keep the early fetch with a longer timeout.
+      - Keyless proof retention is 8 per key, in insertion order.
+      - A PTC vote of the restart slot whose round-1 leader is the fenced node is an expected miss. The real fix is
+        the PTC round timer (log 50, the lead's call).
