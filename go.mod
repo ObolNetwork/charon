@@ -290,7 +290,7 @@ require (
 replace github.com/coinbase/kryptology => github.com/ObolNetwork/kryptology v0.1.0
 
 // We're replacing go-eth2-client with a branch off our fork. The branch is kept up to date with the latest attestantio versions.
-replace github.com/attestantio/go-eth2-client => github.com/ObolNetwork/go-eth2-client v0.30.5-0.20270102035941-d5248dea3a95 //nolint
+replace github.com/attestantio/go-eth2-client => github.com/ObolNetwork/go-eth2-client v0.30.5-0.20270102180554-5bcab3a5800d //nolint
 
 tool (
 	github.com/bufbuild/buf/cmd/buf

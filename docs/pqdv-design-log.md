@@ -899,3 +899,28 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       - The upload model: 35 ms one way and one shared queue per node. The real network, with TCP slow start and
         relays, is likely worse.
       - The test-only send seam `Consensus.sendFunc`: nil in production.
+
+53. **Beacon client differences on the orb-devnet-2 replica: Lodestar's validator records, Teku's REST schemas**
+    (01-02, host job-0015).
+    - **Lodestar:** its Izar validator records carry no `vrf_root`, `execution_address`, `max_effective_balance` or
+      `version`. They give `withdrawal_credentials` instead, and the key zero-padded to 48 bytes. go-eth2-client
+      required those fields, so charon never resolved its validators or duties. Those four fields are now optional
+      on decode, and the execution address is taken from 0x01 or 0x02 credentials when it's absent. charon reads only
+      the index, key and status. Lodestar's and Teku's attester duties also pad the key to 48 bytes, which
+      `XMSSPubKey` already accepted.
+    - **Teku, attestations:** `POST /eth/v2/beacon/pool/attestations` answers JSON with `Eth-Consensus-Version: izar`
+      with 500. Its JSON request types list only the phase0 and Electra schemas, while its selector returns the Izar
+      one. Its SSZ path resolves the Izar schema, whose layout matches ours (indices, data, then a fixed 2,264-byte
+      signature). go-eth2-client now retries a JSON submission that fails with 5xx or 415 once as SSZ, with the same
+      header. Lighthouse, Prysm and Silver accept the JSON form, so they never take the retry.
+    - **Teku, PTC:** `POST /eth/v1/beacon/pool/payload_attestations` always parses with the Gloas
+      `PayloadAttestationMessage` schema (a 96-byte BLS signature), for JSON and SSZ alike. An Izar message with a
+      leanXMSS signature is refused with 400 ("SSZ sequence length exceeds max type length"), and nothing charon sends
+      can change that. Only Teku-fronted nodes are affected: any other node's submit still gets the vote out. The
+      upstream issue text is drafted.
+    - **Informed guesses for the lead's review:**
+      - Retry only on 5xx or 415. A 4xx other than 415 is taken as a real rejection, not a format problem.
+      - JSON first and SSZ second, so the clients that already work see no change. SSZ first would save Teku a round
+        trip but risk a format the other clients haven't been tested with.
+      - An unknown VRF root and maximum effective balance are left zero rather than failing the record, because charon
+        doesn't use them from the beacon node.
