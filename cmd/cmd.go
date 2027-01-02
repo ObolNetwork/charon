@@ -79,6 +79,9 @@ func New() *cobra.Command {
 				newTestValidatorCmd(runTestValidator),
 				newTestMEVCmd(runTestMEV),
 				newTestInfraCmd(runTestInfra),
+				newTestRegistrationCmd(
+					newTestRegistrationSoloCmd(runTestRegistration),
+				),
 			),
 		),
 		newExitCmd(

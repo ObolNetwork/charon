@@ -461,24 +461,12 @@ func infraTotalMemoryTest(ctx context.Context, _ *testInfraConfig) testResult {
 func infraInternetLatencyTest(ctx context.Context, conf *testInfraConfig) testResult {
 	testRes := testResult{Name: "InternetLatency"}
 
-	server, err := fetchOoklaServer(ctx, conf)
+	latency, err := measureInternetLatency(ctx, conf)
 	if err != nil {
 		return failedTestResult(testRes, err)
 	}
 
-	log.Info(ctx, "Testing internet latency...",
-		z.Any("server_name", server.Name),
-		z.Any("server_country", server.Country),
-		z.Any("server_distance_km", server.Distance),
-		z.Any("server_id", server.ID),
-	)
-
-	err = server.PingTestContext(ctx, nil)
-	if err != nil {
-		return failedTestResult(testRes, err)
-	}
-
-	testRes = evaluateRTT(server.Latency, testRes, internetLatencyAvg, internetLatencyPoor)
+	testRes = evaluateRTT(latency, testRes, internetLatencyAvg, internetLatencyPoor)
 
 	return testRes
 }
@@ -486,24 +474,10 @@ func infraInternetLatencyTest(ctx context.Context, conf *testInfraConfig) testRe
 func infraInternetDownloadSpeedTest(ctx context.Context, conf *testInfraConfig) testResult {
 	testRes := testResult{Name: "InternetDownloadSpeed"}
 
-	server, err := fetchOoklaServer(ctx, conf)
+	downloadSpeed, err := measureInternetDownloadSpeed(ctx, conf)
 	if err != nil {
 		return failedTestResult(testRes, err)
 	}
-
-	log.Info(ctx, "Testing internet download speed...",
-		z.Any("server_name", server.Name),
-		z.Any("server_country", server.Country),
-		z.Any("server_distance_km", server.Distance),
-		z.Any("server_id", server.ID),
-	)
-
-	err = server.DownloadTestContext(ctx)
-	if err != nil {
-		return failedTestResult(testRes, err)
-	}
-
-	downloadSpeed := server.DLSpeed.Mbps()
 
 	if downloadSpeed < internetDownloadSpeedMbpsPoor {
 		testRes.Verdict = testVerdictPoor
@@ -521,24 +495,10 @@ func infraInternetDownloadSpeedTest(ctx context.Context, conf *testInfraConfig) 
 func infraInternetUploadSpeedTest(ctx context.Context, conf *testInfraConfig) testResult {
 	testRes := testResult{Name: "InternetUploadSpeed"}
 
-	server, err := fetchOoklaServer(ctx, conf)
+	uploadSpeed, err := measureInternetUploadSpeed(ctx, conf)
 	if err != nil {
 		return failedTestResult(testRes, err)
 	}
-
-	log.Info(ctx, "Testing internet upload speed...",
-		z.Any("server_name", server.Name),
-		z.Any("server_country", server.Country),
-		z.Any("server_distance_km", server.Distance),
-		z.Any("server_id", server.ID),
-	)
-
-	err = server.UploadTestContext(ctx)
-	if err != nil {
-		return failedTestResult(testRes, err)
-	}
-
-	uploadSpeed := server.ULSpeed.Mbps()
 
 	if uploadSpeed < internetUploadSpeedMbpsPoor {
 		testRes.Verdict = testVerdictPoor
@@ -822,6 +782,72 @@ func totalMemoryMacos(ctx context.Context) (int64, error) {
 	}
 
 	return memSizeInt, nil
+}
+
+// measureInternetLatency returns the latency to the Ookla server chosen for the config.
+func measureInternetLatency(ctx context.Context, conf *testInfraConfig) (time.Duration, error) {
+	server, err := fetchOoklaServer(ctx, conf)
+	if err != nil {
+		return 0, err
+	}
+
+	log.Info(ctx, "Testing internet latency...",
+		z.Any("server_name", server.Name),
+		z.Any("server_country", server.Country),
+		z.Any("server_distance_km", server.Distance),
+		z.Any("server_id", server.ID),
+	)
+
+	err = server.PingTestContext(ctx, nil)
+	if err != nil {
+		return 0, errors.Wrap(err, "test internet latency")
+	}
+
+	return server.Latency, nil
+}
+
+// measureInternetDownloadSpeed returns the download speed in Mb/s from the Ookla server chosen for the config.
+func measureInternetDownloadSpeed(ctx context.Context, conf *testInfraConfig) (float64, error) {
+	server, err := fetchOoklaServer(ctx, conf)
+	if err != nil {
+		return 0, err
+	}
+
+	log.Info(ctx, "Testing internet download speed...",
+		z.Any("server_name", server.Name),
+		z.Any("server_country", server.Country),
+		z.Any("server_distance_km", server.Distance),
+		z.Any("server_id", server.ID),
+	)
+
+	err = server.DownloadTestContext(ctx)
+	if err != nil {
+		return 0, errors.Wrap(err, "test internet download speed")
+	}
+
+	return server.DLSpeed.Mbps(), nil
+}
+
+// measureInternetUploadSpeed returns the upload speed in Mb/s to the Ookla server chosen for the config.
+func measureInternetUploadSpeed(ctx context.Context, conf *testInfraConfig) (float64, error) {
+	server, err := fetchOoklaServer(ctx, conf)
+	if err != nil {
+		return 0, err
+	}
+
+	log.Info(ctx, "Testing internet upload speed...",
+		z.Any("server_name", server.Name),
+		z.Any("server_country", server.Country),
+		z.Any("server_distance_km", server.Distance),
+		z.Any("server_id", server.ID),
+	)
+
+	err = server.UploadTestContext(ctx)
+	if err != nil {
+		return 0, errors.Wrap(err, "test internet upload speed")
+	}
+
+	return server.ULSpeed.Mbps(), nil
 }
 
 func fetchOoklaServer(_ context.Context, conf *testInfraConfig) (speedtest.Server, error) {
