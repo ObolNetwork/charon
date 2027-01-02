@@ -160,7 +160,7 @@ charon admits:
 - 4-of-6: one Byzantine fault, capacity for two unavailable. The library's tests sign with every quorum; no
   integrated six-node run yet;
 - 5-of-7: a target for two Byzantine faults, conditional on its restricted key-generation model, which needs a
-  separate cryptographic sign-off. The library admits it from `izar-integration`; no integrated seven-node run yet;
+  separate cryptographic sign-off. The library admits it from tlxmss `main`; no integrated seven-node run yet;
 - 2-of-3, for tests.
 
 Signing computation barely grows with n, since QBFT is the same as for BLS and charon combines t partials. Bytes do
@@ -375,9 +375,8 @@ in `slashing_protection`) and the DV profile in
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual. Build tlxmss from branch `ptc-window` (3eabaa3, on `main` 20eb09b, which merged `izar-integration`: keystore
-`chain_id`, the deposit proof at leaf 1, `check_rho`, 4-of-6 and 5-of-7; it adds the orbit-v0 class sizes and the PTC
-window) until it merges to `main`; its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`. An older library links but takes
+behaves as usual. Build tlxmss from `main` (456c564 or later: keystore `chain_id`, the deposit proof at leaf 1,
+`check_rho`, 4-of-6 and 5-of-7, the orbit-v0 class sizes and the PTC window); its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`. An older library links but takes
 the export arguments in another order, so rebuild it.
 
 ```sh
