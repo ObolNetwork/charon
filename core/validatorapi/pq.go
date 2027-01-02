@@ -8,6 +8,8 @@ import (
 	"net/url"
 
 	eth2client "github.com/attestantio/go-eth2-client"
+	eth2api "github.com/attestantio/go-eth2-client/api"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 
 	"github.com/obolnetwork/charon/app/errors"
@@ -29,6 +31,11 @@ type PQHandler interface {
 	SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error)
 	// SubmitAttestations handles submitted attestations with PQ partial signatures.
 	SubmitAttestations(ctx context.Context, body []byte) error
+	// PTCSelectionHeader returns the Eth-DV-Selections header of a payload_attestation_data response for a slot, as
+	// SelectionHeader does for attestation data.
+	PTCSelectionHeader(ctx context.Context, slot uint64, data gloas.PayloadAttestationData) (string, error)
+	// SubmitPayloadAttestations handles submitted payload attestation messages (PTC votes) with PQ partial signatures.
+	SubmitPayloadAttestations(ctx context.Context, body []byte) error
 }
 
 // RouterOption configures the router.
@@ -122,6 +129,58 @@ func pqAttestationData(h PQHandler, p eth2client.AttestationDataProvider) handle
 		headers.Set(pqdv.HeaderSelections, sel)
 
 		return attestationDataResponse{Data: data}, headers, nil
+	}
+}
+
+// pqPayloadAttestationData returns the payload_attestation_data handler of the PQ router: the decided data, as without
+// PQ, under the Izar version, with the Eth-DV-Selections header derived from that same body. No block seen for the slot
+// answers 204, with nothing to sign.
+func pqPayloadAttestationData(h PQHandler, p eth2client.PayloadAttestationDataProvider) handlerFunc {
+	return func(ctx context.Context, _ map[string]string, _ http.Header, query url.Values, _ contentType, _ []byte) (any, http.Header, error) {
+		slot, err := uintQuery(query, "slot")
+		if err != nil {
+			return nil, nil, err
+		}
+
+		eth2Resp, err := p.PayloadAttestationData(ctx, &eth2api.PayloadAttestationDataOpts{Slot: eth2p0.Slot(slot)})
+		if errors.Is(err, eth2client.ErrNoPayloadAttestationData) {
+			return noContentResponse{}, nil, nil
+		} else if err != nil {
+			return nil, nil, err
+		}
+
+		if eth2Resp.Data == nil || eth2Resp.Data.Gloas == nil {
+			return nil, nil, errors.New("no payload attestation data")
+		}
+
+		sel, err := h.PTCSelectionHeader(ctx, slot, *eth2Resp.Data.Gloas)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		const version = "izar" // Izar keeps the Gloas container.
+
+		headers := make(http.Header)
+		headers.Set(pqdv.HeaderSelections, sel)
+		headers.Set(versionHeader, version)
+
+		return payloadAttestationDataResponse{Version: version, Data: eth2Resp.Data.Gloas}, headers, nil
+	}
+}
+
+// pqSubmitPayloadAttestations handles every submitted payload attestation message of the PQ router: JSON PQ partials
+// only, as pqSubmitAttestations.
+func pqSubmitPayloadAttestations(h PQHandler) handlerFunc {
+	return func(ctx context.Context, _ map[string]string, _ http.Header, _ url.Values, typ contentType, body []byte) (any, http.Header, error) {
+		if typ != contentTypeJSON {
+			return nil, nil, apiError{StatusCode: http.StatusUnsupportedMediaType, Message: "the pq validator api accepts json payload attestations only"}
+		}
+
+		if err := h.SubmitPayloadAttestations(ctx, body); err != nil {
+			return nil, nil, pqError(err)
+		}
+
+		return nil, nil, nil
 	}
 }
 

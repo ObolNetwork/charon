@@ -155,6 +155,14 @@ func LeanXMSSAttesterDeadline(slotDuration time.Duration) time.Duration {
 	return slotDuration * 11 / 20
 }
 
+// LeanXMSSPTCDeadline is how long after the start of its slot a leanXMSS payload attestation (PTC vote, from the Izar
+// fork) is published by: the PTC deadline, 3/4 of the slot (9 s at 12 s slots); gossip accepts it only in its slot,
+// and the PTC tallies votes seen by then. Its share-release cutoff comes SignBudget earlier (core/pqdv). The deadliner
+// expires the duty at exactly this time.
+func LeanXMSSPTCDeadline(slotDuration time.Duration) time.Duration {
+	return slotDuration * 3 / 4
+}
+
 // newDutyTiming returns the slot timing of the network fetched from the beacon node.
 func newDutyTiming(ctx context.Context, eth2Cl eth2wrap.Client, forkSchedule func() eth2wrap.ForkForkSchedule) (dutyTiming, error) {
 	genesisTime, err := eth2wrap.FetchGenesisTime(ctx, eth2Cl)
@@ -233,6 +241,12 @@ func (t dutyTiming) deadline(duty Duty) (time.Duration, bool) {
 	case DutyPrepareAggregator, DutyPrepareSyncContribution:
 		return 2 * time.Duration(t.slotsPerEpoch) * t.slotDuration, true
 	case DutyPayloadAttestation:
+		// From Izar a PTC vote is a leanXMSS duty published by the PTC deadline, nothing later: expiryFunc's margin
+		// is taken off so the duty expires exactly then.
+		if t.izar(duty) {
+			return LeanXMSSPTCDeadline(t.slotDuration) - t.slotDuration/marginFactor, true
+		}
+
 		// Payload attestation messages are only accepted on gossip within their own slot.
 		return t.slotDuration, true
 	case DutyProposerPreferences, DutyBuilderPreferences:

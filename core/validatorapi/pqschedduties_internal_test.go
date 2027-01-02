@@ -32,7 +32,7 @@ func TestPQSchedulerDuties(t *testing.T) {
 		}, nil
 	}
 
-	src := NewPQSchedulerDuties(nil, []izar.XMSSPubKey{k1, k2}, view)
+	src := NewPQSchedulerDuties(nil, []izar.XMSSPubKey{k1, k2}, view, nil)
 
 	resp, err := src.AttesterDuties(t.Context(), 4, []eth2p0.ValidatorIndex{7})
 	require.NoError(t, err)

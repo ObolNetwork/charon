@@ -498,6 +498,17 @@ func (b Broadcaster) Broadcast(ctx context.Context, duty core.Duty, set core.Sig
 
 		return err
 	case core.DutyPayloadAttestation:
+		if izarMsgs, ok := setToIzarPayloadAttestations(set); ok {
+			// leanXMSS PTC votes: payload attestation messages with the validator index, no BLS checks.
+			err := b.eth2Cl.SubmitIzarPayloadAttestationMessages(ctx, &eth2api.SubmitIzarPayloadAttestationMessagesOpts{Messages: izarMsgs})
+			if err == nil {
+				log.Info(ctx, "Successfully submitted leanXMSS payload attestations to beacon node", z.Int("count", len(izarMsgs)),
+					z.Any("delay", b.delayFunc(duty.Slot, duty.Type)))
+			}
+
+			return err
+		}
+
 		msgs, err := setToPayloadAttestationMessages(set)
 		if err != nil {
 			return err
@@ -763,6 +774,23 @@ func setToIzarAttestations(set core.SignedDataSet) ([]*izar.SingleAttestation, b
 		}
 
 		resp = append(resp, &att.SingleAttestation)
+	}
+
+	return resp, len(resp) > 0
+}
+
+// setToIzarPayloadAttestations returns the set's Izar payload attestation messages, and false unless the set holds only
+// those.
+func setToIzarPayloadAttestations(set core.SignedDataSet) ([]*izar.PayloadAttestationMessage, bool) {
+	resp := make([]*izar.PayloadAttestationMessage, 0, len(set))
+
+	for _, data := range set {
+		msg, ok := data.(core.IzarPayloadAttestation)
+		if !ok {
+			return nil, false
+		}
+
+		resp = append(resp, &msg.PayloadAttestationMessage)
 	}
 
 	return resp, len(resp) > 0

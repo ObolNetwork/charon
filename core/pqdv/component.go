@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"google.golang.org/protobuf/proto"
@@ -63,6 +64,13 @@ type Config struct {
 	// SigningRoot returns the 32-byte signing root of attestation data (DOMAIN_BEACON_ATTESTER); the component pads
 	// it to the 40-byte signed message (PadRoot).
 	SigningRoot func(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error)
+	// PTCSigningRoot returns the 32-byte signing root of payload attestation data (DOMAIN_PTC_ATTESTER), padded like
+	// SigningRoot. Nil disables PTC duties: their shares are refused and their instances get nothing.
+	PTCSigningRoot func(ctx context.Context, data gloas.PayloadAttestationData) ([32]byte, error)
+	// StartEpoch and LifetimeEpochs are the keys' first epoch and lifetime, the same for every key of a lock: they give
+	// the PTC window leaf of an epoch (dvlayout.Layout.PTCLeaf). A lifetime without a PTC window has no PTC duties.
+	StartEpoch     uint64
+	LifetimeEpochs uint64
 	// Verify checks a full leanXMSS signature.
 	Verify func(pubkey [PublicKeySize]byte, msg [RootSize]byte, sig []byte) bool
 	// CurrentSlot returns the wall clock slot, 0 before genesis (WallSlotFunc); nil skips the epoch check of posted
@@ -125,11 +133,17 @@ func WallSlotFunc(genesis time.Time, slotDuration time.Duration, now func() time
 	return current, before
 }
 
-// DeadlineFunc returns Config.Deadline from the slot timing: the slot start plus AttestationDeadline, scaled to the
-// slot duration (11/20 of a slot).
+// DeadlineFunc returns Config.Deadline from the slot timing: the slot start plus AttestationDeadline for an
+// attestation, scaled to the slot duration (11/20 of a slot), and plus the PTC deadline for a payload attestation (3/4
+// of a slot, 9 s at 12 s slots).
 func DeadlineFunc(genesis time.Time, slotDuration time.Duration) func(core.Duty) time.Time {
 	return func(duty core.Duty) time.Time {
-		return genesis.Add(slotDuration * time.Duration(duty.Slot)).Add(core.LeanXMSSAttesterDeadline(slotDuration))
+		start := genesis.Add(slotDuration * time.Duration(duty.Slot))
+		if duty.Type == core.DutyPayloadAttestation {
+			return start.Add(core.LeanXMSSPTCDeadline(slotDuration))
+		}
+
+		return start.Add(core.LeanXMSSAttesterDeadline(slotDuration))
 	}
 }
 
@@ -146,14 +160,14 @@ func (c *Component) cutoff(duty core.Duty) time.Time {
 	return c.conf.Deadline(duty).Add(-SignBudget)
 }
 
-// pastCutoff returns true at or after the release cutoff of the attester duty of a slot.
-func (c *Component) pastCutoff(slot uint64) bool {
-	return !c.conf.Now().Before(c.cutoff(core.NewAttesterDuty(slot)))
+// pastCutoff returns true at or after the release cutoff of a duty.
+func (c *Component) pastCutoff(duty core.Duty) bool {
+	return !c.conf.Now().Before(c.cutoff(duty))
 }
 
-// pastDeadline returns true at or after the usefulness deadline of the attester duty of a slot.
-func (c *Component) pastDeadline(slot uint64) bool {
-	return !c.conf.Now().Before(c.conf.Deadline(core.NewAttesterDuty(slot)))
+// pastDeadline returns true at or after the usefulness deadline of a duty.
+func (c *Component) pastDeadline(duty core.Duty) bool {
+	return !c.conf.Now().Before(c.conf.Deadline(duty))
 }
 
 // restartMargin widens the restart fence beyond the round timers' lead. A previous process of this node started a
@@ -175,15 +189,19 @@ func EarliestStartFunc(genesis time.Time, slotDuration time.Duration, offset cor
 	}
 }
 
-// Signed is a combined and verified leanXMSS signature of a DV, with the decided attestation it signs.
+// Signed is a combined and verified leanXMSS signature of a DV, with the decided data it signs: the attestation of an
+// attester duty, or the payload attestation data of a PTC duty (Payload, nil otherwise).
 type Signed struct {
 	Duty        core.Duty
 	PubKey      core.PubKey
 	Attestation core.AttestationData
-	Root        [32]byte
-	Leaf        uint32
-	Quorum      uint16
-	Signature   [SignatureSize]byte
+	Payload     *gloas.PayloadAttestationData
+	// Index is the validator index of the DV, the payload attestation message's.
+	Index     eth2p0.ValidatorIndex
+	Root      [32]byte
+	Leaf      uint32
+	Quorum    uint16
+	Signature [SignatureSize]byte
 }
 
 // Selection is the per-validator signing selection of a decided attestation: its leaf, rho (nil while it hasn't formed;
@@ -203,7 +221,14 @@ type Selection struct {
 
 type dutyKey struct {
 	pubkey core.PubKey
+	typ    core.DutyType
 	slot   uint64
+}
+
+// instKey is a PQ duty's consensus instance: its type and slot.
+type instKey struct {
+	typ  core.DutyType
+	slot uint64
 }
 
 type leafKey struct {
@@ -211,7 +236,7 @@ type leafKey struct {
 	leaf   uint32
 }
 
-// slotState is the signing state of the attester duty of a slot.
+// slotState is the signing state of a PQ duty of a slot (an attester or a payload attestation instance).
 type slotState struct {
 	// decided is set once this node holds the decision certificate (a quorum of COMMITs) of valueHash.
 	decided   bool
@@ -228,8 +253,10 @@ type slotState struct {
 	rejected   map[int]bool
 	selections map[core.PubKey]Selection
 	roots      map[core.PubKey][32]byte
-	// atts are the decided attestation data and duties, which a combined signature is published with.
+	// atts are the decided attestation data and duties of an attester instance, and ptcs the decided payload attestation
+	// data of a PTC instance, which a combined signature is published with.
 	atts     map[core.PubKey]core.AttestationData
+	ptcs     map[core.PubKey]gloas.PayloadAttestationData
 	partials map[core.PubKey]map[int]Partial
 	signed   map[core.PubKey]bool
 }
@@ -275,7 +302,7 @@ type Component struct {
 	mu        sync.Mutex
 	shares    map[dutyKey][][]byte // QBFT round r (1..K) at index r (index 0 unused): 20 bytes per quorum of this node.
 	leafSlots map[leafKey]uint64
-	slots     map[uint64]*slotState
+	slots     map[instKey]*slotState
 }
 
 // New returns a new component.
@@ -364,7 +391,7 @@ func New(conf Config) (*Component, error) {
 		byIndex:   make(map[eth2p0.ValidatorIndex]core.PubKey),
 		shares:    make(map[dutyKey][][]byte),
 		leafSlots: make(map[leafKey]uint64),
-		slots:     make(map[uint64]*slotState),
+		slots:     make(map[instKey]*slotState),
 		proofs:    make(map[leafKey]CommitmentProof),
 		broadcast: func(context.Context, core.Duty, core.ParSignedDataSet) error { return nil },
 
@@ -501,7 +528,7 @@ func (c *Component) fenced(duty core.Duty) bool {
 // consensus message of a PQ duty at a slot above the recorded mark, it durably records the slot (one write per new
 // slot). An error stops the message, so no vote is ever sent unrecorded.
 func (c *Component) Participating(ctx context.Context, duty core.Duty) error {
-	if duty.Type != core.DutyAttester {
+	if !c.supported(duty.Type) {
 		return nil
 	}
 
@@ -547,14 +574,31 @@ func (c *Component) epoch(slot uint64) uint64 {
 	return slot / c.conf.SlotsPerEpoch
 }
 
-// leaf returns the attestation leaf of a slot.
-func (c *Component) leaf(slot uint64) (uint32, error) {
-	return c.conf.Layout.AttestationLeaf(c.epoch(slot))
+// supported returns true for the PQ duty types: attestations, and payload attestations (PTC votes) if the component
+// has their signing root.
+func (c *Component) supported(typ core.DutyType) bool {
+	return typ == core.DutyAttester || (typ == core.DutyPayloadAttestation && c.conf.PTCSigningRoot != nil)
 }
 
-// slot returns the state of a slot, creating it. The caller holds the lock.
-func (c *Component) slot(slot uint64) *slotState {
-	s, ok := c.slots[slot]
+// leaf returns the leaf of a duty: the attestation leaf of its epoch, or the PTC window leaf of its epoch. Both are one
+// leaf per epoch, so a second duty of the same type in an epoch finds its leaf bound to the first slot and is refused
+// (leafSlots), never signed at the same leaf.
+func (c *Component) leaf(duty core.Duty) (uint32, error) {
+	switch duty.Type {
+	case core.DutyAttester:
+		return c.conf.Layout.AttestationLeaf(c.epoch(duty.Slot))
+	case core.DutyPayloadAttestation:
+		return c.conf.Layout.PTCLeaf(c.epoch(duty.Slot), c.conf.StartEpoch, c.conf.LifetimeEpochs)
+	default:
+		return 0, errors.New("no leanXMSS leaf for the duty type", z.Any("duty", duty))
+	}
+}
+
+// slot returns the state of a duty's instance, creating it. The caller holds the lock.
+func (c *Component) slot(duty core.Duty) *slotState {
+	ik := instKey{typ: duty.Type, slot: duty.Slot}
+
+	s, ok := c.slots[ik]
 	if !ok {
 		s = &slotState{
 			resolved:   make(chan struct{}),
@@ -564,10 +608,11 @@ func (c *Component) slot(slot uint64) *slotState {
 			selections: make(map[core.PubKey]Selection),
 			roots:      make(map[core.PubKey][32]byte),
 			atts:       make(map[core.PubKey]core.AttestationData),
+			ptcs:       make(map[core.PubKey]gloas.PayloadAttestationData),
 			partials:   make(map[core.PubKey]map[int]Partial),
 			signed:     make(map[core.PubKey]bool),
 		}
-		c.slots[slot] = s
+		c.slots[ik] = s
 	}
 
 	return s
@@ -580,7 +625,7 @@ type SharesEntry struct {
 	Slot           string `json:"slot"`
 	LeafIndex      string `json:"leaf_index"`
 	// RandomnessShares holds, for QBFT round r (1..K) at index r-1, the 20-byte shares of every quorum that contains
-	// the operator, in ascending order of the quorum bitmask, under Round1Context(context, ATTESTATION, slot, r). The
+	// the operator, in ascending order of the quorum bitmask, under Round1Context(context, duty, slot, r). The
 	// round numbers in the contexts are those of the QBFT rounds, so a post-decision round can be added back as an
 	// extra round without renumbering.
 	RandomnessShares []string `json:"randomness_shares"`
@@ -632,7 +677,8 @@ const maxProofs = 2 * 8192
 // its key's ranges, else nil. It does not depend on what the entry's submit did, so a duplicate, late or conflicting
 // entry, or a refetch, gets the proof too. Proofs are cached by (key, leaf), bounded by maxProofs.
 func (c *Component) entryProof(e SharesEntry) *CommitmentProof {
-	if e.Duty != dutyAttestationJS {
+	typ, ok := dutyFromJS(e.Duty)
+	if !ok || !c.supported(typ) {
 		return nil
 	}
 
@@ -649,7 +695,7 @@ func (c *Component) entryProof(e SharesEntry) *CommitmentProof {
 		return nil
 	}
 
-	want, err := c.leaf(slot)
+	want, err := c.leaf(core.Duty{Slot: slot, Type: typ})
 	if err != nil || uint32(leaf) != want {
 		return nil
 	}
@@ -691,8 +737,9 @@ func (c *Component) entryProof(e SharesEntry) *CommitmentProof {
 }
 
 func (c *Component) submitShares(e SharesEntry) (string, string) {
-	if e.Duty != dutyAttestationJS {
-		return codeUnknownDuty, "only ATTESTATION is supported"
+	typ, ok := dutyFromJS(e.Duty)
+	if !ok || !c.supported(typ) {
+		return codeUnknownDuty, "only ATTESTATION and PAYLOAD_ATTESTATION are supported"
 	}
 
 	vIdx, err1 := strconv.ParseUint(e.ValidatorIndex, 10, 64)
@@ -708,7 +755,9 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		return codeUnknownDuty, "unknown validator"
 	}
 
-	if c.pastCutoff(slot) {
+	duty := core.Duty{Slot: slot, Type: typ}
+
+	if c.pastCutoff(duty) {
 		return codeLate, "past the duty's cutoff"
 	}
 
@@ -719,8 +768,12 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		}
 	}
 
-	want, err := c.leaf(slot)
+	want, err := c.leaf(duty)
 	if err != nil {
+		if typ == core.DutyPayloadAttestation && !dvlayout.HasPTCWindow(c.conf.LifetimeEpochs) {
+			return codeNoPTCRange, "the keys have no PTC range"
+		}
+
 		return codeWrongEpoch, err.Error()
 	}
 
@@ -729,11 +782,15 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	if !dvlayout.Contains(c.conf.Keys[pubkey].Key.Ranges(), want) {
+		if typ == core.DutyPayloadAttestation {
+			return codeNoPTCRange, "the key has no PTC range"
+		}
+
 		return codeLeafRange, "the key has no leaf " + strconv.FormatUint(uint64(want), 10)
 	}
 
 	q1 := len(c.quorums[c.conf.Index])
-	k := c.rounds(core.DutyAttester)
+	k := c.rounds(typ)
 
 	if len(e.RandomnessShares) != k {
 		return codeBadShares, "expected " + strconv.Itoa(k) + " rounds (1.." + strconv.Itoa(k) + ")"
@@ -752,14 +809,14 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 	}
 
 	// Shares of an instance that may have run before this node restarted never ride on a COMMIT: nothing to store.
-	if c.fenced(core.NewAttesterDuty(slot)) {
+	if c.fenced(duty) {
 		return codeLate, "the duty's instance may have started before this node restarted"
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	s, decided := c.slots[slot]
+	s, decided := c.slots[instKey{typ: typ, slot: slot}]
 	decided = decided && s.decided
 
 	if decided {
@@ -769,7 +826,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 			return codeUnknownDuty, "validator not in the decided duty"
 		}
 
-		stored := c.shares[dutyKey{pubkey: pubkey, slot: slot}]
+		stored := c.shares[dutyKey{pubkey: pubkey, typ: typ, slot: slot}]
 		for r := 1; r <= k; r++ {
 			if r >= len(stored) || !bytes.Equal(stored[r], rounds[r]) {
 				return codeLate, "duty already decided"
@@ -785,7 +842,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 		return codeLeafBound, "leaf bound to slot " + strconv.FormatUint(bound, 10)
 	}
 
-	dk := dutyKey{pubkey: pubkey, slot: slot}
+	dk := dutyKey{pubkey: pubkey, typ: typ, slot: slot}
 	stored, ok := c.shares[dk]
 
 	if ok {
@@ -825,12 +882,12 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 // prepared value, only for the DVs whose entries the value holds and that validate (members). No round of an instance
 // that may have run before a restart rides on a COMMIT.
 func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int64, value proto.Message) ([]*pbv1.QBFTPQRound1, error) {
-	if duty.Type != core.DutyAttester || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) ||
-		c.pastCutoff(duty.Slot) {
+	if !c.supported(duty.Type) || round < 1 || round > int64(c.rounds(duty.Type)) || c.fenced(duty) ||
+		c.pastCutoff(duty) {
 		return nil, nil
 	}
 
-	members := c.members(ctx, duty, value)
+	members := c.memberKeys(ctx, duty, value)
 	if len(members) == 0 {
 		return nil, nil
 	}
@@ -841,7 +898,7 @@ func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int6
 	var resp []*pbv1.QBFTPQRound1
 
 	for dk, rounds := range c.shares {
-		if dk.slot != duty.Slot || int(round) >= len(rounds) || rounds[round] == nil {
+		if dk.slot != duty.Slot || dk.typ != duty.Type || int(round) >= len(rounds) || rounds[round] == nil {
 			continue
 		}
 
@@ -857,26 +914,93 @@ func (c *Component) CommitShares(ctx context.Context, duty core.Duty, round int6
 	return resp, nil
 }
 
-// members returns the attestation data of the DVs of this cluster in a QBFT value of the duty whose entries validate:
-// attestation data and duty of the duty's slot, with the target epoch of that slot, for the DV's validator index, at a
-// leaf the DV's key holds. Other entries and an
-// invalid value give no member: nothing is released for them.
-func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]core.AttestationData {
+// valueSet decodes the QBFT value of a duty and returns its leaf; false for an invalid value or no leaf.
+func (c *Component) valueSet(ctx context.Context, duty core.Duty, value proto.Message) (core.UnsignedDataSet, uint32, bool) {
 	pb, ok := value.(*pbv1.UnsignedDataSet)
 	if !ok {
 		log.Warn(ctx, "PQ duty value is not an unsigned data set", nil, z.Any("duty", duty))
-		return nil
+		return nil, 0, false
 	}
 
 	set, err := core.UnsignedDataSetFromProto(duty.Type, pb)
 	if err != nil {
 		log.Warn(ctx, "Invalid PQ duty value", err, z.Any("duty", duty))
+		return nil, 0, false
+	}
+
+	leaf, err := c.leaf(duty)
+	if err != nil {
+		log.Warn(ctx, "No PQ leaf for the duty", err, z.Any("duty", duty))
+		return nil, 0, false
+	}
+
+	return set, leaf, true
+}
+
+// memberKeys returns the DVs of a duty's QBFT value whose entries validate (members or ptcMembers).
+func (c *Component) memberKeys(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]bool {
+	resp := make(map[core.PubKey]bool)
+
+	if duty.Type == core.DutyPayloadAttestation {
+		for pubkey := range c.ptcMembers(ctx, duty, value) {
+			resp[pubkey] = true
+		}
+
+		return resp
+	}
+
+	for pubkey := range c.members(ctx, duty, value) {
+		resp[pubkey] = true
+	}
+
+	return resp
+}
+
+// ptcMembers returns the payload attestation data of the DVs of this cluster in a QBFT value of a PTC duty whose entries
+// validate: data of the duty's slot, with a block seen (no vote is signed for a slot without one), for a DV with a
+// known validator index, at a PTC window leaf its key holds. Other entries give no member: nothing is released for
+// them. The VC posts shares only for its validators' PTC seats, so a value naming another validator releases nothing
+// for it either.
+func (c *Component) ptcMembers(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]gloas.PayloadAttestationData {
+	set, leaf, ok := c.valueSet(ctx, duty, value)
+	if !ok {
 		return nil
 	}
 
-	leaf, err := c.leaf(duty.Slot)
-	if err != nil {
-		log.Warn(ctx, "No PQ attestation leaf", err, z.Any("duty", duty))
+	resp := make(map[core.PubKey]gloas.PayloadAttestationData)
+
+	for pubkey, data := range set {
+		key, ok := c.conf.Keys[pubkey]
+		if !ok {
+			continue
+		}
+
+		_, known := c.indexOf(pubkey)
+
+		if !dvlayout.Contains(key.Key.Ranges(), leaf) {
+			log.Debug(ctx, "PQ key without a PTC range, no PTC vote for it", z.Any("duty", duty), z.Any("pubkey", pubkey))
+			continue
+		}
+
+		ptc, ok := data.(core.VersionedPayloadAttestationData)
+		if !ok || !known || ptc.NoPayload || ptc.Gloas == nil || uint64(ptc.Gloas.Slot) != duty.Slot {
+			log.Warn(ctx, "Invalid PQ payload attestation value entry, nothing released for it", nil, z.Any("duty", duty), z.Any("pubkey", pubkey))
+			continue
+		}
+
+		resp[pubkey] = *ptc.Gloas
+	}
+
+	return resp
+}
+
+// members returns the attestation data of the DVs of this cluster in a QBFT value of the duty whose entries validate:
+// attestation data and duty of the duty's slot, with the target epoch of that slot, for the DV's validator index, at a
+// leaf the DV's key holds. Other entries and an
+// invalid value give no member: nothing is released for them.
+func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Message) map[core.PubKey]core.AttestationData {
+	set, leaf, ok := c.valueSet(ctx, duty, value)
+	if !ok {
 		return nil
 	}
 
@@ -911,7 +1035,7 @@ func (c *Component) members(ctx context.Context, duty core.Duty, value proto.Mes
 // node that restarts after the cluster decided learns nothing and misses the duty: safety over uptime. Recovering the
 // decision certificate from peers that already stopped is out of scope.
 func (c *Component) Observer(duty core.Duty) bool {
-	return duty.Type == core.DutyAttester && c.fenced(duty)
+	return c.supported(duty.Type) && c.fenced(duty)
 }
 
 // Decided implements the consensus CommitAttachment. It installs the decision atomically: the value hash, and for each DV
@@ -920,7 +1044,7 @@ func (c *Component) Observer(duty core.Duty) bool {
 // of the decided round and value seen so far; a DV whose rho does not form waits for later COMMITs (ObserveCommit)
 // until RhoWait, then gets no selection and misses the duty. There is no post-decision exchange (design log 27).
 func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]byte, value proto.Message, round int64, commits map[int64][]*pbv1.QBFTPQRound1) {
-	if duty.Type != core.DutyAttester {
+	if !c.supported(duty.Type) {
 		return
 	}
 
@@ -928,28 +1052,46 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 	ctx = context.WithoutCancel(ctx)
 
 	// A decision at or after the cutoff expires cleanly: no rho, no partial.
-	if c.pastCutoff(duty.Slot) {
+	if c.pastCutoff(duty) {
 		log.Warn(ctx, "PQ duty decided past its cutoff, expired without signing", nil, z.Any("duty", duty))
 		return
 	}
 
-	leaf, err := c.leaf(duty.Slot)
+	leaf, err := c.leaf(duty)
 	if err != nil {
-		log.Warn(ctx, "No PQ attestation leaf", err)
+		log.Warn(ctx, "No PQ leaf for the duty", err, z.Any("duty", duty))
 		return
 	}
 
 	roots := make(map[core.PubKey][32]byte)
-	atts := c.members(ctx, duty, value)
 
-	for pubkey, att := range atts {
-		root, err := c.conf.SigningRoot(ctx, att.Data)
-		if err != nil {
-			log.Warn(ctx, "No PQ signing root, nothing released for the validator", err, z.Any("pubkey", pubkey))
-			continue
+	var (
+		atts map[core.PubKey]core.AttestationData
+		ptcs map[core.PubKey]gloas.PayloadAttestationData
+	)
+
+	if duty.Type == core.DutyPayloadAttestation {
+		ptcs = c.ptcMembers(ctx, duty, value)
+		for pubkey, data := range ptcs {
+			root, err := c.conf.PTCSigningRoot(ctx, data)
+			if err != nil {
+				log.Warn(ctx, "No PQ signing root, nothing released for the validator", err, z.Any("pubkey", pubkey))
+				continue
+			}
+
+			roots[pubkey] = root
 		}
+	} else {
+		atts = c.members(ctx, duty, value)
+		for pubkey, att := range atts {
+			root, err := c.conf.SigningRoot(ctx, att.Data)
+			if err != nil {
+				log.Warn(ctx, "No PQ signing root, nothing released for the validator", err, z.Any("pubkey", pubkey))
+				continue
+			}
 
-		roots[pubkey] = root
+			roots[pubkey] = root
+		}
 	}
 
 	// The shares of each source, by pubkey.
@@ -971,14 +1113,22 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 
 	c.mu.Lock()
 
-	s := c.slot(duty.Slot)
+	s := c.slot(duty)
 	if s.decided {
 		c.mu.Unlock()
 		return
 	}
 
 	s.decided, s.valueHash, s.round, s.committers = true, valueHash, round, committers
-	s.roots, s.atts = roots, atts
+	s.roots = roots
+
+	if atts != nil {
+		s.atts = atts
+	}
+
+	if ptcs != nil {
+		s.ptcs = ptcs
+	}
 
 	// The certificate holds exactly a quorum of COMMITs; add the other COMMITs of the decided round and value seen so
 	// far, so rho can come from a quorum without an operator whose shares fail. The certificate's are kept for the
@@ -993,7 +1143,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		key := c.conf.Keys[pubkey]
 
 		// A DV with no shares here or in the commits does not attest in this slot.
-		if _, ok := c.shares[dutyKey{pubkey: pubkey, slot: duty.Slot}]; !ok && !anyShares(bySource, pubkey) {
+		if _, ok := c.shares[dutyKey{pubkey: pubkey, typ: duty.Type, slot: duty.Slot}]; !ok && !anyShares(bySource, pubkey) {
 			continue
 		}
 
@@ -1005,7 +1155,7 @@ func (c *Component) Decided(ctx context.Context, duty core.Duty, valueHash [32]b
 		sel := Selection{PubKey: pubkey, Index: index, Leaf: leaf, Root: roots[pubkey]}
 
 		rho, set, rejected, err := c.combineRho(key.Key, leaf, pubkey, bySource)
-		c.reportRejectedUnsafe(ctx, s, duty.Slot, pubkey, rejected)
+		c.reportRejectedUnsafe(ctx, s, duty, pubkey, rejected)
 
 		if err != nil {
 			rhoOutcomes.WithLabelValues("waited").Inc()
@@ -1074,7 +1224,7 @@ func (c *Component) pruneUnsafe(slot uint64) {
 	}
 
 	for old := range c.slots {
-		if old < slot-keep {
+		if old.slot < slot-keep {
 			delete(c.slots, old)
 		}
 	}
@@ -1176,7 +1326,7 @@ func (c *Component) combineRho(key Key, leaf uint32, pubkey core.PubKey, bySourc
 
 // reportRejectedUnsafe logs and counts, once per slot, each operator in rejected (a bitmask) whose round-1 shares
 // failed their commitment. The caller holds the lock.
-func (c *Component) reportRejectedUnsafe(ctx context.Context, s *slotState, slot uint64, pubkey core.PubKey, rejected uint16) {
+func (c *Component) reportRejectedUnsafe(ctx context.Context, s *slotState, duty core.Duty, pubkey core.PubKey, rejected uint16) {
 	for _, op := range Members(rejected) {
 		if s.rejected[op] {
 			continue
@@ -1185,7 +1335,7 @@ func (c *Component) reportRejectedUnsafe(ctx context.Context, s *slotState, slot
 		s.rejected[op] = true
 		round1Rejected.WithLabelValues(c.peerName(op)).Inc()
 		log.Warn(ctx, "PQ round-1 shares of an operator failed their commitment, rho formed without them", nil,
-			z.Str("peer", c.peerName(op)), z.U64("slot", slot), z.Any("pubkey", pubkey))
+			z.Str("peer", c.peerName(op)), z.Any("duty", duty), z.Any("pubkey", pubkey))
 	}
 }
 
@@ -1225,8 +1375,8 @@ type commitKey struct {
 // the DVs of this cluster. Once the slot is decided, a COMMIT of the decided round and value retries rho for the DVs
 // still without it, so a quorum without a failing operator forms rho before RhoWait ends.
 func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source int64, round int64, valueHash [32]byte, entries []*pbv1.QBFTPQRound1) {
-	if duty.Type != core.DutyAttester || source < 0 || int(source) >= c.conf.Operators || round < 1 ||
-		round > int64(c.rounds(duty.Type)) || c.pastCutoff(duty.Slot) {
+	if !c.supported(duty.Type) || source < 0 || int(source) >= c.conf.Operators || round < 1 ||
+		round > int64(c.rounds(duty.Type)) || c.pastCutoff(duty) {
 		return
 	}
 
@@ -1247,7 +1397,7 @@ func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source in
 
 	c.mu.Lock()
 
-	s := c.slot(duty.Slot)
+	s := c.slot(duty)
 
 	for k := range s.commits {
 		if k.source == int(source) && k.round == round {
@@ -1262,14 +1412,14 @@ func (c *Component) ObserveCommit(ctx context.Context, duty core.Duty, source in
 	c.mu.Unlock()
 
 	if retry {
-		c.combineCommits(ctx, duty.Slot, s)
+		c.combineCommits(ctx, duty, s)
 	}
 }
 
 // combineCommits retries rho of the pending DVs of a decided slot from every COMMIT of the decided round and value
 // seen so far.
-func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotState) {
-	leaf, err := c.leaf(slot)
+func (c *Component) combineCommits(ctx context.Context, duty core.Duty, s *slotState) {
+	leaf, err := c.leaf(duty)
 	if err != nil {
 		return
 	}
@@ -1297,7 +1447,7 @@ func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotStat
 	c.mu.Lock()
 
 	for pubkey, rejected := range rejectedBy {
-		c.reportRejectedUnsafe(ctx, s, slot, pubkey, rejected)
+		c.reportRejectedUnsafe(ctx, s, duty, pubkey, rejected)
 	}
 
 	for source := range committers {
@@ -1329,7 +1479,7 @@ func (c *Component) combineCommits(ctx context.Context, slot uint64, s *slotStat
 	c.mu.Unlock()
 
 	for _, pubkey := range withRho {
-		c.tryCombine(context.WithoutCancel(ctx), core.NewAttesterDuty(slot), pubkey)
+		c.tryCombine(context.WithoutCancel(ctx), duty, pubkey)
 	}
 }
 
@@ -1384,7 +1534,7 @@ type selectionsJSON struct {
 // leaf, 20-byte rho, three quorums), so a 4 KiB header holds 31 validators of a slot and an 8 KiB one 62. It waits up
 // to RhoWait for the decision.
 func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p0.AttestationData) (string, error) {
-	sels, err := c.Selections(ctx, slot)
+	sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 	if err != nil {
 		return "", err
 	}
@@ -1394,7 +1544,45 @@ func (c *Component) SelectionHeader(ctx context.Context, slot uint64, data eth2p
 		return "", errors.Wrap(err, "signing root of attestation data")
 	}
 
-	sels = c.selectionsFor(ctx, slot, data, root, sels)
+	return selectionHeader(root, c.selectionsFor(ctx, slot, data, root, sels))
+}
+
+// PTCSelectionHeader returns the Eth-DV-Selections header of a payload_attestation_data response of a slot whose body
+// is data, as SelectionHeader does for attestation data: the signing root of data and the selections of the DVs whose
+// decided PTC root is that root. A body of another slot gets none.
+func (c *Component) PTCSelectionHeader(ctx context.Context, slot uint64, data gloas.PayloadAttestationData) (string, error) {
+	if c.conf.PTCSigningRoot == nil {
+		return "", errors.New("no PQ payload attestation duties")
+	}
+
+	sels, err := c.Selections(ctx, core.NewPayloadAttestationDuty(slot))
+	if err != nil {
+		return "", err
+	}
+
+	root, err := c.conf.PTCSigningRoot(ctx, data)
+	if err != nil {
+		return "", errors.Wrap(err, "signing root of payload attestation data")
+	}
+
+	var matching []Selection
+
+	if uint64(data.Slot) == slot {
+		for _, sel := range sels {
+			if sel.Root == root {
+				matching = append(matching, sel)
+			}
+		}
+	} else {
+		log.Warn(ctx, "PQ payload attestation data not of the requested slot, no selections", nil, z.U64("slot", slot), z.U64("data_slot", uint64(data.Slot)))
+	}
+
+	return selectionHeader(root, matching)
+}
+
+// selectionHeader returns the Eth-DV-Selections header of a served body of signing root root: the selections, by
+// ascending validator index.
+func selectionHeader(root [32]byte, sels []Selection) (string, error) {
 	slices.SortFunc(sels, func(a, b Selection) int { return cmp.Compare(a.Index, b.Index) })
 
 	padded := PadRoot(root)
@@ -1447,13 +1635,13 @@ func (c *Component) selectionsFor(ctx context.Context, slot uint64, data eth2p0.
 // Selections returns the selections with rho of the DVs of a slot, sorted by validator index. It waits up to RhoWait,
 // and not past the cutoff, for rho of every DV (from the decided COMMITs or later ones of the decided round and value);
 // a DV still without rho then gets no selection, and its duty is missed. None if the duty has not decided.
-func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, error) {
+func (c *Component) Selections(ctx context.Context, duty core.Duty) ([]Selection, error) {
 	c.mu.Lock()
-	resolved := c.slot(slot).resolved
+	resolved := c.slot(duty).resolved
 	c.mu.Unlock()
 
 	// Wait for rho no longer than RhoWait, nor past the cutoff.
-	wait := min(c.conf.RhoWait, max(c.cutoff(core.NewAttesterDuty(slot)).Sub(c.conf.Now()), 0))
+	wait := min(c.conf.RhoWait, max(c.cutoff(duty).Sub(c.conf.Now()), 0))
 
 	select {
 	case <-resolved:
@@ -1465,7 +1653,7 @@ func (c *Component) Selections(ctx context.Context, slot uint64) ([]Selection, e
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	s := c.slots[slot]
+	s := c.slots[instKey{typ: duty.Type, slot: duty.Slot}]
 	if s == nil || !s.decided {
 		return nil, nil
 	}
@@ -1546,16 +1734,19 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 		return codeBadPartial, err.Error()
 	}
 
-	slot := uint64(att.Data.Slot)
-	duty := core.NewAttesterDuty(slot)
+	return c.submitPartial(ctx, core.NewAttesterDuty(uint64(att.Data.Slot)), pubkey, root, sig, partial)
+}
 
-	if c.pastDeadline(slot) {
+// submitPartial checks a VC's PQ partial of a DV against the decided duty (its root, leaf and quorums), exchanges it with
+// the peers and combines.
+func (c *Component) submitPartial(ctx context.Context, duty core.Duty, pubkey core.PubKey, root [32]byte, sig []byte, partial Partial) (code, reason string) {
+	if c.pastDeadline(duty) {
 		return codeLate, "past the duty's deadline"
 	}
 
 	c.mu.Lock()
 
-	s, ok := c.slots[slot]
+	s, ok := c.slots[instKey{typ: duty.Type, slot: duty.Slot}]
 	if !ok || !s.decided {
 		c.mu.Unlock()
 		return codeNoSelection, "duty not decided"
@@ -1569,7 +1760,7 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 
 	if decided, ok := s.roots[pubkey]; !ok || decided != root {
 		c.mu.Unlock()
-		return codeRootMismatch, "attestation data differs from the decided data"
+		return codeRootMismatch, "the signed data differs from the decided data"
 	}
 
 	if partial.Leaf != sel.Leaf {
@@ -1608,6 +1799,74 @@ func (c *Component) submitAttestation(ctx context.Context, att submittedAttestat
 	c.tryCombine(ctx, duty, pubkey)
 
 	return "", ""
+}
+
+// submittedPayloadAttestation is a submitted PayloadAttestationMessage with a PQ partial in its signature field.
+type submittedPayloadAttestation struct {
+	ValidatorIndex string                        `json:"validator_index"`
+	Data           *gloas.PayloadAttestationData `json:"data"`
+	Signature      string                        `json:"signature"`
+}
+
+// SubmitPayloadAttestations handles a POST /eth/v1/beacon/pool/payload_attestations body of PQ partials (PTC votes): it
+// checks each against the decided PTC duty, exchanges it with the peers and combines. It returns a RequestError with the
+// failed entries.
+func (c *Component) SubmitPayloadAttestations(ctx context.Context, body []byte) error {
+	if c.conf.PTCSigningRoot == nil {
+		return RequestError{Message: "no PQ payload attestation duties"}
+	}
+
+	var msgs []submittedPayloadAttestation
+	if err := json.Unmarshal(body, &msgs); err != nil {
+		return RequestError{Message: "invalid payload attestations body: " + err.Error()}
+	}
+
+	var failures []Failure
+
+	for i, msg := range msgs {
+		if code, reason := c.submitPayloadAttestation(ctx, msg); code != "" && code != codeDuplicate {
+			failures = append(failures, Failure{Index: i, Message: code + ": " + reason})
+		}
+	}
+
+	if len(failures) > 0 {
+		return RequestError{Message: "some payload attestations failed", Failures: failures}
+	}
+
+	return nil
+}
+
+func (c *Component) submitPayloadAttestation(ctx context.Context, msg submittedPayloadAttestation) (code, reason string) {
+	sig, err := hex.DecodeString(strings.TrimPrefix(msg.Signature, "0x"))
+	if err != nil || !core.IsPQPartial(sig) || msg.Data == nil {
+		return codeBadPartial, "not a pq partial payload attestation"
+	}
+
+	partial, err := DecodePartial(sig)
+	if err != nil {
+		return codeBadPartial, err.Error()
+	}
+
+	if partial.Operator != c.conf.Index {
+		return codeBadPartial, "operator index is not this node's"
+	}
+
+	vIdx, err := strconv.ParseUint(msg.ValidatorIndex, 10, 64)
+	if err != nil {
+		return codeBadPartial, "invalid validator index"
+	}
+
+	pubkey, ok := c.pubkeyOf(eth2p0.ValidatorIndex(vIdx))
+	if !ok {
+		return codeUnknownDuty, "unknown validator"
+	}
+
+	root, err := c.conf.PTCSigningRoot(ctx, *msg.Data)
+	if err != nil {
+		return codeBadPartial, err.Error()
+	}
+
+	return c.submitPartial(ctx, core.NewPayloadAttestationDuty(uint64(msg.Data.Slot)), pubkey, root, sig, partial)
 }
 
 // mergePartialUnsafe merges the blocks of a partial into the stored blocks of its sender, keyed by quorum. It returns
@@ -1654,7 +1913,7 @@ func (*Component) mergePartialUnsafe(s *slotState, pubkey core.PubKey, p Partial
 // HandlePeerPartials is a parsigex subscriber: it stores the PQ partials of a peer and combines. Other data is
 // ignored.
 func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set core.ParSignedDataSet) error {
-	if duty.Type != core.DutyAttester {
+	if !c.supported(duty.Type) {
 		return nil
 	}
 
@@ -1673,13 +1932,13 @@ func (c *Component) HandlePeerPartials(ctx context.Context, duty core.Duty, set 
 			return errors.New("pq partial operator differs from the share index")
 		}
 
-		if c.pastDeadline(duty.Slot) {
+		if c.pastDeadline(duty) {
 			return errors.New("pq partial past the duty's deadline", z.Int("share_idx", data.ShareIdx))
 		}
 
 		c.mu.Lock()
 
-		s := c.slot(duty.Slot)
+		s := c.slot(duty)
 
 		// A peer's partial signs the root its node derived from the decided value; once this node has decided, refuse
 		// one for another root (the combine would fail anyway, this names the fault).
@@ -1730,12 +1989,17 @@ func VerifyPeerPartial(data core.ParSignedData) error {
 func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.PubKey) {
 	c.mu.Lock()
 
-	s := c.slot(duty.Slot)
+	s := c.slot(duty)
 	sel, okSel := s.selections[pubkey]
 	root, okRoot := s.roots[pubkey]
 	att := s.atts[pubkey]
 
-	if s.signed[pubkey] || !okSel || sel.Rho == nil || !okRoot || c.pastDeadline(duty.Slot) {
+	var payload *gloas.PayloadAttestationData
+	if data, ok := s.ptcs[pubkey]; ok {
+		payload = &data
+	}
+
+	if s.signed[pubkey] || !okSel || sel.Rho == nil || !okRoot || c.pastDeadline(duty) {
 		c.mu.Unlock()
 		return
 	}
@@ -1802,14 +2066,17 @@ func (c *Component) tryCombine(ctx context.Context, duty core.Duty, pubkey core.
 		c.mu.Unlock()
 
 		// Never publish a late signature: it would miss the aggregators, and a duty past its deadline is over.
-		if c.pastDeadline(duty.Slot) {
+		if c.pastDeadline(duty) {
 			log.Warn(ctx, "PQ signature combined past the duty's deadline, not published", nil, z.Any("pubkey", pubkey), z.Any("duty", duty))
 			return
 		}
 
-		signed := Signed{Duty: duty, PubKey: pubkey, Attestation: att, Root: root, Leaf: sel.Leaf, Quorum: set, Signature: sig}
+		signed := Signed{
+			Duty: duty, PubKey: pubkey, Attestation: att, Payload: payload, Index: sel.Index,
+			Root: root, Leaf: sel.Leaf, Quorum: set, Signature: sig,
+		}
 
-		log.Debug(ctx, "PQ attestation signed", z.Any("pubkey", pubkey), z.U64("leaf", uint64(sel.Leaf)), z.U64("quorum", uint64(set)))
+		log.Debug(ctx, "PQ attestation signed", z.Any("duty", duty), z.Any("pubkey", pubkey), z.U64("leaf", uint64(sel.Leaf)), z.U64("quorum", uint64(set)))
 
 		for _, sub := range c.subs {
 			sub(ctx, signed)
@@ -1827,6 +2094,18 @@ func (s Signed) IzarAttestation() core.IzarAttestation {
 	return core.NewIzarAttestation(&izar.SingleAttestation{
 		CommitteeIndex: s.Attestation.Duty.CommitteeIndex,
 		AttesterIndex:  s.Attestation.Duty.ValidatorIndex,
+		Data:           &data,
+		Signature:      izar.XMSSSignature(s.Signature),
+	})
+}
+
+// IzarPayloadAttestation returns the signed Izar payload attestation message of a PTC duty: the decided data, the
+// validator index and the combined signature. It panics on a Signed of another duty.
+func (s Signed) IzarPayloadAttestation() core.IzarPayloadAttestation {
+	data := *s.Payload
+
+	return core.NewIzarPayloadAttestation(&izar.PayloadAttestationMessage{
+		ValidatorIndex: s.Index,
 		Data:           &data,
 		Signature:      izar.XMSSSignature(s.Signature),
 	})

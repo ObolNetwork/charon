@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/gorilla/mux"
@@ -68,6 +69,8 @@ type izarHTTP struct {
 	httpMock    HTTPMock
 	clock       clockwork.Clock
 	submissions []IzarAttestation
+	// ptcSubmissions are the submitted payload attestation messages.
+	ptcSubmissions []IzarPayloadAttestation
 	// attData serves GET /eth/v1/validator/attestation_data from the mock's AttestationDataFunc.
 	attData func(context.Context, eth2p0.Slot, eth2p0.CommitteeIndex) (*eth2p0.AttestationData, error)
 }
@@ -121,6 +124,8 @@ func (h *izarHTTP) handlers() map[string]http.HandlerFunc {
 		"/eth/v1/validator/duties/ptc/{epoch}":        h.handlePTCDuties,
 		"/eth/v2/beacon/pool/attestations":            h.handleSubmitAttestations,
 		"/eth/v1/validator/attestation_data":          h.handleAttestationData,
+		"/eth/v1/validator/payload_attestation_data":  h.handlePayloadAttestationData,
+		"/eth/v1/beacon/pool/payload_attestations":    h.handleSubmitPayloadAttestations,
 	}
 }
 
@@ -465,8 +470,9 @@ func (h *izarHTTP) proposerDuties(w http.ResponseWriter, r *http.Request, back u
 	izarJSON(w, resp)
 }
 
-// handlePTCDuties serves a payload timeliness committee of izarPTCSize validators per slot, drawn from the registry by
-// a per-slot hash, for the requested indices.
+// handlePTCDuties serves a payload timeliness committee of up to izarPTCSize validators per slot, drawn from that slot's
+// attesters as Izar draws it (each attester is in one committee per epoch, so a validator holds at most one PTC seat per
+// epoch), for the requested indices.
 func (h *izarHTTP) handlePTCDuties(w http.ResponseWriter, r *http.Request) {
 	epoch, indices, ok := requestedEpoch(w, r, true)
 	if !ok {
@@ -479,13 +485,37 @@ func (h *izarHTTP) handlePTCDuties(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.mu.Lock()
+	set := h.set
+	h.mu.Unlock()
+
 	resp := izarDuties{DependentRoot: hexStr(attesterDependentRoot(epoch, slotsPerEpoch)), Data: []izarDuty{}}
 
-	n := uint64(len(h.conf.Validators))
-	for slot := epoch * slotsPerEpoch; slot < (epoch+1)*slotsPerEpoch && n > 0; slot++ {
-		for i := range min(uint64(izarPTCSize), n) {
-			v := h.conf.Validators[(izarHash(slot, 1)+i)%n]
-			if !slices.Contains(indices, v.Index) {
+	if set == nil {
+		izarJSON(w, resp)
+		return
+	}
+
+	bySlot := make(map[eth2p0.Slot][]eth2p0.ValidatorIndex)
+	for _, d := range set.Duties(eth2p0.Epoch(epoch), slotsPerEpoch, nil) {
+		bySlot[d.Slot] = append(bySlot[d.Slot], d.ValidatorIndex)
+	}
+
+	for slot := epoch * slotsPerEpoch; slot < (epoch+1)*slotsPerEpoch; slot++ {
+		attesters := bySlot[eth2p0.Slot(slot)]
+		slices.Sort(attesters)
+
+		for i, idx := range attesters {
+			if i >= izarPTCSize {
+				break
+			}
+
+			if !slices.Contains(indices, idx) {
+				continue
+			}
+
+			v, ok := h.validator(idx)
+			if !ok {
 				continue
 			}
 
@@ -498,6 +528,81 @@ func (h *izarHTTP) handlePTCDuties(w http.ResponseWriter, r *http.Request) {
 	}
 
 	izarJSON(w, resp)
+}
+
+// handlePayloadAttestationData serves the payload attestation data of a slot: the head producer's block root of the
+// slot, with the payload present and its blob data available, under the Izar consensus version.
+func (*izarHTTP) handlePayloadAttestationData(w http.ResponseWriter, r *http.Request) {
+	slot, err := strconv.ParseUint(r.URL.Query().Get("slot"), 10, 64)
+	if err != nil {
+		izarError(w, http.StatusBadRequest, "invalid slot")
+		return
+	}
+
+	root := izarBlockRoot(slot)
+
+	w.Header().Set("Eth-Consensus-Version", "izar")
+	izarJSON(w, struct {
+		Version string                       `json:"version"`
+		Data    gloas.PayloadAttestationData `json:"data"`
+	}{Version: "izar", Data: gloas.PayloadAttestationData{
+		BeaconBlockRoot: root, Slot: eth2p0.Slot(slot), PayloadPresent: true, BlobDataAvailable: true,
+	}})
+}
+
+// IzarPayloadAttestation is a payload attestation message (PTC vote) submitted to the mock.
+type IzarPayloadAttestation struct {
+	ConsensusVersion string
+	ValidatorIndex   uint64
+	Data             gloas.PayloadAttestationData
+	Signature        izar.XMSSSignature
+}
+
+// IzarPayloadAttestations returns the payload attestation messages submitted to the mock.
+func (m Mock) IzarPayloadAttestations() []IzarPayloadAttestation {
+	if m.izar == nil {
+		return nil
+	}
+
+	m.izar.mu.Lock()
+	defer m.izar.mu.Unlock()
+
+	return slices.Clone(m.izar.ptcSubmissions)
+}
+
+func (h *izarHTTP) handleSubmitPayloadAttestations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		izarError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		izarError(w, http.StatusBadRequest, "read body")
+		return
+	}
+
+	var msgs []*izar.PayloadAttestationMessage
+	if err := json.Unmarshal(b, &msgs); err != nil || len(msgs) == 0 || slices.Contains(msgs, nil) {
+		izarError(w, http.StatusBadRequest, "invalid PayloadAttestationMessage list")
+		return
+	}
+
+	parsed := make([]IzarPayloadAttestation, 0, len(msgs))
+	for _, m := range msgs {
+		parsed = append(parsed, IzarPayloadAttestation{
+			ConsensusVersion: r.Header.Get("Eth-Consensus-Version"),
+			ValidatorIndex:   uint64(m.ValidatorIndex),
+			Data:             *m.Data,
+			Signature:        m.Signature,
+		})
+	}
+
+	h.mu.Lock()
+	h.ptcSubmissions = append(h.ptcSubmissions, parsed...)
+	h.mu.Unlock()
+
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *izarHTTP) handleSubmitAttestations(w http.ResponseWriter, r *http.Request) {

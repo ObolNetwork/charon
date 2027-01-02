@@ -661,7 +661,7 @@ func TestNoRhoMissesDuty(t *testing.T) {
 	// Node 0 decides in round 5 > K: no COMMIT shares, no rho.
 	nodes[0].Decided(ctx, duty, hash, value, 5, nil)
 
-	sels, err := nodes[0].Selections(ctx, slot)
+	sels, err := nodes[0].Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Empty(t, sels)
 
@@ -683,7 +683,7 @@ func TestNoRhoMissesDuty(t *testing.T) {
 		2: {{Pubkey: []byte(testPubkey), Shares: shares[2]}},
 	})
 
-	sels, err = nodes[1].Selections(ctx, slot)
+	sels, err = nodes[1].Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Len(t, sels, 1)
 	require.Equal(t, rho, *sels[0].Rho)
@@ -695,7 +695,7 @@ func TestNoRhoMissesDuty(t *testing.T) {
 // for a new quorum is supplementary, an exact repeat is idempotent, another block for a stored quorum is a conflict.
 func TestSupplementaryPartials(t *testing.T) {
 	c := newTestComponent(t, 0, 0)
-	s := c.slot(20)
+	s := c.slot(core.NewAttesterDuty(20))
 	block := func(q uint16, b byte) QuorumBlock { return QuorumBlock{Quorum: q, Shares: []byte{b, b}} }
 	p := func(leaf uint32, blocks ...QuorumBlock) Partial {
 		return Partial{Operator: 1, Leaf: leaf, Chains: 1, Blocks: blocks}
@@ -795,7 +795,7 @@ func TestDecidedMembership(t *testing.T) {
 	}
 
 	// The selection gate serves the first DV only.
-	sels, err := nodes[0].Selections(ctx, slot)
+	sels, err := nodes[0].Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Len(t, sels, 1)
 	require.Equal(t, testPubkey, sels[0].PubKey)
@@ -806,7 +806,7 @@ func TestDecidedMembership(t *testing.T) {
 	require.ErrorContains(t, err, codeUnknownDuty)
 
 	nodes[0].mu.Lock()
-	_, ok := nodes[0].slots[slot].selections[testOther]
+	_, ok := nodes[0].slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testOther]
 	nodes[0].mu.Unlock()
 	require.False(t, ok)
 
@@ -904,7 +904,7 @@ func TestDutyCutoff(t *testing.T) {
 		// A decision at the cutoff expires: no selection.
 		c.Decided(ctx, duty, hash, value, 1, nil)
 
-		sels, err := c.Selections(ctx, slot)
+		sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 		require.NoError(t, err)
 		require.Empty(t, sels)
 	})
@@ -918,13 +918,13 @@ func TestDutyCutoff(t *testing.T) {
 		c.Decided(ctx, duty, hash, value, 5, nil)
 
 		c.mu.Lock()
-		_, ok := c.slots[slot].selections[testPubkey]
+		_, ok := c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey]
 		c.mu.Unlock()
 		require.True(t, ok)
 
 		clock.Set(cutoff)
 
-		sels, err := c.Selections(ctx, slot)
+		sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 		require.NoError(t, err)
 		require.Empty(t, sels, "a selection without rho is not listed")
 	})
@@ -947,7 +947,7 @@ func TestDutyCutoff(t *testing.T) {
 
 			c.Decided(ctx, duty, hash, value, 1, commits)
 
-			sels, err := c.Selections(ctx, slot)
+			sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 			require.NoError(t, err)
 			require.Len(t, sels, 1)
 			require.NotNil(t, sels[0].Rho)
@@ -955,7 +955,7 @@ func TestDutyCutoff(t *testing.T) {
 			// Past the cutoff, before the deadline: a selection with rho is still listed, and partials are accepted.
 			clock.Set(cutoff)
 
-			sels, err = c.Selections(ctx, slot)
+			sels, err = c.Selections(ctx, core.NewAttesterDuty(slot))
 			require.NoError(t, err)
 			require.Len(t, sels, 1)
 
@@ -983,7 +983,7 @@ func TestDutyCutoff(t *testing.T) {
 
 				// The third partial arrives in time, but the combine ends past the deadline: not published.
 				c.mu.Lock()
-				_, err := c.mergePartialUnsafe(c.slots[slot], testPubkey, Partial{Operator: 0, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b0111, Shares: make([]byte, ShareSize)}}})
+				_, err := c.mergePartialUnsafe(c.slots[instKey{typ: core.DutyAttester, slot: slot}], testPubkey, Partial{Operator: 0, Leaf: dvlayout.AttestationBase + 1, Chains: 1, Blocks: []QuorumBlock{{Quorum: 0b0111, Shares: make([]byte, ShareSize)}}})
 				c.mu.Unlock()
 				require.NoError(t, err)
 
@@ -1088,7 +1088,7 @@ func TestSharesAfterDecision(t *testing.T) {
 	require.ErrorAs(t, err, &rerr)
 	require.Contains(t, rerr.Failures[0].Message, codeLate)
 
-	sels, err := c.Selections(ctx, slot)
+	sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Len(t, sels, 1)
 	require.Equal(t, testPubkey, sels[0].PubKey)

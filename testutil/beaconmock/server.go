@@ -40,6 +40,7 @@ type HTTPMock interface {
 	eth2client.GenesisProvider
 	eth2client.IzarAttesterDutiesProvider
 	eth2client.IzarAttestationsSubmitter
+	eth2client.IzarPayloadAttestationMessagesSubmitter
 	eth2client.IzarProposerDutiesProvider
 	eth2client.IzarPTCDutiesProvider
 	eth2client.IzarValidatorsProvider

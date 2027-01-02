@@ -1151,6 +1151,8 @@ func unmarshalUnsignedData(typ DutyType, data []byte) (UnsignedData, error) {
 
 // NewVersionedPayloadAttestationData validates and returns a new VersionedPayloadAttestationData.
 func NewVersionedPayloadAttestationData(data *eth2spec.VersionedPayloadAttestationData) (VersionedPayloadAttestationData, error) {
+	data = gloasPayloadAttestationData(data)
+
 	switch data.Version {
 	case eth2spec.DataVersionGloas:
 		if data.Gloas == nil {
@@ -1163,9 +1165,24 @@ func NewVersionedPayloadAttestationData(data *eth2spec.VersionedPayloadAttestati
 	return VersionedPayloadAttestationData{VersionedPayloadAttestationData: *data}, nil
 }
 
+// gloasPayloadAttestationData returns Izar payload attestation data as Gloas data: Izar keeps the Gloas
+// PayloadAttestationData container unchanged, so charon carries it under the Gloas version in its consensus and duty
+// DB. The signing domain comes from the slot's fork, never from this version.
+func gloasPayloadAttestationData(data *eth2spec.VersionedPayloadAttestationData) *eth2spec.VersionedPayloadAttestationData {
+	if data == nil || data.Version != eth2spec.DataVersionIzar {
+		return data
+	}
+
+	return &eth2spec.VersionedPayloadAttestationData{Version: eth2spec.DataVersionGloas, Gloas: data.Gloas}
+}
+
 // NewNoPayloadAttestationData returns the payload attestation data of a slot the beacon node has
 // no block for, so there is no payload to attest. Only the version and slot are set.
 func NewNoPayloadAttestationData(version eth2spec.DataVersion, slot eth2p0.Slot) (VersionedPayloadAttestationData, error) {
+	if version == eth2spec.DataVersionIzar {
+		version = eth2spec.DataVersionGloas // Izar keeps the Gloas container (gloasPayloadAttestationData).
+	}
+
 	data := eth2spec.VersionedPayloadAttestationData{Version: version}
 
 	switch version {

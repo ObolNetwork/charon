@@ -15,6 +15,7 @@ import (
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	apiv1izar "github.com/attestantio/go-eth2-client/api/v1/izar"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
 
@@ -32,6 +33,12 @@ func (*fakePQ) SubmitShares(context.Context, []byte) ([]pqdv.SharesResult, error
 func (*fakePQ) SelectionHeader(context.Context, uint64, eth2p0.AttestationData) (string, error) {
 	return "[]", nil
 }
+
+func (*fakePQ) PTCSelectionHeader(context.Context, uint64, gloas.PayloadAttestationData) (string, error) {
+	return "[]", nil
+}
+
+func (*fakePQ) SubmitPayloadAttestations(context.Context, []byte) error { return nil }
 
 func (f *fakePQ) SubmitAttestations(_ context.Context, body []byte) error {
 	f.submitted++

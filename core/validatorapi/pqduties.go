@@ -66,11 +66,16 @@ func newPQBeaconDuties(bn PQBeaconClient, keys []izar.XMSSPubKey) pqBeaconDuties
 // (scheduler.LeanXMSSAttesterDuties), so the VC is served the duties charon triggers.
 type AttesterDutiesView func(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.AttesterDuty], error)
 
-// NewPQSchedulerDuties returns a PQDutySource whose attester duties come from the scheduler's view, and whose
-// validators, proposer and PTC duties come from the beacon node like NewPQBeaconDuties.
-func NewPQSchedulerDuties(bn PQBeaconClient, keys []izar.XMSSPubKey, attester AttesterDutiesView) PQDutySource {
+// PTCDutiesView returns the cluster's leanXMSS PTC duties of an epoch from the scheduler's view
+// (scheduler.LeanXMSSPTCDuties): only keys with a PTC range have them.
+type PTCDutiesView func(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.PTCDuty], error)
+
+// NewPQSchedulerDuties returns a PQDutySource whose attester and PTC duties come from the scheduler's view, and whose
+// validators and proposer duties come from the beacon node like NewPQBeaconDuties. A nil ptc view serves no PTC duty.
+func NewPQSchedulerDuties(bn PQBeaconClient, keys []izar.XMSSPubKey, attester AttesterDutiesView, ptc PTCDutiesView) PQDutySource {
 	d := newPQBeaconDuties(bn, keys)
 	d.attester = attester
+	d.ptc = ptc
 
 	return d
 }
@@ -79,6 +84,7 @@ type pqBeaconDuties struct {
 	bn       PQBeaconClient
 	cluster  map[izar.XMSSPubKey]bool
 	attester AttesterDutiesView
+	ptc      PTCDutiesView
 }
 
 func (d pqBeaconDuties) Validators(ctx context.Context, stateID string, keys []izar.XMSSPubKey, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.Validator], error) {
@@ -158,6 +164,22 @@ func (d pqBeaconDuties) ProposerDuties(ctx context.Context, epoch eth2p0.Epoch) 
 }
 
 func (d pqBeaconDuties) PTCDuties(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) (*eth2api.Response[[]*apiv1izar.PTCDuty], error) {
+	if d.ptc != nil {
+		view, err := d.ptc(ctx, epoch)
+		if err != nil {
+			return nil, err
+		}
+
+		resp := &eth2api.Response[[]*apiv1izar.PTCDuty]{Metadata: view.Metadata}
+		for _, duty := range view.Data {
+			if slices.Contains(indices, duty.ValidatorIndex) {
+				resp.Data = append(resp.Data, duty)
+			}
+		}
+
+		return resp, nil
+	}
+
 	resp, err := d.bn.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: epoch, Indices: indices})
 	if err != nil {
 		return nil, err
@@ -428,8 +450,8 @@ func pqProposerDutiesV1() handlerFunc {
 	}
 }
 
-// pqPTCDuties returns the handler of POST /eth/v1/validator/duties/ptc/{epoch}: no PTC duty for a cluster validator,
-// as for proposals (decision Q3).
+// pqPTCDuties returns the handler of POST /eth/v1/validator/duties/ptc/{epoch}: the PTC duties of the cluster's
+// validators with a PTC range, as the duty source has them (the scheduler's view from the Izar fork).
 func pqPTCDuties(src PQDutySource) handlerFunc {
 	return func(ctx context.Context, params map[string]string, _ http.Header, _ url.Values, typ contentType, body []byte) (any, http.Header, error) {
 		epoch, indices, err := pqEpochAndIndices(params, typ, body)
@@ -442,7 +464,7 @@ func pqPTCDuties(src PQDutySource) handlerFunc {
 			return nil, nil, pqBNError(err)
 		}
 
-		resp, err := newPQDutiesResponse[*apiv1izar.PTCDuty](duties.Metadata, nil)
+		resp, err := newPQDutiesResponse(duties.Metadata, duties.Data)
 		if err != nil {
 			return nil, nil, err
 		}

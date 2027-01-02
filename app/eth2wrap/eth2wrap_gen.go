@@ -61,6 +61,7 @@ type Client interface {
 	eth2client.IzarAttestationsSubmitter
 	eth2client.IzarAttesterDutiesProvider
 	eth2client.IzarPTCDutiesProvider
+	eth2client.IzarPayloadAttestationMessagesSubmitter
 	eth2client.IzarProposerDutiesProvider
 	eth2client.IzarValidatorsProvider
 	eth2client.NodeIdentityProvider
@@ -1148,6 +1149,27 @@ func (m multi) SubmitIzarAttestations(ctx context.Context, opts *api.SubmitIzarA
 	return err
 }
 
+// SubmitIzarPayloadAttestationMessages submits Izar payload attestation messages.
+func (m multi) SubmitIzarPayloadAttestationMessages(ctx context.Context, opts *api.SubmitIzarPayloadAttestationMessagesOpts) error {
+	const label = "submit_izar_payload_attestation_messages"
+	defer latency(ctx, label, false)()
+	defer incRequest(label)
+
+	err := submit(ctx, m.clients, m.fallbacks,
+		func(ctx context.Context, args provideArgs) error {
+			return args.client.SubmitIzarPayloadAttestationMessages(ctx, opts)
+		},
+		m.selector,
+	)
+
+	if err != nil {
+		incError(label)
+		err = wrapError(ctx, err, label)
+	}
+
+	return err
+}
+
 func (m multi) PTCDuties(ctx context.Context, opts *api.PTCDutiesOpts) (*api.Response[[]*apiv1.PTCDuty], error) {
 	const label = "ptc_duties"
 	defer latency(ctx, label, false)()
@@ -1749,6 +1771,16 @@ func (l *lazy) SubmitIzarAttestations(ctx context.Context, opts *api.SubmitIzarA
 	}
 
 	return cl.SubmitIzarAttestations(ctx, opts)
+}
+
+// SubmitIzarPayloadAttestationMessages submits Izar payload attestation messages.
+func (l *lazy) SubmitIzarPayloadAttestationMessages(ctx context.Context, opts *api.SubmitIzarPayloadAttestationMessagesOpts) (err error) {
+	cl, err := l.getOrCreateClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	return cl.SubmitIzarPayloadAttestationMessages(ctx, opts)
 }
 
 func (l *lazy) PTCDuties(ctx context.Context, opts *api.PTCDutiesOpts) (res0 *api.Response[[]*apiv1.PTCDuty], err error) {

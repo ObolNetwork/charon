@@ -179,6 +179,30 @@ func (l Layout) AttestationLeaf(epoch uint64) (uint32, error) {
 	return l.epochLeaf(epoch)
 }
 
+// PTCLeaf returns the leaf of the PTC (payload timeliness committee) duty of epoch of a key that starts at startEpoch and
+// lives lifetime epochs: PTCBase + (epoch - startEpoch), one leaf per epoch of the key, as tlxmss's Layout::ptc_leaf.
+// A validator holds at most one PTC seat per epoch (Izar: a PTC draws from one slot's committee, and each attester is
+// in one committee per epoch), so the window never needs a second leaf in an epoch; a second seat is refused by the
+// caller, never signed at this leaf. It refuses an epoch before the start, one past the window, and a key without the
+// window (HasPTCWindow).
+func (Layout) PTCLeaf(epoch, startEpoch, lifetime uint64) (uint32, error) {
+	n := PTCWindowLeaves(lifetime)
+	if n == 0 {
+		return 0, errors.New("the key has no PTC window", z.U64("lifetime", lifetime))
+	}
+
+	if epoch < startEpoch {
+		return 0, errors.New("epoch is before the key's start epoch", z.U64("epoch", epoch), z.U64("start_epoch", startEpoch))
+	}
+
+	since := epoch - startEpoch
+	if since >= uint64(n) {
+		return 0, errors.New("epoch is past the PTC window of the key", z.U64("epoch", epoch), z.U64("start_epoch", startEpoch))
+	}
+
+	return PTCBase + uint32(since), nil
+}
+
 func (l Layout) epochLeaf(epoch uint64) (uint32, error) {
 	if epoch < l.AnchorEpoch {
 		return 0, errors.New("epoch is before the anchor epoch", z.U64("epoch", epoch), z.U64("anchor_epoch", l.AnchorEpoch))

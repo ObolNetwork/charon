@@ -32,6 +32,10 @@ type DutyCode uint8
 // DutyAttestation is the code of an attestation duty; the duty key is its slot.
 const DutyAttestation DutyCode = 1
 
+// DutyPayloadAttestation is the code of a payload attestation (PTC vote) duty, 6 in the flow spec's table; the duty key
+// is its slot.
+const DutyPayloadAttestation DutyCode = 6
+
 // The codes of the one-offs, signed outside the VC path at their fixed leaves (flow spec §4.0, §6.6). They have no QBFT
 // rounds: the round-1 context of a one-off is Round1Context(pubkey, code, leaf, 0). 8 is the EIP-8394 deposit proof of
 // possession at leaf 1 and 9 the EIP-8483 proof of possession at leaf 0, both provisional. Nothing signs 7.

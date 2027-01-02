@@ -440,6 +440,11 @@ func NewRouter(h Handler, builderEnabled bool, opts ...RouterOption) (*mux.Route
 				endpoints[i].Handler = pqProposerDuties(o.pqDuties)
 			case "ptc_duties":
 				endpoints[i].Handler = pqPTCDuties(o.pqDuties)
+			case "payload_attestation_data":
+				endpoints[i].Handler = pqPayloadAttestationData(o.pq, h)
+				endpoints[i].ResponseEncodings = []contentType{contentTypeJSON}
+			case "submit_payload_attestations":
+				endpoints[i].Handler = pqSubmitPayloadAttestations(o.pq)
 			// No sync committee, aggregate subscription or exit duty for a leanXMSS cluster (pqnoop.go).
 			case "sync_committee_duties":
 				endpoints[i].Handler = pqNoSyncDuties()

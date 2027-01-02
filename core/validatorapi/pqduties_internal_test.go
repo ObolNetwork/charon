@@ -252,8 +252,9 @@ func TestPQDutyRoutes(t *testing.T) {
 		require.JSONEq(t, `["1","2"]`, reqs()[before].body)
 	})
 
-	t.Run("proposer and ptc duties are empty", func(t *testing.T) {
-		// The source has cluster duties in both (0x04… proposes, 0x01… is in the PTC); the router serves none.
+	t.Run("proposer duties are empty, ptc duties served", func(t *testing.T) {
+		// The source has cluster duties in both (0x04… proposes, 0x01… is in the PTC); the router serves the PTC ones
+		// only: charon runs leanXMSS PTC votes, not proposals yet.
 		prop, err := src.ProposerDuties(t.Context(), 5)
 		require.NoError(t, err)
 		require.NotEmpty(t, prop.Data)
@@ -262,17 +263,21 @@ func TestPQDutyRoutes(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, ptc.Data)
 
-		for target, method := range map[string]string{
-			"/eth/v2/validator/duties/proposer/5": http.MethodGet,
-			"/eth/v1/validator/duties/ptc/5":      http.MethodPost,
-		} {
-			code, body := do(method, target, `["0","1","3"]`)
-			require.Equal(t, http.StatusOK, code, target)
-			require.JSONEq(t, `{"dependent_root":"0x7f00000000000000000000000000000000000000000000000000000000000000","execution_optimistic":false,"data":[]}`, string(body), target)
+		code, body := do(http.MethodGet, "/eth/v2/validator/duties/proposer/5", `["0","1","3"]`)
+		require.Equal(t, http.StatusOK, code)
+		require.JSONEq(t, `{"dependent_root":"0x7f00000000000000000000000000000000000000000000000000000000000000","execution_optimistic":false,"data":[]}`, string(body))
+
+		code, body = do(http.MethodPost, "/eth/v1/validator/duties/ptc/5", `["0","1","3"]`)
+		require.Equal(t, http.StatusOK, code)
+
+		var served struct {
+			Data []*apiv1izar.PTCDuty `json:"data"`
 		}
+		require.NoError(t, json.Unmarshal(body, &served))
+		require.Len(t, served.Data, len(ptc.Data))
 
 		// The v1 route is refused: Izar validator clients use v2.
-		code, _ := do(http.MethodGet, "/eth/v1/validator/duties/proposer/5", "")
+		code, _ = do(http.MethodGet, "/eth/v1/validator/duties/proposer/5", "")
 		require.Equal(t, http.StatusBadRequest, code)
 	})
 

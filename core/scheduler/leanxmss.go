@@ -33,10 +33,17 @@ type leanXMSS struct {
 	current atomic.Uint64
 	ticked  atomic.Bool
 
+	// ptcKeys are the cluster's keys that carry a PTC range (SetLeanXMSSPTCKeys): only they get PTC duties. A key
+	// without one (a mainnet-class key) skips its PTC seats, with no consensus instance for them.
+	ptcKeys map[izar.XMSSPubKey]bool
+
 	mu         sync.Mutex
 	duties     map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.AttesterDuty]
-	prefetched eth2p0.Epoch // The next epoch fetched ahead, once per epoch.
-	known      int          // The number of the cluster's validators the beacon node knew at the last resolution.
+	ptcDuties  map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.PTCDuty]
+	byKey      map[izar.XMSSPubKey]eth2p0.ValidatorIndex // The cluster's validator indices at the last resolution.
+	ptcSkipped eth2p0.Epoch                              // The last epoch whose PTC seats of keys without a range were logged.
+	prefetched eth2p0.Epoch                              // The next epoch fetched ahead, once per epoch.
+	known      int                                       // The number of the cluster's validators the beacon node knew at the last resolution.
 
 	// indexSubs receive the validator indices of the cluster's validators at each resolution.
 	indexSubs []func(map[core.PubKey]eth2p0.ValidatorIndex)
@@ -64,6 +71,12 @@ func (l *leanXMSS) forget(epoch eth2p0.Epoch) {
 		}
 	}
 
+	for e := range l.ptcDuties {
+		if e > epoch {
+			delete(l.ptcDuties, e)
+		}
+	}
+
 	l.prefetched = 0
 }
 
@@ -76,9 +89,22 @@ func (s *Scheduler) SetLeanXMSSKeys(keys []izar.XMSSPubKey) {
 	}
 
 	s.lean = &leanXMSS{
-		keys:    slices.Clone(keys),
-		cluster: cluster,
-		duties:  make(map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.AttesterDuty]),
+		keys:      slices.Clone(keys),
+		cluster:   cluster,
+		ptcKeys:   make(map[izar.XMSSPubKey]bool),
+		duties:    make(map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.AttesterDuty]),
+		ptcDuties: make(map[eth2p0.Epoch]*eth2api.Response[[]*apiv1izar.PTCDuty]),
+		byKey:     make(map[izar.XMSSPubKey]eth2p0.ValidatorIndex),
+	}
+}
+
+// SetLeanXMSSPTCKeys sets the cluster's leanXMSS keys that carry a PTC range: only their PTC seats become payload
+// attestation duties. Call it after SetLeanXMSSKeys, before Run; without it no key has PTC duties.
+func (s *Scheduler) SetLeanXMSSPTCKeys(keys []izar.XMSSPubKey) {
+	for _, k := range keys {
+		if s.lean.cluster[k] {
+			s.lean.ptcKeys[k] = true
+		}
 	}
 }
 
@@ -118,12 +144,20 @@ func (s *Scheduler) LeanXMSSAttesterDuties(ctx context.Context, epoch eth2p0.Epo
 
 	indices := make([]eth2p0.ValidatorIndex, 0, len(vals.Data))
 	byKey := make(map[core.PubKey]eth2p0.ValidatorIndex, len(vals.Data))
+	byXMSS := make(map[izar.XMSSPubKey]eth2p0.ValidatorIndex, len(vals.Data))
 
 	for index, v := range vals.Data {
 		if v != nil && v.Validator != nil && s.lean.cluster[v.Validator.PublicKey] {
 			indices = append(indices, index)
 			byKey[core.PubKeyFromXMSS(v.Validator.PublicKey)] = index
+			byXMSS[v.Validator.PublicKey] = index
 		}
+	}
+
+	if len(byXMSS) > 0 {
+		s.lean.mu.Lock()
+		s.lean.byKey = byXMSS
+		s.lean.mu.Unlock()
 	}
 
 	slices.Sort(indices)
@@ -166,6 +200,112 @@ func (s *Scheduler) LeanXMSSAttesterDuties(ctx context.Context, epoch eth2p0.Epo
 
 // publishLeanXMSSIndices gives the subscribers the validator indices the beacon node knows, and logs when the number of
 // known validators changes.
+// LeanXMSSPTCDuties returns the PTC duties of the cluster's leanXMSS keys with a PTC range in an epoch, from the
+// validator indices of the last attester duty resolution (LeanXMSSAttesterDuties resolves them first), cached like
+// attester duties once the epoch's committees are fixed. The validator API serves this view.
+func (s *Scheduler) LeanXMSSPTCDuties(ctx context.Context, epoch eth2p0.Epoch) (*eth2api.Response[[]*apiv1izar.PTCDuty], error) {
+	if s.lean == nil {
+		return nil, errors.New("no leanXMSS validators")
+	}
+
+	s.lean.mu.Lock()
+	cached, ok := s.lean.ptcDuties[epoch]
+
+	var indices []eth2p0.ValidatorIndex
+
+	for key, index := range s.lean.byKey {
+		if s.lean.ptcKeys[key] {
+			indices = append(indices, index)
+		}
+	}
+	s.lean.mu.Unlock()
+
+	if ok {
+		return cached, nil
+	}
+
+	resp := &eth2api.Response[[]*apiv1izar.PTCDuty]{Data: []*apiv1izar.PTCDuty{}, Metadata: map[string]any{}}
+	if len(indices) == 0 {
+		return resp, nil
+	}
+
+	slices.Sort(indices)
+
+	resp, err := s.eth2Cl.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: epoch, Indices: indices})
+	if err != nil {
+		return nil, errors.Wrap(err, "fetch leanXMSS PTC duties")
+	}
+
+	resp.Data = slices.DeleteFunc(slices.Clone(resp.Data), func(d *apiv1izar.PTCDuty) bool {
+		return d == nil || !s.lean.ptcKeys[d.PubKey]
+	})
+
+	if !s.lean.fixed(epoch) {
+		return resp, nil
+	}
+
+	s.lean.mu.Lock()
+	defer s.lean.mu.Unlock()
+
+	if cached, ok := s.lean.ptcDuties[epoch]; ok {
+		return cached, nil
+	}
+
+	s.lean.ptcDuties[epoch] = resp
+
+	for e := range s.lean.ptcDuties {
+		if e+trimEpochOffset < epoch {
+			delete(s.lean.ptcDuties, e)
+		}
+	}
+
+	return resp, nil
+}
+
+// resolveLeanXMSSPTCDuties sets the payload attestation duties of the cluster's keys with a PTC range for the epoch
+// of the slot. A key without one has none, logged once per epoch.
+func (s *Scheduler) resolveLeanXMSSPTCDuties(ctx context.Context, slot core.Slot) error {
+	epoch := eth2p0.Epoch(slot.Epoch())
+
+	s.lean.mu.Lock()
+	without := len(s.lean.cluster) - len(s.lean.ptcKeys)
+
+	logSkip := without > 0 && s.lean.ptcSkipped != epoch+1
+	if logSkip {
+		s.lean.ptcSkipped = epoch + 1 // +1: epoch 0 logs too.
+	}
+	s.lean.mu.Unlock()
+
+	if logSkip {
+		log.Info(ctx, "leanXMSS keys without a PTC range skip their PTC seats", z.Int("keys", without), z.U64("epoch", uint64(epoch)))
+		ptcSkipped.Add(float64(without))
+	}
+
+	resp, err := s.LeanXMSSPTCDuties(ctx, epoch)
+	if err != nil {
+		return err
+	}
+
+	var resolved []string
+
+	for _, d := range resp.Data {
+		if d.Slot < eth2p0.Slot(slot.Slot) {
+			continue // Skip duties of earlier slots in the first epoch.
+		}
+
+		def := core.NewPTCDefinition(&eth2v1.PTCDuty{PubKey: d.PubKey.Padded(), Slot: d.Slot, ValidatorIndex: d.ValidatorIndex})
+
+		pubkey := core.PubKeyFromXMSS(d.PubKey)
+		if s.setDutyDefinition(core.NewPayloadAttestationDuty(uint64(d.Slot)), slot.Epoch(), pubkey, def) {
+			resolved = append(resolved, pubkey.String())
+		}
+	}
+
+	logResolvedDuties(ctx, "Resolved leanXMSS PTC duties", slot.Epoch(), resolved)
+
+	return nil
+}
+
 func (s *Scheduler) publishLeanXMSSIndices(ctx context.Context, byKey map[core.PubKey]eth2p0.ValidatorIndex) {
 	if len(byKey) == 0 {
 		return // A lagging head: keep the indices known so far.
@@ -220,7 +360,7 @@ func (s *Scheduler) resolveLeanXMSSDuties(ctx context.Context, slot core.Slot) e
 
 	logResolvedDuties(ctx, "Resolved leanXMSS attester duties", slot.Epoch(), resolved)
 
-	return nil
+	return s.resolveLeanXMSSPTCDuties(ctx, slot)
 }
 
 // prefetchLeanXMSS fetches the next epoch's attester duties during the slot's epoch, once its attesting set is

@@ -18,6 +18,8 @@ import (
 
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
+	eth2spec "github.com/attestantio/go-eth2-client/spec"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
@@ -125,8 +127,36 @@ func TestIzarHTTP(t *testing.T) {
 
 	ptc, err := bmock.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: eth2p0.Epoch(current), Indices: []eth2p0.ValidatorIndex{10, 11, 12, 13}})
 	require.NoError(t, err)
-	require.Len(t, ptc.Data, 2*izarSlotsPerEpoch)
+	require.NotEmpty(t, ptc.Data)
 	require.Equal(t, dependent, dependentRoot(t, ptc.Metadata))
+
+	// The PTC draws from each slot's attesters, as Izar: a validator holds at most one seat per epoch, in the slot it
+	// attests in.
+	seats := make(map[eth2p0.ValidatorIndex]bool)
+
+	attesters, err := bmock.IzarAttesterDuties(ctx, &eth2api.AttesterDutiesOpts{Epoch: eth2p0.Epoch(current), Indices: []eth2p0.ValidatorIndex{10, 11, 12, 13}})
+	require.NoError(t, err)
+
+	attests := make(map[eth2p0.ValidatorIndex]eth2p0.Slot)
+	for _, d := range attesters.Data {
+		attests[d.ValidatorIndex] = d.Slot
+	}
+
+	for _, d := range ptc.Data {
+		require.False(t, seats[d.ValidatorIndex], "two PTC seats for validator %d in an epoch", d.ValidatorIndex)
+		seats[d.ValidatorIndex] = true
+		require.Equal(t, attests[d.ValidatorIndex], d.Slot, "PTC seat outside the validator's attestation slot")
+	}
+
+	msg := &izar.PayloadAttestationMessage{ValidatorIndex: 12, Data: &gloas.PayloadAttestationData{Slot: 17}, Signature: izar.XMSSSignature{4}}
+	require.NoError(t, bmock.SubmitIzarPayloadAttestationMessages(ctx, &eth2api.SubmitIzarPayloadAttestationMessagesOpts{Messages: []*izar.PayloadAttestationMessage{msg}}))
+	require.Len(t, bmock.IzarPayloadAttestations(), 1)
+	require.Equal(t, "izar", bmock.IzarPayloadAttestations()[0].ConsensusVersion)
+
+	pad, err := bmock.PayloadAttestationData(ctx, &eth2api.PayloadAttestationDataOpts{Slot: 17})
+	require.NoError(t, err)
+	require.Equal(t, eth2spec.DataVersionIzar, pad.Data.Version)
+	require.EqualValues(t, 17, pad.Data.Gloas.Slot)
 
 	data := &eth2p0.AttestationData{Slot: 17, BeaconBlockRoot: eth2p0.Root{1}, Source: &eth2p0.Checkpoint{}, Target: &eth2p0.Checkpoint{Epoch: 2}}
 	att := &izar.SingleAttestation{AttesterIndex: 12, Data: data, Signature: izar.XMSSSignature{1, 2, 3}}

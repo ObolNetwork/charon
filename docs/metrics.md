@@ -103,6 +103,7 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_scheduler_current_epoch` | Gauge | The current epoch |  |
 | `core_scheduler_current_slot` | Gauge | The current slot |  |
 | `core_scheduler_duty_total` | Counter | The total count of duties scheduled by type | `duty` |
+| `core_scheduler_leanxmss_ptc_skipped_total` | Counter | The count of leanXMSS keys without a PTC range, once per epoch: they skip their PTC seats (reason no_ptc_range) |  |
 | `core_scheduler_skipped_slots_total` | Counter | Total number times slots were skipped |  |
 | `core_scheduler_submit_registration_errors_total` | Counter | The total count of failed submit registration requests |  |
 | `core_scheduler_submit_registration_total` | Counter | The total number of submit registration requests |  |

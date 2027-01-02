@@ -66,19 +66,19 @@ func TestRhoFromCommitsOutsideCertificate(t *testing.T) {
 	c.Decided(ctx, duty, hash, value, 1, certificate)
 
 	c.mu.Lock()
-	require.Nil(t, c.slots[slot].selections[testPubkey].Rho, "the certificate's only complete quorum holds the bad operator")
+	require.Nil(t, c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey].Rho, "the certificate's only complete quorum holds the bad operator")
 	c.mu.Unlock()
 
 	// COMMITs of another value or round, and a second COMMIT of operator 3 in round 1, don't count.
 	c.ObserveCommit(ctx, duty, 3, 1, [32]byte{2}, commitEntries(shares[3]))
 	c.ObserveCommit(ctx, duty, 3, 1, hash, commitEntries(shares[3]))
 	c.mu.Lock()
-	require.Nil(t, c.slots[slot].selections[testPubkey].Rho, "operator 3's first round-1 COMMIT was for another value")
+	require.Nil(t, c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey].Rho, "operator 3's first round-1 COMMIT was for another value")
 	c.mu.Unlock()
 
 	c.ObserveCommit(ctx, duty, 3, 2, hash, commitEntries(shares[3]))
 	c.mu.Lock()
-	require.Nil(t, c.slots[slot].selections[testPubkey].Rho, "a COMMIT of another round")
+	require.Nil(t, c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey].Rho, "a COMMIT of another round")
 	c.mu.Unlock()
 
 	// A fresh node sees operator 3's COMMIT of the decided round and value after its decision.
@@ -87,7 +87,7 @@ func TestRhoFromCommitsOutsideCertificate(t *testing.T) {
 	c.Decided(ctx, duty, hash, value, 1, certificate)
 	c.ObserveCommit(ctx, duty, 3, 1, hash, commitEntries(shares[3]))
 
-	sels, err := c.Selections(ctx, slot)
+	sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Len(t, sels, 1)
 	require.NotNil(t, sels[0].Rho)
@@ -103,7 +103,7 @@ func TestRhoFromCommitsOutsideCertificate(t *testing.T) {
 	c.Decided(ctx, duty, hash, value, 1, certificate)
 
 	c.mu.Lock()
-	sel := c.slots[slot].selections[testPubkey]
+	sel := c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey]
 	c.mu.Unlock()
 	require.NotNil(t, sel.Rho)
 	require.Equal(t, rho, *sel.Rho)
@@ -133,12 +133,12 @@ func TestRhoNoValidQuorum(t *testing.T) {
 	c.ObserveCommit(ctx, duty, 3, 1, hash, commitEntries(corrupt(shares[3], 1)))
 
 	c.mu.Lock()
-	sel := c.slots[slot].selections[testPubkey]
+	sel := c.slots[instKey{typ: core.DutyAttester, slot: slot}].selections[testPubkey]
 	c.mu.Unlock()
 	require.Nil(t, sel.Rho, "no complete quorum combines")
 	require.InDelta(t, before, rejectedCount(0)+rejectedCount(3), 0)
 
-	sels, err := c.Selections(ctx, slot)
+	sels, err := c.Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Empty(t, sels, "no selection after RhoWait: the duty is missed")
 }

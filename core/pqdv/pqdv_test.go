@@ -1424,7 +1424,7 @@ func (tc *testCluster) requireSharesOnlyOnCommits(t *testing.T, round int64) {
 func (tc *testCluster) selection(t *testing.T, n *node, slot uint64) pqdv.Selection {
 	t.Helper()
 
-	sels, err := n.comp.Selections(t.Context(), slot)
+	sels, err := n.comp.Selections(t.Context(), core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Len(t, sels, 1)
 	require.NotNil(t, sels[0].Rho)
@@ -1530,7 +1530,7 @@ func TestAttesterByzantineCommitShare(t *testing.T) {
 	require.NotZero(t, signed.Signature)
 
 	// The victim has no rho and no selection.
-	sels, err := tc.nodes[victim].comp.Selections(ctx, slot)
+	sels, err := tc.nodes[victim].comp.Selections(ctx, core.NewAttesterDuty(slot))
 	require.NoError(t, err)
 	require.Empty(t, sels)
 

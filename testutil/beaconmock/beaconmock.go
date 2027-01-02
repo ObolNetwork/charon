@@ -35,6 +35,7 @@ import (
 	eth2spec "github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/altair"
 	"github.com/attestantio/go-eth2-client/spec/electra"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/jonboulle/clockwork"
 
@@ -89,6 +90,16 @@ func New(ctx context.Context, opts ...Option) (Mock, error) {
 		temp.izar.setAttestationData(func(ctx context.Context, slot eth2p0.Slot, index eth2p0.CommitteeIndex) (*eth2p0.AttestationData, error) {
 			return attData(ctx, slot, index)
 		})
+
+		// PTC data as an Izar beacon node answers it: the slot's block root, under the Izar version.
+		mock.PayloadAttestationDataFunc = func(_ context.Context, slot eth2p0.Slot) (*eth2spec.VersionedPayloadAttestationData, error) {
+			return &eth2spec.VersionedPayloadAttestationData{
+				Version: eth2spec.DataVersionIzar,
+				Gloas: &gloas.PayloadAttestationData{
+					BeaconBlockRoot: izarBlockRoot(uint64(slot)), Slot: slot, PayloadPresent: true, BlobDataAvailable: true,
+				},
+			}, nil
+		}
 	}
 
 	if err := headProducer.Start(httpMock); err != nil {

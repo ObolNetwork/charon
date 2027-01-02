@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -56,6 +57,11 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 		z.U64("key_anchor_epoch", anchor), z.Bool("known_network", known))
 
 	layout, err := dvlayout.New(lock.Validators[0].Layout, dvlayout.RoleCore, anchor)
+	if err != nil {
+		return nil, err
+	}
+
+	startEpoch, err := keyStartEpoch(def, layout)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +124,16 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 
 			return signing.GetDataRoot(ctx, eth2Cl, signing.DomainBeaconAttester, data.Target.Epoch, root)
 		},
+		PTCSigningRoot: func(ctx context.Context, data gloas.PayloadAttestationData) ([32]byte, error) {
+			root, err := data.HashTreeRoot()
+			if err != nil {
+				return [32]byte{}, errors.Wrap(err, "hash payload attestation data")
+			}
+
+			return signing.GetDataRoot(ctx, eth2Cl, signing.DomainPTCAttester, eth2p0.Epoch(uint64(data.Slot)/slotsPerEpoch), root)
+		},
+		StartEpoch:     startEpoch,
+		LifetimeEpochs: def.LifetimeEpochs,
 		Verify:   pqdv.Verify,
 		Deadline: pqdv.DeadlineFunc(genesis, slotDuration),
 		EarliestStart: pqdv.EarliestStartFunc(genesis, slotDuration, slotOffset, func(d core.Duty) time.Duration {
@@ -193,8 +209,12 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 
 	n.Component.Subscribe(func(ctx context.Context, s pqdv.Signed) {
 		set := core.SignedDataSet{s.PubKey: s.IzarAttestation()}
+		if s.Duty.Type == core.DutyPayloadAttestation {
+			set = core.SignedDataSet{s.PubKey: s.IzarPayloadAttestation()}
+		}
+
 		if err := broadcaster.Broadcast(ctx, s.Duty, set); err != nil {
-			log.Warn(ctx, "Failed to submit leanXMSS attestation", err, z.Any("duty", s.Duty), z.Any("pubkey", s.PubKey))
+			log.Warn(ctx, "Failed to submit leanXMSS signed duty", err, z.Any("duty", s.Duty), z.Any("pubkey", s.PubKey))
 		}
 	})
 
@@ -206,6 +226,7 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	}
 
 	vapi.RegisterAwaitAttestation(db.AwaitAttestation)
+	vapi.RegisterAwaitPayloadAttestationData(db.AwaitPayloadAttestationData)
 
 	n.Scheduler, err = scheduler.New(ctx, nil, eth2Cl, forks, false)
 	if err != nil {
@@ -213,9 +234,10 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	}
 
 	n.Scheduler.SetLeanXMSSKeys(xmssKeys)
+	n.Scheduler.SetLeanXMSSPTCKeys(ptcKeys(keys))
 	n.Scheduler.SubscribeLeanXMSSIndices(n.Component.SetIndices)
 
-	duties := validatorapi.NewPQSchedulerDuties(eth2Cl, xmssKeys, n.Scheduler.LeanXMSSAttesterDuties)
+	duties := validatorapi.NewPQSchedulerDuties(eth2Cl, xmssKeys, n.Scheduler.LeanXMSSAttesterDuties, n.Scheduler.LeanXMSSPTCDuties)
 
 	n.Router, err = validatorapi.NewRouter(vapi, false, validatorapi.WithPQ(n.Component, duties))
 	if err != nil {
@@ -242,6 +264,37 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	})
 
 	return n, nil
+}
+
+// keyStartEpoch returns the keys' first epoch, the same for every key of the lock: the epoch of the first leaf of the
+// attestation window of the definition's key plan (pq.KeyPlan), which the PTC window counts from.
+func keyStartEpoch(def cluster.Definition, layout dvlayout.Layout) (uint64, error) {
+	_, ranges, err := pq.KeyPlan(def)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, r := range ranges {
+		if r.First >= dvlayout.AttestationBase && r.First < dvlayout.RareBase {
+			return layout.AnchorEpoch + uint64(r.First-dvlayout.AttestationBase), nil
+		}
+	}
+
+	return 0, errors.New("key plan without an attestation window")
+}
+
+// ptcKeys returns the keys that carry a PTC range: only their PTC seats become duties. A key without one (no PTC
+// window in its plan) skips its seats.
+func ptcKeys(keys map[core.PubKey]pqdv.ValidatorKey) []izar.XMSSPubKey {
+	var resp []izar.XMSSPubKey
+
+	for _, k := range keys {
+		if dvlayout.Contains(k.Key.Ranges(), dvlayout.PTCBase) {
+			resp = append(resp, izar.XMSSPubKey(k.Key.PublicKey()))
+		}
+	}
+
+	return resp
 }
 
 // openKeys opens each lock validator's combiner from its public cache.

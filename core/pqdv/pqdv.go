@@ -138,6 +138,7 @@ const (
 	codeUnknownDuty   = "UNKNOWN_DUTY"
 	codeLeafMismatch  = "LEAF_MISMATCH"
 	codeLeafRange     = "LEAF_OUT_OF_RANGE"
+	codeNoPTCRange    = "NO_PTC_RANGE"
 	codeLeafBound     = "LEAF_BOUND_ELSEWHERE"
 	codeBadShares     = "BAD_SHARES"
 	codeDuplicate     = "DUPLICATE"
@@ -146,7 +147,20 @@ const (
 	codeNoSelection   = "NO_SELECTION"
 	codeRootMismatch  = "ROOT_MISMATCH"
 	dutyAttestationJS = "ATTESTATION"
+	dutyPTCJS         = "PAYLOAD_ATTESTATION"
 )
+
+// dutyFromJS returns the duty type of a selections entry's duty name.
+func dutyFromJS(name string) (core.DutyType, bool) {
+	switch name {
+	case dutyAttestationJS:
+		return core.DutyAttester, true
+	case dutyPTCJS:
+		return core.DutyPayloadAttestation, true
+	default:
+		return core.DutyUnknown, false
+	}
+}
 
 // K per duty: the VC posts round-1 shares for QBFT rounds 1..K, which ride on COMMITs. A COMMIT of a round above K
 // carries no shares, so a decision above K has no rho and the duty is missed. K trades share bytes against the rounds

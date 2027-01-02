@@ -386,3 +386,22 @@ func withBuilderURL(p core.VersionedProposal) core.VersionedProposal {
 
 	return p
 }
+
+// TestPQPartialProto: a PQ partial of an attester or a payload attestation (PTC) duty round-trips through parsigex's
+// proto as a PQPartial, not as the duty's BLS signed data.
+func TestPQPartialProto(t *testing.T) {
+	sig := make([]byte, core.PQPartialSize)
+	copy(sig, core.PQPartialMarker())
+	sig[100] = 7
+
+	for _, typ := range []core.DutyType{core.DutyAttester, core.DutyPayloadAttestation} {
+		in := core.ParSignedData{SignedData: core.PQPartial{Root: [32]byte{1}, Partial: sig}, ShareIdx: 2}
+
+		pb, err := core.ParSignedDataToProto(in)
+		require.NoError(t, err)
+
+		out, err := core.ParSignedDataFromProto(typ, pb)
+		require.NoError(t, err, typ)
+		require.Equal(t, in, out, typ)
+	}
+}

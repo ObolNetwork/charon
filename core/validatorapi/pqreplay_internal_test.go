@@ -171,15 +171,15 @@ func TestPQSilverReplay(t *testing.T) {
 		}
 	}
 
-	// 6, 7. Proposer (v2) and PTC duties: none for cluster validators (decision Q3), with the dependent root.
-	for _, c := range []struct{ method, path, body string }{
-		{http.MethodGet, "/eth/v2/validator/duties/proposer/" + strconv.FormatUint(current, 10), ""},
-		{http.MethodPost, "/eth/v1/validator/duties/ptc/" + strconv.FormatUint(current, 10), `["10","11","12"]`},
-	} {
-		resp, body := call(c.method, c.path, c.body, false)
-		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-		require.Empty(t, silverEntries(t, body, "dependent_root", nil), c.path)
-	}
+	// 6. Proposer (v2) duties: none for cluster validators (decision Q3), with the dependent root.
+	resp6, body6 := call(http.MethodGet, "/eth/v2/validator/duties/proposer/"+strconv.FormatUint(current, 10), "", false)
+	require.Equal(t, http.StatusOK, resp6.StatusCode, string(body6))
+	require.Empty(t, silverEntries(t, body6, "dependent_root", nil))
+
+	// 7. PTC duties: the cluster validators' seats, with the dependent root; charon runs leanXMSS PTC votes.
+	resp7, body7 := call(http.MethodPost, "/eth/v1/validator/duties/ptc/"+strconv.FormatUint(current, 10), `["10","11","12"]`, false)
+	require.Equal(t, http.StatusOK, resp7.StatusCode, string(body7))
+	require.NotNil(t, silverEntries(t, body7, "dependent_root", nil))
 
 	// 8. Attestation data of the current slot, with its Eth-DV-Selections header.
 	slot := uint64(time.Since(genesis) / time.Second)

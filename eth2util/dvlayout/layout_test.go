@@ -210,3 +210,30 @@ func TestPTCWindow(t *testing.T) {
 	// A key longer than a class region has no window, and keeps proposer and preferences.
 	require.Len(t, dvlayout.ClassRanges(dvlayout.MainnetLifetimeEpochs), 2)
 }
+
+func TestPTCLeaf(t *testing.T) {
+	l, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
+	require.NoError(t, err)
+
+	const start, lifetime = 100, dvlayout.DevnetLifetimeEpochs
+
+	leaf, err := l.PTCLeaf(start, start, lifetime)
+	require.NoError(t, err)
+	require.Equal(t, dvlayout.PTCBase, leaf)
+
+	leaf, err = l.PTCLeaf(start+7, start, lifetime)
+	require.NoError(t, err)
+	require.Equal(t, dvlayout.PTCBase+7, leaf)
+
+	// The last epoch of the window is the key's last leaf of its PTC range.
+	leaf, err = l.PTCLeaf(start+lifetime-1, start, lifetime)
+	require.NoError(t, err)
+	require.True(t, dvlayout.Contains(dvlayout.ClassRanges(lifetime), leaf))
+
+	_, err = l.PTCLeaf(start-1, start, lifetime)
+	require.ErrorContains(t, err, "before the key's start")
+	_, err = l.PTCLeaf(start+lifetime, start, lifetime)
+	require.ErrorContains(t, err, "past the PTC window")
+	_, err = l.PTCLeaf(start, start, dvlayout.MainnetLifetimeEpochs)
+	require.ErrorContains(t, err, "no PTC window")
+}

@@ -1475,6 +1475,24 @@ func (_m *Client) SubmitIzarAttestations(ctx context.Context, opts *api.SubmitIz
 	return r0
 }
 
+// SubmitIzarPayloadAttestationMessages provides a mock function with given fields: ctx, opts
+func (_m *Client) SubmitIzarPayloadAttestationMessages(ctx context.Context, opts *api.SubmitIzarPayloadAttestationMessagesOpts) error {
+	ret := _m.Called(ctx, opts)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SubmitIzarPayloadAttestationMessages")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, *api.SubmitIzarPayloadAttestationMessagesOpts) error); ok {
+		r0 = rf(ctx, opts)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // SubmitPayloadAttestationMessages provides a mock function with given fields: ctx, opts
 func (_m *Client) SubmitPayloadAttestationMessages(ctx context.Context, opts *api.SubmitPayloadAttestationMessagesOpts) error {
 	ret := _m.Called(ctx, opts)

@@ -26,6 +26,7 @@ import (
 	eth2api "github.com/attestantio/go-eth2-client/api"
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
 	eth2http "github.com/attestantio/go-eth2-client/http"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
 	k1 "github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -150,6 +151,7 @@ func TestPQDVReadiness(t *testing.T) {
 	h.sleepUntil(t, h.slotStart(lastSlot+1).Add(h.slotDuration))
 
 	h.report(t, firstEpoch*pqSlotsPerEpoch, lastSlot, restarting, restartSlot, offline)
+	h.ptcReport(t, firstEpoch*pqSlotsPerEpoch, lastSlot, offline, lastSlot/pqSlotsPerEpoch)
 
 	if h.silver != nil && h.silver.dvtees != nil {
 		h.silver.dvtees.report(t)
@@ -268,7 +270,12 @@ func startPQCluster(t *testing.T, h *pqHarness) {
 
 // pqLeader is the QBFT leader of a round of the attester duty of a slot (core/consensus/qbft).
 func pqLeader(slot uint64, round int64) int {
-	return int((int64(slot) + int64(core.DutyAttester) + round) % pqOperators)
+	return pqDutyLeader(core.DutyAttester, slot, round)
+}
+
+// pqDutyLeader returns the QBFT leader of a round of a duty's instance: (slot + duty type + round) mod n.
+func pqDutyLeader(typ core.DutyType, slot uint64, round int64) int {
+	return int((int64(slot) + int64(typ) + round) % pqOperators)
 }
 
 // pqKeyFiles are the PQ key files of one operator and validator, and the validator of the lock.
@@ -432,9 +439,15 @@ type pqHarness struct {
 	rounds    map[[2]uint64]int64             // (node, slot) → decided round.
 	combined  map[pqDutyKey]map[int]pqCombine // Per node.
 	vcReports []validatormock.PQReport
-	vcPosts   []validatormock.PQPost
-	instances []*pbv1.SniffedConsensusInstance
-	downs     map[int][]pqWindow // When each node was down.
+	// ptcCombined, ptcReports and ptcDuties are the PTC votes' combined signatures per node, the VCs' PTC reports and
+	// the PTC duties the VCs were served.
+	ptcCombined map[pqDutyKey]map[int]pqCombine
+	ptcReports  []validatormock.PQReport
+	ptcDuties   map[pqDutyKey]bool
+	ptcDecided  map[[2]uint64]time.Time // (node, slot) → PTC decision time.
+	vcPosts     []validatormock.PQPost
+	instances   []*pbv1.SniffedConsensusInstance
+	downs       map[int][]pqWindow // When each node was down.
 }
 
 type pqDutyKey struct {
@@ -493,6 +506,9 @@ func newPQHarness(t *testing.T, ctx context.Context, bmock beaconmock.Mock, lock
 		decided:       make(map[[2]uint64]time.Time),
 		rounds:        make(map[[2]uint64]int64),
 		combined:      make(map[pqDutyKey]map[int]pqCombine),
+		ptcCombined:   make(map[pqDutyKey]map[int]pqCombine),
+		ptcDuties:     make(map[pqDutyKey]bool),
+		ptcDecided:    make(map[[2]uint64]time.Time),
 		downs:         make(map[int][]pqWindow),
 		peerMap:       make(map[peer.ID]cluster.NodeIdx),
 	}
@@ -605,6 +621,49 @@ func (h *pqHarness) firstDutySlot(t *testing.T, slot uint64) uint64 {
 
 func (h *pqHarness) validator(idx eth2p0.ValidatorIndex) pqValidator {
 	return h.vals[int(idx)-pqFirstIndex]
+}
+
+// ptcSigningRoot returns the signing root of payload attestation data (DOMAIN_PTC_ATTESTER).
+func (h *pqHarness) ptcSigningRoot(ctx context.Context, data gloas.PayloadAttestationData) ([32]byte, error) {
+	root, err := data.HashTreeRoot()
+	if err != nil {
+		return [32]byte{}, err
+	}
+
+	return signing.GetDataRoot(ctx, h.bmock, signing.DomainPTCAttester, eth2p0.Epoch(uint64(data.Slot)/pqSlotsPerEpoch), root)
+}
+
+// ptcDeadline is the PTC vote's deadline of a slot.
+func (h *pqHarness) ptcDeadline(slot uint64) time.Time {
+	return pqdv.DeadlineFunc(h.genesis, h.slotDuration)(core.NewPayloadAttestationDuty(slot))
+}
+
+// v2Lock returns the nodes' v2 lock, written by the key ceremony next to the caches.
+func (h *pqHarness) v2Lock(t *testing.T) pq.Lock {
+	t.Helper()
+
+	lock, err := pq.ReadLock(filepath.Join(filepath.Dir(filepath.Dir(h.vals[0].files[0].cache)), "cluster-lock.json"))
+	require.NoError(t, err)
+
+	return lock
+}
+
+// keyStart returns the keys' first epoch, from the lock's key plan (the attestation window's first leaf).
+func (h *pqHarness) keyStart(t *testing.T) uint64 {
+	t.Helper()
+
+	_, ranges, err := pq.KeyPlan(h.v2Lock(t).Definition)
+	require.NoError(t, err)
+
+	for _, r := range ranges {
+		if r.First >= dvlayout.AttestationBase && r.First < dvlayout.RareBase {
+			return h.layout.AnchorEpoch + uint64(r.First-dvlayout.AttestationBase)
+		}
+	}
+
+	t.Fatal("no attestation window")
+
+	return 0
 }
 
 func (h *pqHarness) signingRoot(ctx context.Context, data eth2p0.AttestationData) ([32]byte, error) {
@@ -806,6 +865,11 @@ func (h *pqHarness) start(t *testing.T, i int) {
 		h.evMu.Lock()
 		defer h.evMu.Unlock()
 
+		if duty.Type == core.DutyPayloadAttestation {
+			h.ptcDecided[[2]uint64{uint64(i), duty.Slot}] = time.Now()
+			return nil
+		}
+
 		h.decided[[2]uint64{uint64(i), duty.Slot}] = time.Now()
 
 		return nil
@@ -927,6 +991,8 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 		xmssOf[idx] = r.Validator.PublicKey
 	}
 
+	keyStart := h.keyStart(t)
+
 	var keys []validatormock.PQKey
 
 	for _, v := range h.vals {
@@ -996,8 +1062,48 @@ func (h *pqHarness) startVC(t *testing.T, i int) {
 				h.evMu.Lock()
 				defer h.evMu.Unlock()
 
+				if r.PTC {
+					h.ptcReports = append(h.ptcReports, r)
+					return
+				}
+
 				h.vcReports = append(h.vcReports, r)
 			},
+			PTCDuties: func(ctx context.Context, epoch eth2p0.Epoch, indices []eth2p0.ValidatorIndex) ([]*eth2v1.PTCDuty, error) {
+				cl, err := charon()
+				if err != nil {
+					return nil, err
+				}
+
+				resp, err := cl.IzarPTCDuties(ctx, &eth2api.PTCDutiesOpts{Epoch: epoch, Indices: indices})
+				if err != nil {
+					return nil, err
+				}
+
+				duties := make([]*eth2v1.PTCDuty, 0, len(resp.Data))
+				for _, d := range resp.Data {
+					if key, ok := xmssOf[d.ValidatorIndex]; !ok || key != d.PubKey {
+						return nil, errors.New("ptc duty for an unknown key or index", z.U64("validator_index", uint64(d.ValidatorIndex)))
+					}
+
+					duties = append(duties, &eth2v1.PTCDuty{Slot: d.Slot, ValidatorIndex: d.ValidatorIndex})
+				}
+
+				h.evMu.Lock()
+				for _, d := range duties {
+					h.ptcDuties[pqDutyKey{slot: uint64(d.Slot), validator: d.ValidatorIndex}] = true
+				}
+				h.evMu.Unlock()
+
+				return duties, nil
+			},
+			PTCSigningRoot: h.ptcSigningRoot,
+			PTCAskOffset: func(slot uint64) time.Duration {
+				return h.slotOffset(core.Duty{Slot: slot, Type: core.DutyExecutionPayloadEnvelope})
+			},
+			PTCDeadline:    h.ptcDeadline,
+			StartEpoch:     keyStart,
+			LifetimeEpochs: h.v2Lock(t).Definition.LifetimeEpochs,
 			Post: func(p validatormock.PQPost) {
 				h.evMu.Lock()
 				defer h.evMu.Unlock()
@@ -1031,11 +1137,17 @@ func (h *pqHarness) onCombined(i int, s pqdv.Signed) {
 	}
 
 	k := pqDutyKey{slot: s.Duty.Slot, validator: idx}
-	if h.combined[k] == nil {
-		h.combined[k] = make(map[int]pqCombine)
+
+	combined := h.combined
+	if s.Duty.Type == core.DutyPayloadAttestation {
+		combined = h.ptcCombined
 	}
 
-	h.combined[k][i] = pqCombine{at: now, leaf: s.Leaf, root: s.Root, sig: s.Signature}
+	if combined[k] == nil {
+		combined[k] = make(map[int]pqCombine)
+	}
+
+	combined[k][i] = pqCombine{at: now, leaf: s.Leaf, root: s.Root, sig: s.Signature}
 }
 
 // upThrough returns true if node i was up from the slot's start until its deadline.
@@ -1217,21 +1329,24 @@ func (h *pqHarness) report(t *testing.T, first, last uint64, restarting int, res
 			continue
 		}
 
-		var slot uint64
+		var (
+			slot uint64
+			typ  int32
+		)
 
 		var fromRestarting int
 
 		for _, m := range inst.GetMsgs() {
 			msg := m.GetMsg().GetMsg()
-			slot = msg.GetDuty().GetSlot()
+			slot, typ = msg.GetDuty().GetSlot(), msg.GetDuty().GetType()
 
 			if msg.GetPeerIdx() == int64(restarting) {
 				fromRestarting++
 			}
 		}
 
-		if slot != restartSlot {
-			continue
+		if slot != restartSlot || typ != int32(core.DutyAttester) {
+			continue // The slot's PTC instance is checked in ptcReport.
 		}
 
 		peerInstances++
@@ -1327,6 +1442,136 @@ func (h *pqHarness) slotReports(slot uint64, idx eth2p0.ValidatorIndex) []string
 }
 
 // pqKickStats returns p50/p95/max of latencies from the attestation kickoff, a negative one as "X before kickoff".
+// ptcReport asserts the PTC votes of the slots first..last: every PTC duty the VCs were served combines at some node
+// before the PTC deadline, verifies, opens one root per (validator, leaf) cluster-wide, and reaches the beacon node.
+// Keyless or embedded silver-vc nodes sign no PTC votes, so a run with more than pqOperators-pqThreshold of them
+// can't combine any: it is skipped.
+func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, offlineEpoch uint64) {
+	t.Helper()
+
+	if h.silver != nil && h.silver.nodes > pqOperators-pqThreshold {
+		t.Logf("PTC votes not checked: %d silver-vc nodes sign none", h.silver.nodes)
+		return
+	}
+
+	submitted := h.bmock.IzarPayloadAttestations()
+
+	h.evMu.Lock()
+	defer h.evMu.Unlock()
+
+	var (
+		expected int
+		afterDue []time.Duration // From the trigger, the payload due time.
+		intoSlot []time.Duration
+		roots    = make(map[[2]uint64]map[[32]byte]bool)
+		dutyKeys []pqDutyKey
+	)
+
+	for k := range h.ptcDuties {
+		if k.slot >= first && k.slot <= last {
+			dutyKeys = append(dutyKeys, k)
+		}
+	}
+
+	sort.Slice(dutyKeys, func(i, j int) bool {
+		if dutyKeys[i].slot != dutyKeys[j].slot {
+			return dutyKeys[i].slot < dutyKeys[j].slot
+		}
+
+		return dutyKeys[i].validator < dutyKeys[j].validator
+	})
+
+	var offlineLed int
+
+	for _, k := range dutyKeys {
+		// K = 1 for PTC votes (design log 48): an instance whose round-1 leader is down decides in round 2, past the
+		// PTC deadline, so its votes are missed; a liveness cost only, checked to have released nothing.
+		if k.slot/pqSlotsPerEpoch == offlineEpoch && pqDutyLeader(core.DutyPayloadAttestation, k.slot, 1) == offline {
+			offlineLed++
+
+			require.Empty(t, h.ptcCombined[k], "PTC vote of slot %d led by the offline node combined", k.slot)
+
+			continue
+		}
+
+		expected++
+
+		v := h.validator(k.validator)
+		start := h.slotStart(k.slot)
+		due := start.Add(h.slotOffset(core.Duty{Slot: k.slot, Type: core.DutyExecutionPayloadEnvelope}))
+
+		got := h.ptcCombined[k]
+		if len(got) == 0 {
+			var why []string
+
+			for _, r := range h.ptcReports {
+				if r.Slot == k.slot && r.Validator == k.validator {
+					why = append(why, fmt.Sprintf("%+v", r))
+				}
+			}
+
+			for _, p := range h.vcPosts {
+				if p.Err != nil {
+					why = append(why, "post: "+p.Err.Error())
+				}
+			}
+
+			require.Fail(t, "PTC vote combined at no node", "slot %d validator %d; VC reports and post errors: %v", k.slot, k.validator, why)
+		}
+
+		first := time.Time{}
+
+		for i, c := range got {
+			require.True(t, pqdv.Verify(v.xmss, pqdv.PadRoot(c.root), c.sig[:]), "PTC slot %d validator %d node %d", k.slot, k.validator, i)
+			require.True(t, c.at.Before(h.ptcDeadline(k.slot)), "PTC slot %d validator %d node %d combined past the deadline", k.slot, k.validator, i)
+
+			rk := [2]uint64{uint64(k.validator), uint64(c.leaf)}
+			if roots[rk] == nil {
+				roots[rk] = make(map[[32]byte]bool)
+			}
+
+			roots[rk][c.root] = true
+			require.Len(t, roots[rk], 1, "PTC leaf %d of validator %d opened for two roots", c.leaf, k.validator)
+
+			if first.IsZero() || c.at.Before(first) {
+				first = c.at
+			}
+		}
+
+		afterDue = append(afterDue, first.Sub(due))
+		intoSlot = append(intoSlot, first.Sub(start))
+
+		var atBN bool
+
+		for _, m := range submitted {
+			if m.ValidatorIndex == uint64(k.validator) && uint64(m.Data.Slot) == k.slot {
+				root, err := h.ptcSigningRoot(h.ctx, m.Data)
+				require.NoError(t, err)
+				require.True(t, pqdv.Verify(v.xmss, pqdv.PadRoot(root), m.Signature[:]), "PTC slot %d validator %d at the beacon node", k.slot, k.validator)
+				require.Equal(t, "izar", m.ConsensusVersion)
+
+				atBN = true
+			}
+		}
+
+		require.True(t, atBN, "PTC vote of slot %d validator %d never reached the beacon node", k.slot, k.validator)
+	}
+
+	var failed int
+
+	for _, r := range h.ptcReports {
+		if r.Slot >= first && r.Slot <= last && r.Err != nil {
+			failed++
+		}
+	}
+
+	t.Logf("PTC votes, epochs %d-%d: %d expected, all combined, verified and at the beacon node (%d of the offline epoch led by the offline node in round 1 missed, K = 1); "+
+		"combined after the payload due time (%s into the slot) p50/p95/max: %s; into the slot: %s (PTC deadline %s); VC PTC failures (down or fenced nodes): %d",
+		first/pqSlotsPerEpoch, last/pqSlotsPerEpoch, expected, offlineLed,
+		h.slotOffset(core.Duty{Slot: first, Type: core.DutyExecutionPayloadEnvelope}), pqKickStats(afterDue), pqStats(intoSlot),
+		h.ptcDeadline(0).Sub(h.genesis), failed)
+}
+
 func pqKickStats(d []time.Duration) string {
 	if len(d) == 0 {
 		return "-"

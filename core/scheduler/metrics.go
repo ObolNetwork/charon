@@ -28,6 +28,14 @@ var (
 		Help:      "The current epoch",
 	})
 
+	// ptcSkipped counts, per epoch, the cluster's leanXMSS keys without a PTC range, which skip their PTC seats.
+	ptcSkipped = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: "core",
+		Subsystem: "scheduler",
+		Name:      "leanxmss_ptc_skipped_total",
+		Help:      "The count of leanXMSS keys without a PTC range, once per epoch: they skip their PTC seats (reason no_ptc_range)",
+	})
+
 	dutyCounter = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "core",
 		Subsystem: "scheduler",
