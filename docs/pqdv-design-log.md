@@ -661,3 +661,53 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
       does). Keys made before this are refused on load (formats are v0): regenerate the shadow-devnet keys.
     - **Later, with the duties:** the paced proposer and preferences counters and their recovery floor, and
       `PTCLeaf(epoch, start)` (tlxmss already has `Layout::ptc_leaf`).
+48. **PTC votes are leanXMSS duties of the same workflow** (01-02, proposals and PTC design §3.2, §6; phase 1 of
+    `/workspace/pqdv-proposals-ptc-design.md`). A cluster's keys with a PTC range vote in the PTC from Izar, through
+    the attestation path's scheduler, deadliner, QBFT with the commit attachment, pqdv component, parsigex and bcast;
+    there is no second stack.
+    - **Leaf:** `dvlayout.Layout.PTCLeaf(epoch, start, lifetime)`, the key's PTC window leaf of the epoch, as tlxmss's
+      `Layout::ptc_leaf`. The VC derives it itself and refuses any other. The component keys its state by (duty type,
+      slot), and a leaf binds to one slot, so a second PTC seat of a validator in an epoch, which Izar never assigns
+      (log 47), is refused as `LEAF_BOUND_ELSEWHERE`, never signed at the same leaf.
+    - **Round 1:** PTC entries (`"duty": "PAYLOAD_ATTESTATION"`, round-1 context code 6 as the flow spec's table, K = 1)
+      ride the same epoch-ahead selections post as attestations, and on the PTC instance's COMMITs.
+    - **Timing:** the scheduler triggers at the payload due time (6 s), as on the BLS path; QBFT decides one
+      `PayloadAttestationData` per slot (nodes can see different timeliness). From Izar the deadliner expires the duty
+      at the PTC deadline, 3/4 of the slot (9 s), with no margin; the share cutoff is `SignBudget` earlier. With K = 1
+      and the round timer anchored at 6 s, a slot whose round-1 leader is offline misses its PTC votes: a liveness cost
+      of PTC only, which earns no reward in Izar.
+    - **Data:** Izar keeps the Gloas `PayloadAttestationData` container, so charon carries a beacon node's `izar`
+      answer as Gloas data (`core.NewVersionedPayloadAttestationData`); the signing domain comes from the slot's fork.
+      A slot without a block releases nothing.
+    - **Wire:** `payload_attestation_data` answers the decided data with the `Eth-DV-Selections` header (by its
+      `DOMAIN_PTC_ATTESTER` signing root), `POST /eth/v1/beacon/pool/payload_attestations` takes `PQ_PARTIAL_V1`
+      partials, and charon submits the combined vote with `SubmitIzarPayloadAttestationMessages` (go-eth2-client fork:
+      `izar.PayloadAttestationMessage` with an `XMSSSignature`).
+    - **Keys without a PTC range** (a key past 2^16 epochs today; mainnet-class keys if the network-class key plan
+      lands): the scheduler gives them no PTC duties (`SetLeanXMSSPTCKeys`; one info log and
+      `core_scheduler_leanxmss_ptc_skipped_total` per epoch), the VC posts nothing for them, a posted entry gets
+      `NO_PTC_RANGE`, and a decided value naming one releases nothing for it (debug log). Never an error loop.
+    - **Restarts:** the participation mark and the clock fence cover PTC instances as attestations (the mark is the
+      highest PQ slot voted in, of either type).
+    - **Peer partials:** parsigex decodes a PQ partial of a PTC duty as a `PQPartial`, as for attestations
+      (`core.ParSignedDataFromProto`); before, a PTC partial would have been read as BLS signed data and dropped.
+
+    **Informed guesses for the lead's review** (01-02, lead offline; each taken from the design doc or the nearest
+    existing rule, all cheap to change):
+    1. **PTC duty code 6 in the round-1 mask context.** What: `Round1Context(key, 6, slot, r)`. Why: the flow spec's
+       duty table numbers PAYLOAD_ATTESTATION 6. Alternative: a new code block for rare duties. Silver and DVTEE must
+       use the same code when they add PTC.
+    2. **K = 1 for PTC, and accept a missed PTC vote when the round-1 leader is offline.** Why: the design (§6) and the
+       existing default; PTC earns no reward in Izar. Alternative: K = 2 with a PTC-specific round timer ending before
+       the 9 s deadline, costing another 20 B per quorum per vote and timer code.
+    3. **Izar payload attestation data carried as Gloas data.** Why: the container is unchanged and charon's data
+       version enum has no Izar; only the signing domain differs, and it comes from the slot's fork. Alternative: add
+       Izar to charon's `DataVersion` across its encoders (wider change, no behaviour difference today).
+    4. **The VC asks for PTC data at the payload due time (50 % of the slot), when charon triggers.** Why: matches the
+       scheduler's trigger and leaves 3 s before the PTC deadline. Alternative: the PTC due time (75 %), which is the
+       latest a vote counts, with less slack.
+    5. **Keys without a PTC range get no PTC duties at all** (scheduler filter), rather than duties that fail later.
+       Why: the coordinator's direction for mainnet-class keys; no consensus instance, no error loop. Alternative: keep
+       the duties and let the VC skip them (wasted instances).
+    6. **The beaconmock draws a slot's PTC from that slot's attesters** (at most one seat per validator per epoch), as
+       Izar does; its old hash draw gave validators several seats per epoch, which the PTC window forbids.
