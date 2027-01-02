@@ -173,8 +173,11 @@ func dutyFromJS(name string) (core.DutyType, bool) {
 //     one interval before the duty) ends rounds 1, 2, 3 at 4, 5 and 6 s after the slot start; round 4 ends at 8 s,
 //     past the 6.6 s deadline. K = 3 covers every round that can still decide in time.
 //     It costs 3 × C(n−1, t−1) × 20 B per attestation: 180 B at 3-of-4.
-//   - Payload attestation (PTC): the same timer anchors one interval before its 6 s duty start, so round 1 already
-//     ends at 10 s, after the 9 s PTC deadline. K = 1: one COMMIT round; PTC will need its own timing before it signs.
+//   - Payload attestation (PTC): the same eager_ahead_split timer anchors its rounds at the duty's slot offset, the
+//     PTC vote due time (9 s, core/slotoffset.go), one interval ahead: round 1 ends at 10 s, after the 9 s PTC
+//     deadline, so no round after the first can decide in time and K = 1. A PTC vote whose round-1 leader is down
+//     is missed, as on the BLS path, which uses the same timer. K = 3 signs nothing more (design log 50); only a
+//     PTC round timer ending round 1 well before 9 s would let round 2 sign.
 //   - Proposer: the Gloas proposer timer (eager double linear, timer.gloasProposerRound = 1.5 s rounds from the slot
 //     start) ends rounds at 1.5, 3.0, 4.5 s. Round r starts at (r−1) × 1.5 s, and only rounds that start before the
 //     4 s block deadline can decide in time: (r−1) × 1.5 < 4 gives r ≤ 3, so K = 3.

@@ -802,3 +802,22 @@ pulling it down. Newest last. Formats are v0 and change freely until something r
         `--key-lifetime` when their charon pin moves.
       - PTC duties (the other branch) should use `dvlayout.Layout.PTCLeaf` / `HasPTCWindow`, since the window's base
         moved.
+50. **PTC votes keep K = 1: the round timer ends round 1 after the PTC deadline** (01-02, overnight integration of
+    logs 48 and 49).
+    - **Tried K = 3** (the lead's default, to stop missing the PTC votes whose round-1 leader is down: 7 of 45 in the
+      readiness run's offline epoch). It signed nothing more: the readiness run still missed such a vote (slot 97,
+      consensus timeout at the deadline with no round change).
+    - **Why:** the eager_ahead_split timer anchors a duty's rounds at its slot offset, which for a PTC duty is the PTC
+      vote due time (9 s of a 12 s slot, core/slotoffset.go), one interval ahead. Round 1 therefore ends at 10 s,
+      after the 9 s deadline, and no later round can decide in time. So K = 1, as log 48 chose. This is the BLS Gloas
+      path's timer, so a BLS cluster misses the same PTC votes.
+    - **To sign them:** a PTC round timer whose round 1 ends well before 9 s (for example rounds anchored at the 6 s
+      payload due time: 7, 8 and 9 s), then K = 3. It changes the BLS path's PTC timing too, so it's left for the
+      lead. PTC earns no reward in Izar.
+    - **Integration of the two branches:** log 48's PTC code now uses log 49's `Layout.PTCLeaf` and
+      `Layout.HasPTCWindow()` (the PTC window's base moved to 2^31, and minimal keys have none). A key whose layout
+      has no window answers `NO_PTC_RANGE`, and a key with no leaf left for an attestation logs the exhaustion error
+      once per epoch.
+    - **Informed guesses for the lead's review:**
+      - K = 1 for PTC, reverting the requested K = 3, on the evidence above.
+      - No PTC-specific round timer yet, since it would change the BLS path.

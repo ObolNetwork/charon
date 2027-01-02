@@ -1484,8 +1484,8 @@ func (h *pqHarness) ptcReport(t *testing.T, first, last uint64, offline int, off
 	var offlineLed int
 
 	for _, k := range dutyKeys {
-		// K = 1 for PTC votes (design log 48): an instance whose round-1 leader is down decides in round 2, past the
-		// PTC deadline, so its votes are missed; a liveness cost only, checked to have released nothing.
+		// K = 1 for PTC votes (design logs 48, 50): the round timer ends round 1 after the PTC deadline, so an instance
+		// whose round-1 leader is down can't decide in time and its votes are missed; checked to have released nothing.
 		if k.slot/pqSlotsPerEpoch == offlineEpoch && pqDutyLeader(core.DutyPayloadAttestation, k.slot, 1) == offline {
 			offlineLed++
 

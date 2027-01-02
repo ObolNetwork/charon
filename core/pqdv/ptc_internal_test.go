@@ -41,7 +41,14 @@ func (ptcKey) Ranges() []dvlayout.Range {
 func newPTCComponent(t *testing.T, lifetime uint64) *Component {
 	t.Helper()
 
-	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
+	return newPTCComponentLayout(t, dvlayout.OrbitV0, lifetime)
+}
+
+// newPTCComponentLayout is newPTCComponent with the keys' layout name (OrbitV0, or OrbitV0Minimal: no PTC window).
+func newPTCComponentLayout(t *testing.T, name string, lifetime uint64) *Component {
+	t.Helper()
+
+	layout, err := dvlayout.New(name, dvlayout.RoleCore, 0)
 	require.NoError(t, err)
 
 	c, err := New(Config{
@@ -71,14 +78,19 @@ func newPTCComponent(t *testing.T, lifetime uint64) *Component {
 	return c
 }
 
-// ptcEntry returns a PTC selections entry of a validator at a slot and leaf, with one round of shares.
+// ptcEntry returns a PTC selections entry of a validator at a slot and leaf, with the default K rounds of shares.
 func ptcEntry(vIdx eth2p0.ValidatorIndex, slot uint64, leaf uint32) SharesEntry {
+	shares := make([]string, DefaultPayloadAttestationRounds)
+	for i := range shares {
+		shares[i] = "0x" + hex.EncodeToString(make([]byte, 3*ShareSize))
+	}
+
 	return SharesEntry{
 		ValidatorIndex:   strconv.FormatUint(uint64(vIdx), 10),
 		Duty:             dutyPTCJS,
 		Slot:             strconv.FormatUint(slot, 10),
 		LeafIndex:        strconv.FormatUint(uint64(leaf), 10),
-		RandomnessShares: []string{"0x" + hex.EncodeToString(make([]byte, 3*ShareSize))},
+		RandomnessShares: shares,
 	}
 }
 
@@ -106,7 +118,7 @@ func ptcValue(t *testing.T, slot uint64, pubkeys ...core.PubKey) proto.Message {
 
 // TestPTCLeaves: a PTC duty signs at its key's PTC window leaf of the epoch, never at the attestation leaf; a second
 // PTC seat of a validator in one epoch finds the leaf bound to the first and is refused; a key without a PTC range
-// gets NO_PTC_RANGE, and so does a cluster whose keys have no PTC window at all.
+// gets NO_PTC_RANGE, and so does a cluster of minimal keys, which have no PTC window.
 func TestPTCLeaves(t *testing.T) {
 	c := newPTCComponent(t, ptcLifetime)
 
@@ -129,10 +141,16 @@ func TestPTCLeaves(t *testing.T) {
 	code, msg = c.submitShares(ptcEntry(testVal+1, 20, leaf))
 	require.Equal(t, codeNoPTCRange, code, msg)
 
-	// A cluster whose keys have no PTC window (a key longer than a class region).
-	long := newPTCComponent(t, dvlayout.MainnetLifetimeEpochs)
-	code, msg = long.submitShares(ptcEntry(testVal, 20, leaf))
+	// A cluster of minimal keys, which have no PTC window.
+	minimal := newPTCComponentLayout(t, dvlayout.OrbitV0Minimal, ptcLifetime)
+	code, msg = minimal.submitShares(ptcEntry(testVal, 20, leaf))
 	require.Equal(t, codeNoPTCRange, code, msg)
+
+	// A long key keeps its PTC window (the PTC region from 2^31).
+	long := newPTCComponent(t, dvlayout.MainnetLifetimeEpochs)
+	longLeaf, err := long.leaf(core.NewPayloadAttestationDuty(20))
+	require.NoError(t, err)
+	require.Equal(t, dvlayout.PTCBase+1, longLeaf)
 
 	// The attester duty of the same slot keeps its own instance and leaf.
 	b := entryFor(testVal, 20, make([]byte, 3*ShareSize), make([]byte, 3*ShareSize))
