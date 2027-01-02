@@ -377,7 +377,7 @@ in `slashing_protection`) and the DV profile in
 ## Build and test
 
 The PQ code links the tlxmss static library through cgo behind the `pq` build tag. Without the tag, charon builds and
-behaves as usual. Build tlxmss from `main` (456c564 or later: keystore `chain_id`, the deposit proof at leaf 1,
+behaves as usual. Build tlxmss from `main` (5a10139 or later, which adds key plans by network, minimal keys and the PTC window from 2^31; keystore `chain_id`, the deposit proof at leaf 1,
 `check_rho`, 4-of-6 and 5-of-7, the orbit-v0 class sizes and the PTC window); its `include/tlxmss.h` must match `dkg/pq/tlxmss.h`. An older library links but takes
 the export arguments in another order, so rebuild it.
 
