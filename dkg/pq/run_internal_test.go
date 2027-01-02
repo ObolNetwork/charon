@@ -111,7 +111,10 @@ func TestKeyPlan(t *testing.T) {
 
 	layout, unscheduledRanges, err := KeyPlan(unscheduled)
 	require.NoError(t, err)
-	require.Equal(t, ranges, unscheduledRanges)
+	require.Equal(t, ranges[:2], unscheduledRanges[:2])
+	// A pre-defined network's keys get the mainnet-class counted classes; the test networks are devnets.
+	require.Equal(t, dvlayout.ProfileMainnet, layout.Profile)
+	require.Equal(t, dvlayout.ClassRanges(4, dvlayout.ProfileMainnet, true), unscheduledRanges[2:])
 	require.EqualValues(t, 225, layout.AnchorEpoch)
 
 	// The VRF trees cover twice the lifetime from the definition epoch, from slot 0, whatever the network knows.
@@ -1147,7 +1150,7 @@ func lr(first, last uint32) LeafRange {
 
 // withClasses returns the ranges followed by the class ranges of a key of the lifetime (dvlayout.ClassRanges).
 func withClasses(lifetime uint64, ranges ...LeafRange) []LeafRange {
-	return append(ranges, dvlayout.ClassRanges(lifetime)...)
+	return append(ranges, dvlayout.ClassRanges(lifetime, dvlayout.ProfileDevnet, true)...)
 }
 
 // fakeVRFRoot is the fake engine's VRF root of a key.

@@ -24,7 +24,7 @@ func TestCreateClusterDealer(t *testing.T) {
 	dir := t.TempDir()
 
 	stdout, code, err := runCLI(t, "create", "cluster", "--nodes", "4", "--threshold", "3",
-		"--num-validators", "2", "--insecure-keys", "--cluster-dir", dir, "--key-lifetime-epochs", "4",
+		"--num-validators", "2", "--insecure-keys", "--cluster-dir", dir, "--key-lifetime", "1h",
 		"--testnet-name", "leanxmss-create", "--testnet-fork-version", "0x9c9c0001", "--testnet-chain-id", "39996",
 		"--testnet-genesis-timestamp", "1700000000")
 	require.NoError(t, err, stdout)
@@ -38,7 +38,7 @@ func TestCreateClusterDealer(t *testing.T) {
 	require.Len(t, lock.Validators, 2)
 	require.True(t, cluster.IsV2(lock.Definition.Version))
 	require.Equal(t, cluster.DKGAlgoDealer, lock.Definition.DKGAlgorithm)
-	require.EqualValues(t, 4, lock.Definition.LifetimeEpochs)
+	require.EqualValues(t, 10, lock.Definition.LifetimeEpochs)
 
 	for i := range 4 {
 		a, err := os.ReadFile(filepath.Join(node(0), "cluster-lock.json"))
@@ -69,4 +69,38 @@ func TestCreateClusterDealer(t *testing.T) {
 		require.NoError(t, err)
 		c.Close()
 	}
+}
+
+// TestParseKeyLifetime: an integer and a unit, y (365 days), m (30 days, not minutes), d or h, rounded up to epochs of
+// 384 s; the default 3y is 246,375 epochs.
+func TestParseKeyLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		in     string
+		epochs uint64
+	}{
+		{"3y", 246_375},
+		{"1y", 82_125},
+		{"9m", 60_750},
+		{"1m", 6_750},
+		{"56d", 12_600},
+		{"1d", 225},
+		{"1h", 10}, // 3,600 s is 9.375 epochs: rounded up.
+		{"24h", 225},
+	} {
+		got, err := parseKeyLifetime(tc.in)
+		require.NoError(t, err, tc.in)
+		require.Equal(t, tc.epochs, got, tc.in)
+	}
+
+	for _, bad := range []string{"", "3", "y", "0y", "-1y", "1.5y", "3w", "3Y", "10s"} {
+		_, err := parseKeyLifetime(bad)
+		require.Error(t, err, bad)
+	}
+
+	var epochs uint64
+
+	flag := &keyLifetimeFlag{epochs: &epochs}
+	require.NoError(t, flag.Set(defaultKeyLifetime))
+	require.EqualValues(t, 246_375, epochs)
+	require.Equal(t, "3y", flag.String())
 }

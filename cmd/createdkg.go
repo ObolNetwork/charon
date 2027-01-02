@@ -52,6 +52,8 @@ type createDKGConfig struct {
 	LeanXMSS bool
 	// KeyLifetimeEpochs is the leanXMSS keys' attestation window in epochs.
 	KeyLifetimeEpochs uint64
+	// Minimal makes leanXMSS keys without the PTC window (layout orbit-v0-minimal).
+	Minimal bool
 
 	testnetConfig eth2util.Network
 }
@@ -71,7 +73,7 @@ func newCreateDKGCmd(runFunc func(context.Context, createDKGConfig) error) *cobr
 
 	bindCreateDKGFlags(cmd, &config)
 	bindNetworkFlags(cmd.Flags(), &config.Network, &config.testnetConfig)
-	bindLeanXMSSKeyFlags(cmd, &config.KeyLifetimeEpochs)
+	bindLeanXMSSKeyFlags(cmd, &config.KeyLifetimeEpochs, &config.Minimal)
 	bindBuilderURLsFlag(cmd, &config.BuilderURLs)
 
 	wrapPreRunE(cmd, func(cmd *cobra.Command, _ []string) error {
@@ -235,8 +237,7 @@ func runCreateDKG(ctx context.Context, conf createDKGConfig) (err error) {
 			return errors.New("--deposit-amounts and --compounding do not apply to a leanXMSS cluster: charon create deposit signs its EIP-8394 deposit proofs")
 		}
 
-		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoLeanXMSS, cluster.LayoutOrbitV0, conf.KeyLifetimeEpochs))
-		warnNoPTCWindow(ctx, conf.KeyLifetimeEpochs)
+		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoLeanXMSS, leanXMSSLayout(conf.Minimal), conf.KeyLifetimeEpochs))
 	}
 
 	def, err := cluster.NewDefinition(

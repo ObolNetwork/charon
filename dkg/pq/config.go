@@ -116,8 +116,12 @@ const maxChainID = 1<<31 - 1
 // mapping matches the signers', which anchor at the network's IZAR_FORK_EPOCH. charon run refuses a beacon node that
 // schedules Izar at any other epoch.
 //
-// The definition hash covers the timestamp, so every operator, charon at load and each signer derive the same ranges.
-// v2.0 keys hold the one-off leaves and the attestation window only: the rare-duty classes come with proposals and PTC.
+// The counted classes (proposer, preferences) follow the network's profile (KeyProfile): mainnet-class for a
+// pre-defined network, devnet-class for a custom one. The PTC window is in the keys unless the definition's layout is
+// orbit-v0-minimal (charon create --minimal).
+//
+// The definition hash covers the timestamp and the layout, so every operator, charon at load and each signer derive the
+// same ranges.
 func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) {
 	if !cluster.IsV2(def.Version) {
 		return dvlayout.Layout{}, nil, errors.New("not a v2 (leanXMSS) cluster definition", z.Str("version", def.Version))
@@ -141,6 +145,8 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 		return dvlayout.Layout{}, nil, err
 	}
 
+	layout = layout.WithProfile(KeyProfile(def.ForkVersion))
+
 	ranges, err := layout.KeyRanges(max(anchor, defEpoch), def.LifetimeEpochs)
 	if err != nil {
 		return dvlayout.Layout{}, nil, err
@@ -153,6 +159,18 @@ func KeyPlan(def cluster.Definition) (dvlayout.Layout, []dvlayout.Range, error) 
 	}
 
 	return layout, ranges, nil
+}
+
+// KeyProfile returns the profile that sizes the counted classes of keys made for the network of the fork version:
+// mainnet-class for a pre-defined network (mainnet and the public testnets, whose stake is large), devnet-class for a
+// custom one, where rare duties are far more frequent. Keys are made offline, so the profile comes from the network's
+// name, not a beacon node; charon run warns if the live stake makes a key's proposer class look small.
+func KeyProfile(forkVersion []byte) dvlayout.Profile {
+	if eth2util.IsBuiltinNetwork(forkVersion) {
+		return dvlayout.ProfileMainnet
+	}
+
+	return dvlayout.ProfileDevnet
 }
 
 // NetworkAnchor returns the Izar fork epoch of the network of the fork version, the anchor epoch of its leaf layouts,

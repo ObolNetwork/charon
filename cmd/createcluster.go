@@ -101,6 +101,8 @@ type clusterConfig struct {
 	PQ bool
 	// KeyLifetimeEpochs is the leanXMSS keys' attestation window in epochs.
 	KeyLifetimeEpochs uint64
+	// Minimal makes leanXMSS keys without the PTC window (layout orbit-v0-minimal).
+	Minimal bool
 	PQConf            pq.Config
 }
 
@@ -1027,7 +1029,7 @@ func newDefFromConfig(ctx context.Context, conf clusterConfig) (cluster.Definiti
 
 	depositAmounts, compounding := conf.DepositAmounts, conf.Compounding
 	if conf.PQ {
-		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoDealer, cluster.LayoutOrbitV0, conf.KeyLifetimeEpochs))
+		opts = append(opts, cluster.WithLeanXMSS(cluster.DKGAlgoDealer, leanXMSSLayout(conf.Minimal), conf.KeyLifetimeEpochs))
 		depositAmounts, compounding = nil, false
 	}
 

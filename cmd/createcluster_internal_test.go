@@ -1263,7 +1263,7 @@ func TestClusterCLI(t *testing.T) {
 			threshold:     "",
 			// A leanXMSS dealer on a test network with Izar at genesis, with tiny keys.
 			extra: []string{
-				"--insecure-keys", "--key-lifetime-epochs=1", "--testnet-name=cli-test", "--testnet-chain-id=39997",
+				"--insecure-keys", "--key-lifetime=1h", "--testnet-name=cli-test", "--testnet-chain-id=39997",
 				"--testnet-genesis-timestamp=1700000000",
 			},
 			expectedErr: "",

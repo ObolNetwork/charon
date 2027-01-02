@@ -31,7 +31,7 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 	cmd := newCreateCmd(newCreateDKGCmd(runCreateDKG))
 	cmd.SetArgs(append([]string{
 		"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
-		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir, "--key-lifetime-epochs=8",
+		"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir, "--key-lifetime=1h",
 	}, testnet...))
 	require.NoError(t, cmd.Execute())
 
@@ -41,7 +41,7 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, def.VerifyHashes())
 	require.Equal(t, cluster.VersionV2, def.Version)
-	require.EqualValues(t, 8, def.LifetimeEpochs)
+	require.EqualValues(t, 10, def.LifetimeEpochs) // 1h rounds up to 10 epochs of 384 s.
 
 	layout, ranges, err := pq.KeyPlan(def)
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestCreateDKGKeyPlan(t *testing.T) {
 
 	require.Zero(t, layout.AnchorEpoch)
 
-	want := append([]dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + defEpoch, Last: 1<<24 + defEpoch + 7}}, dvlayout.ClassRanges(8)...)
+	want := append([]dvlayout.Range{{First: 0, Last: 15}, {First: 1<<24 + defEpoch, Last: 1<<24 + defEpoch + 9}}, dvlayout.ClassRanges(10, dvlayout.ProfileDevnet, true)...)
 	require.Equal(t, want, ranges)
 }
 
@@ -76,4 +76,44 @@ func TestCreateDKGNoIzar(t *testing.T) {
 	_, ranges, err := pq.KeyPlan(def)
 	require.NoError(t, err)
 	require.EqualValues(t, 1<<24, ranges[1].First)
+}
+
+// TestCreateDKGMinimal: charon create dkg --minimal records the layout orbit-v0-minimal in the hashed definition, and
+// the key plan leaves out the PTC window; a pre-defined network's keys get the mainnet-class counted classes.
+func TestCreateDKGMinimal(t *testing.T) {
+	for _, minimal := range []bool{false, true} {
+		dir := t.TempDir()
+
+		args := []string{
+			"dkg", "--operator-enrs=" + strings.Join(testOperatorENRs, ","), "--fee-recipient-addresses=" + validEthAddr,
+			"--withdrawal-addresses=" + validEthAddr, "--output-dir=" + dir, "--key-lifetime=1h", "--network=hoodi",
+		}
+		if minimal {
+			args = append(args, "--minimal")
+		}
+
+		cmd := newCreateCmd(newCreateDKGCmd(runCreateDKG))
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute())
+
+		def, err := pq.LoadDefinition(t.Context(), pq.Config{
+			DefFile: filepath.Join(dir, "cluster-definition.json"), Log: log.DefaultConfig(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, def.VerifyHashes())
+
+		want := cluster.LayoutOrbitV0
+		if minimal {
+			want = cluster.LayoutOrbitV0Minimal
+		}
+
+		require.Equal(t, want, def.Layout)
+
+		layout, ranges, err := pq.KeyPlan(def)
+		require.NoError(t, err)
+		require.Equal(t, dvlayout.ProfileMainnet, layout.Profile)
+		require.Equal(t, !minimal, layout.HasPTCWindow())
+		require.Equal(t, !minimal, ranges[len(ranges)-1].First == dvlayout.PTCBase)
+		require.Equal(t, dvlayout.Range{First: dvlayout.ProposerBase, Last: dvlayout.ProposerBase + dvlayout.MinCountedClassLeaves - 1}, ranges[2])
+	}
 }

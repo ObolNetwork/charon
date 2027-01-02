@@ -29,8 +29,13 @@ const (
 	// so a dealer cluster is only created and run with explicit consent.
 	DKGAlgoDealer = "dealer/1"
 
-	// LayoutOrbitV0 is the only leaf layout v2.0 knows.
+	// LayoutOrbitV0 is the full leaf layout: attestations, proposer, proposer preferences and the PTC window.
 	LayoutOrbitV0 = "orbit-v0"
+
+	// LayoutOrbitV0Minimal is orbit-v0 without the PTC window (charon create --minimal): smaller, faster key
+	// generation, and keys that never vote in the payload timeliness committee, which earns no rewards. The layout is
+	// hashed in the definition and named in each keystore's layout record, so every operator and signer sees it.
+	LayoutOrbitV0Minimal = "orbit-v0-minimal"
 )
 
 // WithLeanXMSS returns an option that makes a new definition a v2 leanXMSS definition with the given key origin
@@ -51,7 +56,7 @@ func verifyDefinitionV2(d Definition) error {
 		return errors.New("unsupported v2 scheme", z.Str("scheme", d.Scheme))
 	}
 
-	if d.Layout != LayoutOrbitV0 {
+	if d.Layout != LayoutOrbitV0 && d.Layout != LayoutOrbitV0Minimal {
 		return errors.New("unsupported v2 leaf layout", z.Str("layout", d.Layout))
 	}
 

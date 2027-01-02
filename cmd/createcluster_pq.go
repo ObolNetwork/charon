@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,34 +15,84 @@ import (
 	"github.com/obolnetwork/charon/app/errors"
 	"github.com/obolnetwork/charon/app/log"
 	"github.com/obolnetwork/charon/app/z"
+	"github.com/obolnetwork/charon/cluster"
 	"github.com/obolnetwork/charon/dkg/pq"
-	"github.com/obolnetwork/charon/eth2util/dvlayout"
 )
+
+// defaultKeyLifetime is the default leanXMSS key lifetime. Izar has no key rotation; rotation is expected in a
+// following fork, perhaps about nine months after Izar, so three years leaves a wide margin. Operators confident in the
+// schedule may choose one or two years, for faster key generation.
+const defaultKeyLifetime = "3y"
+
+// epochSeconds is the length of an epoch, 32 slots of 12 s.
+const epochSeconds = 32 * 12
+
+// parseKeyLifetime returns the epochs (rounded up) of a key lifetime given as an integer and a unit: y (years of 365
+// days), m (months of 30 days, not minutes), d (days) or h (hours, for tests and devnets).
+func parseKeyLifetime(s string) (uint64, error) {
+	units := map[byte]uint64{'y': 365 * 86400, 'm': 30 * 86400, 'd': 86400, 'h': 3600}
+
+	if len(s) < 2 {
+		return 0, errors.New("key lifetime is an integer and a unit: y (years), m (months of 30 days), d (days) or h (hours)", z.Str("lifetime", s))
+	}
+
+	unit, ok := units[s[len(s)-1]]
+	n, err := strconv.ParseUint(s[:len(s)-1], 10, 32)
+
+	if !ok || err != nil || n == 0 {
+		return 0, errors.New("key lifetime is a positive integer and a unit: y (years), m (months of 30 days), d (days) or h (hours)", z.Str("lifetime", s))
+	}
+
+	return (n*unit + epochSeconds - 1) / epochSeconds, nil
+}
+
+// keyLifetimeFlag is the --key-lifetime flag: it keeps the epochs of the parsed lifetime in the config.
+type keyLifetimeFlag struct {
+	text   string
+	epochs *uint64
+}
+
+func (f *keyLifetimeFlag) String() string { return f.text }
+
+func (*keyLifetimeFlag) Type() string { return "lifetime" }
+
+func (f *keyLifetimeFlag) Set(s string) error {
+	epochs, err := parseKeyLifetime(s)
+	if err != nil {
+		return err
+	}
+
+	f.text, *f.epochs = s, epochs
+
+	return nil
+}
 
 // bindLeanXMSSKeyFlags binds the flags of the leanXMSS keys of a new definition, shared by charon create cluster and
 // charon create dkg.
-func bindLeanXMSSKeyFlags(cmd *cobra.Command, lifetime *uint64) {
-	cmd.Flags().Uint64Var(lifetime, "key-lifetime-epochs", dvlayout.MainnetLifetimeEpochs, fmt.Sprintf(
-		"Epochs each validator key can attest for, from its start (the later of the network's Izar fork epoch and the definition timestamp); %d is about three years, %d about eight weeks. Keys also carry proposer and proposer-preferences leaves and, up to 65536 epochs, a PTC window of one leaf per epoch.",
-		dvlayout.MainnetLifetimeEpochs, dvlayout.DevnetLifetimeEpochs))
-}
-
-// warnNoPTCWindow warns when the keys of the lifetime are too long for a PTC window (dvlayout.PTCWindowLeaves): they
-// attest and propose but never vote in the payload timeliness committee.
-func warnNoPTCWindow(ctx context.Context, lifetime uint64) {
-	if dvlayout.HasPTCWindow(lifetime) {
-		return
+func bindLeanXMSSKeyFlags(cmd *cobra.Command, lifetime *uint64, minimal *bool) {
+	flag := &keyLifetimeFlag{epochs: lifetime}
+	if err := flag.Set(defaultKeyLifetime); err != nil {
+		panic(err) // A constant.
 	}
 
-	log.Warn(ctx, "The keys' lifetime is longer than 65536 epochs (about 291 days), so they have no PTC window: they will attest and propose but never vote in the payload timeliness committee", nil,
-		z.U64("key_lifetime_epochs", lifetime))
+	cmd.Flags().Var(flag, "key-lifetime", "How long each validator key can sign for, from its start (the later of the network's Izar fork and the definition's creation): an integer and a unit, y (years of 365 days), m (months of 30 days, not minutes), d (days) or h (hours, for tests and devnets). Izar has no key rotation, which is expected in a following fork, so the default of 3y leaves a wide margin; a shorter lifetime means faster key generation.")
+	cmd.Flags().BoolVar(minimal, "minimal", false, "Smaller, faster key generation: these validators won't take part in the payload timeliness committee (PTC), which earns no rewards.")
+}
+
+// leanXMSSLayout returns the definition layout of the --minimal choice: orbit-v0-minimal, orbit-v0 without the PTC window.
+func leanXMSSLayout(minimal bool) string {
+	if minimal {
+		return cluster.LayoutOrbitV0Minimal
+	}
+
+	return cluster.LayoutOrbitV0
 }
 
 // bindPQClusterFlags binds the leanXMSS flags of charon create cluster.
 func bindPQClusterFlags(cmd *cobra.Command, conf *clusterConfig) {
 	f := cmd.Flags()
 	f.StringVar(&conf.PQConf.PasswordFile, "keystore-password-file", "", "File with the password of every keystore; empty generates a random password per keystore (keystore-<i>.txt).")
-	bindLeanXMSSKeyFlags(cmd, &conf.KeyLifetimeEpochs)
+	bindLeanXMSSKeyFlags(cmd, &conf.KeyLifetimeEpochs, &conf.Minimal)
 }
 
 // checkPQClusterFlags refuses the BLS-only features.
@@ -89,8 +140,6 @@ func runCreatePQCluster(ctx context.Context, w io.Writer, conf clusterConfig) er
 	if err := validateInsecureKeysFlag(ctx, conf.InsecureKeys, network); err != nil {
 		return err
 	}
-
-	warnNoPTCWindow(ctx, conf.KeyLifetimeEpochs)
 
 	// --insecure-keys: a cheap keystore KDF, for tests only.
 	conf.PQConf.TestConfig.FastKDF = conf.InsecureKeys

@@ -1773,15 +1773,16 @@ func regCLStateTest(ctx context.Context, cfg *testRegistrationConfig, r *regRequ
 	return res
 }
 
-// benchKeyLeaves returns the leaves of a key of the lifetime (the one-off leaves and the attestation window): the key
-// that the keygen group times.
+// benchKeyLeaves returns the leaves of a full key of the lifetime on a pre-defined network (the one-offs, the
+// attestation window, the mainnet-class proposer and preferences classes and the PTC window): the key that the keygen
+// group times, the key a migration makes.
 func benchKeyLeaves(lifetime uint64) (uint64, error) {
 	layout, err := dvlayout.New(dvlayout.OrbitV0, dvlayout.RoleCore, 0)
 	if err != nil {
 		return 0, err
 	}
 
-	ranges, err := layout.KeyRanges(0, lifetime)
+	ranges, err := layout.WithProfile(dvlayout.ProfileMainnet).KeyRanges(0, lifetime)
 	if err != nil {
 		return 0, err
 	}

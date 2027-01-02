@@ -76,7 +76,7 @@ func TestRegistrationTestCmd(t *testing.T) {
 
 	keyTime := res.Targets["4 operator ceremony"][1]
 	require.Equal(t, registrationKeyTime, keyTime.Name)
-	require.Contains(t, keyTime.Measurement, "a key (3 years of signing, 279328 leaves), the CPU is the bottleneck")
+	require.Contains(t, keyTime.Measurement, "a key (3 years of signing, 507878 leaves), the CPU is the bottleneck")
 
 	b, err := os.ReadFile(outputJSON)
 	require.NoError(t, err)
