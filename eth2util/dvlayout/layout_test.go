@@ -348,12 +348,18 @@ func TestPTCLeaf(t *testing.T) {
 	// The last epoch of the window is the key's last leaf of its PTC range.
 	leaf, err = l.PTCLeaf(start+lifetime-1, start, lifetime)
 	require.NoError(t, err)
-	require.True(t, dvlayout.Contains(dvlayout.ClassRanges(lifetime), leaf))
+	require.True(t, dvlayout.Contains(dvlayout.ClassRanges(lifetime, dvlayout.ProfileDevnet, true), leaf))
 
 	_, err = l.PTCLeaf(start-1, start, lifetime)
 	require.ErrorContains(t, err, "before the key's start")
 	_, err = l.PTCLeaf(start+lifetime, start, lifetime)
-	require.ErrorContains(t, err, "past the PTC window")
-	_, err = l.PTCLeaf(start, start, dvlayout.MainnetLifetimeEpochs)
+	require.ErrorContains(t, err, "past the key's PTC window")
+
+	// Minimal keys have no PTC window; long keys keep it (the PTC region from 2^31).
+	minimal, err := dvlayout.New(dvlayout.OrbitV0Minimal, dvlayout.RoleCore, 0)
+	require.NoError(t, err)
+	_, err = minimal.PTCLeaf(start, start, lifetime)
 	require.ErrorContains(t, err, "no PTC window")
+	_, err = l.PTCLeaf(start, start, dvlayout.MainnetLifetimeEpochs)
+	require.NoError(t, err)
 }

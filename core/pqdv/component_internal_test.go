@@ -18,6 +18,7 @@ import (
 
 	eth2v1 "github.com/attestantio/go-eth2-client/api/v1"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
@@ -301,13 +302,19 @@ func TestSharesResults(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, has)
 
-	// A leaf the key does not cover: no proof.
+	// A leaf the key does not cover (the key has expired): no proof, and the exhaustion is counted once per epoch per
+	// key, however many entries name it.
 	far := uint64(101 * 16)
 	c = newTestComponent(t, 0, far)
+	before := promtest.ToFloat64(keyExhausted)
 	_, err = c.SubmitShares(ctx, entry(far+1, r, r))
 	require.ErrorAs(t, err, &rerr)
 	require.Contains(t, rerr.Failures[0].Message, codeLeafRange)
 	require.Nil(t, rerr.Data.([]SharesResult)[0].Proof)
+
+	_, err = c.SubmitShares(ctx, entry(far+1, r, r))
+	require.ErrorAs(t, err, &rerr)
+	require.InDelta(t, before+1, promtest.ToFloat64(keyExhausted), 0)
 
 	// A whole-request error has no results.
 	_, err = c.SubmitShares(ctx, []byte("{"))
@@ -1461,4 +1468,22 @@ func TestStaleParticipationMark(t *testing.T) {
 			require.Equal(t, tc.revote, revote)
 		})
 	}
+}
+
+// TestLogExhausted: a key's exhaustion is logged and counted at most once per epoch: again in a later epoch, never for
+// an earlier one.
+func TestLogExhausted(t *testing.T) {
+	c := &Component{}
+	pk := core.PubKey("0xabc")
+
+	before := promtest.ToFloat64(keyExhausted)
+
+	for _, epoch := range []uint64{5, 5, 5, 4, 6, 6, 7} {
+		c.logExhausted(pk, epoch, 1<<24)
+	}
+
+	require.InDelta(t, before+3, promtest.ToFloat64(keyExhausted), 0) // Epochs 5, 6 and 7.
+
+	c.logExhausted("0xdef", 5, 1<<24) // Another key, the same epoch.
+	require.InDelta(t, before+4, promtest.ToFloat64(keyExhausted), 0)
 }

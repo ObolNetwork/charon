@@ -39,6 +39,8 @@ type IzarValidator struct {
 	Index   eth2p0.ValidatorIndex
 	PubKey  izar.XMSSPubKey
 	VRFRoot izar.VRFRoot
+	// EffectiveBalance is the validator's effective balance, 32 ETH if zero.
+	EffectiveBalance eth2p0.Gwei
 }
 
 // IzarHTTPConfig configures the mock's Izar HTTP routes (WithIzarHTTP).
@@ -248,7 +250,14 @@ func (h *izarHTTP) handleValidators(w http.ResponseWriter, r *http.Request) {
 
 	data := []entry{}
 
-	for _, id := range body.IDs {
+	ids := body.IDs
+	if len(ids) == 0 { // No ids asks for every validator, as the beacon API does.
+		for _, v := range h.conf.Validators {
+			ids = append(ids, strconv.FormatUint(uint64(v.Index), 10))
+		}
+	}
+
+	for _, id := range ids {
 		v, ok, err := h.resolve(id)
 		if err != nil {
 			izarError(w, http.StatusBadRequest, "invalid id")
@@ -260,17 +269,22 @@ func (h *izarHTTP) handleValidators(w http.ResponseWriter, r *http.Request) {
 		var padded [izarPaddedKeySize]byte
 		copy(padded[izarPaddedKeySize-izarKeySize:], v.PubKey[:])
 
+		balance := "32000000000"
+		if v.EffectiveBalance > 0 {
+			balance = strconv.FormatUint(uint64(v.EffectiveBalance), 10)
+		}
+
 		data = append(data, entry{
 			Index:   strconv.FormatUint(uint64(v.Index), 10),
-			Balance: "32000000000",
+			Balance: balance,
 			Status:  "active_ongoing",
 			Validator: record{
 				Version:                    "0",
 				PubKey:                     hexStr(padded[:]),
 				VRFRoot:                    hexStr(v.VRFRoot[:]),
 				ExecutionAddress:           hexStr(make([]byte, 20)),
-				MaxEffectiveBalance:        "32000000000",
-				EffectiveBalance:           "32000000000",
+				MaxEffectiveBalance:        balance,
+				EffectiveBalance:           balance,
 				ActivationEligibilityEpoch: "0",
 				ActivationEpoch:            "0",
 				ExitEpoch:                  farFutureEpoch,

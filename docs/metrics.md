@@ -96,6 +96,8 @@ when storing metrics from multiple nodes or clusters in one Prometheus instance.
 | `core_payloadex_requested_total` | Counter | Total number of agreed self-built proposals whose execution payload contents this node had to request from its peers, the proposer`s push not having arrived in time |  |
 | `core_payloadex_served_total` | Counter | Total number of execution payload contents requests from peers, by result (found or missing) | `result` |
 | `core_payloadex_shared_total` | Counter | Total number of agreed self-built proposals whose execution payload contents this node shared with its peers |  |
+| `core_pqdv_key_exhausted_total` | Counter | Total count of epochs, per key, in which a leanXMSS key had no leaf left for a duty; its duties are skipped |  |
+| `core_pqdv_key_remaining_epochs` | Gauge | Epochs the cluster`s leanXMSS keys can still sign for, the least across keys; 0 once they have expired |  |
 | `core_pqdv_participation_fence_write_seconds` | Histogram | Duration of the PQ participation fence`s durable write before this node`s first consensus message of a slot |  |
 | `core_pqdv_restart_recovery_until_slot` | Gauge | First slot this node takes part in PQ duties after recovering a missing or unreadable participation fence, or 0 |  |
 | `core_pqdv_rho_total` | Counter | Total count of decided PQ duties` validators by how rho formed: decided (from the decided COMMITs), waited (not from them), later (from a later COMMIT) | `outcome` |

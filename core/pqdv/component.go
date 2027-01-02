@@ -68,7 +68,8 @@ type Config struct {
 	// SigningRoot. Nil disables PTC duties: their shares are refused and their instances get nothing.
 	PTCSigningRoot func(ctx context.Context, data gloas.PayloadAttestationData) ([32]byte, error)
 	// StartEpoch and LifetimeEpochs are the keys' first epoch and lifetime, the same for every key of a lock: they give
-	// the PTC window leaf of an epoch (dvlayout.Layout.PTCLeaf). A lifetime without a PTC window has no PTC duties.
+	// the PTC window leaf of an epoch (dvlayout.Layout.PTCLeaf). A layout without the PTC window (minimal keys) has no PTC
+	// duties.
 	StartEpoch     uint64
 	LifetimeEpochs uint64
 	// Verify checks a full leanXMSS signature.
@@ -267,8 +268,12 @@ type Component struct {
 
 	// indexMu guards the validator indices of the DVs, which grow as validators become known to the beacon node.
 	indexMu sync.RWMutex
-	indices map[core.PubKey]eth2p0.ValidatorIndex
-	byIndex map[eth2p0.ValidatorIndex]core.PubKey
+
+	// exhaustedMu guards exhausted, the last epoch whose exhaustion error each key has logged.
+	exhaustedMu sync.Mutex
+	exhausted   map[core.PubKey]uint64
+	indices     map[core.PubKey]eth2p0.ValidatorIndex
+	byIndex     map[eth2p0.ValidatorIndex]core.PubKey
 	// quorums are the quorums of each operator in canonical (ascending) order.
 	quorums [][]uint16
 
@@ -673,6 +678,28 @@ func (c *Component) SubmitShares(_ context.Context, body []byte) ([]SharesResult
 // evicted is computed again from the combiner's retained tree.
 const maxProofs = 2 * 8192
 
+// logExhausted logs, at most once per epoch per key, that a key has no leaf left for a duty of the epoch: it has
+// expired, so the duty is skipped (nothing is released for it).
+func (c *Component) logExhausted(pubkey core.PubKey, epoch uint64, leaf uint32) {
+	c.exhaustedMu.Lock()
+	defer c.exhaustedMu.Unlock()
+
+	if c.exhausted == nil {
+		c.exhausted = make(map[core.PubKey]uint64)
+	}
+
+	if last, ok := c.exhausted[pubkey]; ok && last >= epoch {
+		return
+	}
+
+	c.exhausted[pubkey] = epoch
+
+	keyExhausted.Inc()
+
+	log.Error(context.Background(), "leanXMSS key has no leaf left for its duty: the key has expired and its duties are skipped; make a new cluster and consolidate into it", nil,
+		z.Any("pubkey", pubkey), z.U64("epoch", epoch), z.U64("leaf", uint64(leaf)))
+}
+
 // entryProof returns the commitment proof of an entry's leaf if the leaf is the agreed leaf of the entry's duty and in
 // its key's ranges, else nil. It does not depend on what the entry's submit did, so a duplicate, late or conflicting
 // entry, or a refetch, gets the proof too. Proofs are cached by (key, leaf), bounded by maxProofs.
@@ -770,7 +797,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 
 	want, err := c.leaf(duty)
 	if err != nil {
-		if typ == core.DutyPayloadAttestation && !dvlayout.HasPTCWindow(c.conf.LifetimeEpochs) {
+		if typ == core.DutyPayloadAttestation && !c.conf.Layout.HasPTCWindow() {
 			return codeNoPTCRange, "the keys have no PTC range"
 		}
 
@@ -786,6 +813,7 @@ func (c *Component) submitShares(e SharesEntry) (string, string) {
 			return codeNoPTCRange, "the key has no PTC range"
 		}
 
+		c.logExhausted(pubkey, c.epoch(slot), want)
 		return codeLeafRange, "the key has no leaf " + strconv.FormatUint(uint64(want), 10)
 	}
 

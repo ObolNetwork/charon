@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	eth2client "github.com/attestantio/go-eth2-client"
+	eth2api "github.com/attestantio/go-eth2-client/api"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/izar"
 	eth2p0 "github.com/attestantio/go-eth2-client/spec/phase0"
@@ -95,6 +97,20 @@ func Wire(ctx context.Context, conf Config) (_ *Node, err error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// A warning only, in the background: the query of every validator can take a while on a large network.
+	epochNow := func() uint64 {
+		return uint64(max(time.Since(genesis), 0) / slotDuration / time.Duration(slotsPerEpoch))
+	}
+	go warnProposerClass(ctx, eth2Cl, def, xmssKeys, epochNow())
+
+	// The keys' remaining lifetime: an info line now, a gauge each epoch, and warnings as they near expiry.
+	expiry, err := newKeyExpiry(def)
+	if err != nil {
+		return nil, err
+	}
+
+	go expiry.run(ctx, epochNow, slotDuration*time.Duration(slotsPerEpoch))
 
 	slotOffset, err := core.NewSlotOffsetFunc(ctx, eth2Cl, forks)
 	if err != nil {
@@ -316,6 +332,125 @@ func openKeys(conf Config, n *Node) (map[core.PubKey]pqdv.ValidatorKey, []izar.X
 	}
 
 	return keys, xmssKeys, nil
+}
+
+// warnProposerClass warns, once, if a key's proposer class looks small for its share of the beacon node's total active
+// stake over the rest of its lifetime: the expected proposer leaves (block and envelope, 2 × 32 × remaining epochs ×
+// effective balance / total) above half the class, a margin below the key plan's 2. Keys are made offline with a
+// profile from the network's name (pq.KeyProfile), so this is the live check; a class that runs out misses proposals,
+// never signs twice.
+func warnProposerClass(ctx context.Context, eth2Cl eth2client.IzarValidatorsProvider, def cluster.Definition, keys []izar.XMSSPubKey, wallEpoch uint64) {
+	layout, ranges, err := pq.KeyPlan(def)
+	if err != nil {
+		return
+	}
+
+	classLeaves, startEpoch, ok := proposerPlan(layout, ranges)
+	if !ok {
+		return
+	}
+
+	total, ourBals, err := activeStake(ctx, eth2Cl, keys)
+	if err != nil {
+		log.Warn(ctx, "Proposer class check skipped: the beacon node's validators are unavailable", err)
+		return
+	}
+
+	remaining := def.LifetimeEpochs - min(def.LifetimeEpochs, wallEpoch-min(wallEpoch, startEpoch))
+
+	var worst float64
+	for _, bal := range ourBals {
+		worst = max(worst, expectedProposerLeaves(remaining, bal, total))
+	}
+
+	if worst*2 <= float64(classLeaves) {
+		return
+	}
+
+	log.Warn(ctx, "A key's proposer leaves look small for its share of the network's stake: it may run out and miss proposals before the key expires", nil,
+		z.U64("proposer_class_leaves", classLeaves), z.F64("expected_leaves", worst),
+		z.U64("remaining_epochs", remaining), z.U64("total_active_gwei", uint64(total)),
+		z.Str("profile", string(layout.Profile)))
+}
+
+// stakePage is the count of validator indices per request of activeStake.
+const stakePage = 10_000
+
+// activeStake returns the total effective balance of the beacon node's active validators and the effective balances of
+// the keys among them. The typed Izar client asks for validators by index or key, so it pages through the indices,
+// which are contiguous from 0, until a page comes back short (at most 10M validators).
+func activeStake(ctx context.Context, eth2Cl eth2client.IzarValidatorsProvider, keys []izar.XMSSPubKey) (eth2p0.Gwei, []eth2p0.Gwei, error) {
+	ours := make(map[izar.XMSSPubKey]bool, len(keys))
+	for _, k := range keys {
+		ours[k] = true
+	}
+
+	var (
+		total   eth2p0.Gwei
+		ourBals []eth2p0.Gwei
+	)
+
+	for first := 0; first < 1000*stakePage; first += stakePage {
+		indices := make([]eth2p0.ValidatorIndex, stakePage)
+		for i := range indices {
+			indices[i] = eth2p0.ValidatorIndex(first + i)
+		}
+
+		resp, err := eth2Cl.IzarValidators(ctx, &eth2api.IzarValidatorsOpts{State: "head", Indices: indices})
+		if err != nil {
+			return 0, nil, err
+		}
+
+		for _, v := range resp.Data {
+			if v == nil || v.Validator == nil || !v.Status.IsActive() {
+				continue
+			}
+
+			total += v.Validator.EffectiveBalance
+			if ours[v.Validator.PublicKey] {
+				ourBals = append(ourBals, v.Validator.EffectiveBalance)
+			}
+		}
+
+		if len(resp.Data) < stakePage {
+			break
+		}
+	}
+
+	return total, ourBals, nil
+}
+
+// proposerPlan returns the proposer class's leaves and the keys' start epoch from a key plan, and false without a
+// proposer class.
+func proposerPlan(layout dvlayout.Layout, ranges []dvlayout.Range) (classLeaves, startEpoch uint64, ok bool) {
+	var attFirst uint32
+
+	for _, p := range dvlayout.Partitions(ranges) {
+		switch {
+		case p.First == dvlayout.ProposerBase:
+			classLeaves = p.Count()
+		case p.First >= dvlayout.AttestationBase && p.Last < dvlayout.RareBase:
+			attFirst = p.First
+		default:
+			// The one-offs, the preferences class and the PTC window size nothing here.
+		}
+	}
+
+	if classLeaves == 0 || attFirst == 0 {
+		return 0, 0, false
+	}
+
+	return classLeaves, layout.AnchorEpoch + uint64(attFirst-dvlayout.AttestationBase), true
+}
+
+// expectedProposerLeaves returns the proposer leaves a validator of the effective balance expects over the epochs:
+// proposers are drawn by effective balance (EIP-8558), 32 slots an epoch, 2 leaves a proposal (block and envelope).
+func expectedProposerLeaves(epochs uint64, balance, total eth2p0.Gwei) float64 {
+	if total == 0 {
+		return 0
+	}
+
+	return 2 * 32 * float64(epochs) * float64(balance) / float64(total)
 }
 
 // checkIzarAnchor checks the beacon node's Izar fork epoch (from its spec, as the BLS path learns its fork schedule)

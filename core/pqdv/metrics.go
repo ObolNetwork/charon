@@ -45,3 +45,25 @@ var fenceWrite = promauto.NewHistogram(prometheus.HistogramOpts{
 	Help:      "Duration of the PQ participation fence's durable write before this node's first consensus message of a slot",
 	Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5},
 })
+
+// keyExhausted counts, once per epoch per key, the epochs in which a key had no leaf left for a duty (it expired).
+var keyExhausted = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: "core",
+	Subsystem: "pqdv",
+	Name:      "key_exhausted_total",
+	Help:      "Total count of epochs, per key, in which a leanXMSS key had no leaf left for a duty; its duties are skipped",
+})
+
+// keyRemainingEpochs is the epochs the cluster's leanXMSS keys can still sign for, the least across keys (every key of
+// a cluster shares one key plan, so they expire together).
+var keyRemainingEpochs = promauto.NewGauge(prometheus.GaugeOpts{
+	Namespace: "core",
+	Subsystem: "pqdv",
+	Name:      "key_remaining_epochs",
+	Help:      "Epochs the cluster's leanXMSS keys can still sign for, the least across keys; 0 once they have expired",
+})
+
+// SetKeyRemainingEpochs sets the gauge of the epochs the cluster's leanXMSS keys can still sign for.
+func SetKeyRemainingEpochs(epochs uint64) {
+	keyRemainingEpochs.Set(float64(epochs))
+}
